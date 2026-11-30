@@ -11,6 +11,7 @@
 // to the speculative shape anyway once real integration requirements exist.
 
 import 'dart:math' as math;
+import 'sync_schedule.dart';
 
 // ── timing constants (seconds) ───────────────────────────────────────────────
 const int kBackfillIntervalSeconds = 900; // re-offload every 15 min (periodic)
@@ -582,12 +583,33 @@ class BackfillPolicy {
   /// Whether an offload [trigger] should actually run now, given the last run
   /// time and a streak of consecutive empty offloads (exponential backoff once
   /// the streak crosses the threshold). manual/autoContinue are never floored.
+  ///
+  /// [quiet], [intervalSec] and [syncOnOpen] default to the user's sync
+  /// schedule ([SyncSchedule]); tests pass them explicitly. With the schedule
+  /// at its defaults (15 min, sync on open, no night pause) every answer is
+  /// exactly upstream's.
   static bool shouldRun(
     BackfillTrigger trigger,
     double now,
     double? lastBackfillAt,
-    int emptyStreak,
-  ) {
+    int emptyStreak, {
+    bool? quiet,
+    int? intervalSec,
+    bool? syncOnOpen,
+  }) {
+    // A sync the user asked for, or the next round of one already running,
+    // is never held back by the schedule.
+    if (trigger == BackfillTrigger.manual ||
+        trigger == BackfillTrigger.autoContinue) {
+      return true;
+    }
+    if (quiet ?? SyncSchedule.quietNow()) return false;
+    if (trigger == BackfillTrigger.foreground &&
+        !(syncOnOpen ?? SyncSchedule.syncOnOpen)) {
+      return false;
+    }
+    final userInterval =
+        (intervalSec ?? SyncSchedule.intervalSec).toDouble();
     if (lastBackfillAt == null) return true;
     final elapsed = now - lastBackfillAt;
     // A negative elapsed means `now` is on a different clock than the stamp,
@@ -610,9 +632,15 @@ class BackfillPolicy {
       case BackfillTrigger.foreground:
         return elapsed >= eventFloorSeconds;
       case BackfillTrigger.strap:
+        // A longer user interval holds the strap's "I have data" nudges to
+        // the same rhythm; at the default they keep upstream's 90 s floor.
+        if (userInterval > periodicFloorSeconds) {
+          return elapsed >= userInterval - periodicSlackSeconds;
+        }
         return elapsed >= eventFloorSeconds * backoff;
       case BackfillTrigger.periodic:
-        return elapsed >= periodicFloorSeconds * backoff - periodicSlackSeconds;
+        final floor = math.max(periodicFloorSeconds, userInterval);
+        return elapsed >= floor * backoff - periodicSlackSeconds;
     }
   }
 }

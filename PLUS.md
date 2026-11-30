@@ -1,0 +1,33 @@
+# Edge+ — persönliche Variante von OpenStrap Edge
+
+Basis: [OpenStrap/edge](https://github.com/OpenStrap/edge) `main` (0.13.0).
+Eigene App-ID (`wtf.openstrap.openstrap_edge.plus`, Name „Edge+“), damit sie
+**neben** der offiziellen App installiert werden kann.
+
+## Was anders ist
+
+| Bereich | Änderung | Wo im Code |
+|---|---|---|
+| Habits / Stimmung / Journal | Auf der Startseite als **Check-in**, für jeden Tag bearbeitbar (Gestern/Heute-Umschalter; vor 04:00 ist „Gestern“ vorausgewählt). In Wellness → Mind/Habits gibt es einen Tageswähler für die letzten 14 Tage. | `lib/ui2/screens/day_check_in.dart`, `wellness_screen.dart`, `data/day_label.dart` (`checkInDayLabel`) |
+| Wecker | Nach dem Band-Wecker vibriert das Band alle 35 s erneut, bis der Puls 15 s lang ≥ 90 bpm (einstellbar) liegt; max. 20 min. Zusätzlich ein echter **Handy-Wecker** (Weckton in Schleife, auch bei „Nicht stören“) 2 min danach (einstellbar), der bei „wach erkannt“ abgesagt wird. Funktioniert auch mit Smart Wake. | `lib/state/wake_guard.dart`, `ui2/profile/wake_settings.dart`, `notify/notification_service.dart` |
+| Benachrichtigungen | Die Empfänger für **geplante** Benachrichtigungen fehlten im Android-Manifest → geplante Erinnerungen kamen auf Android nie an. Nachgetragen. | `android/app/src/main/AndroidManifest.xml` |
+| Sync | Einstellbar: Intervall (15 min … 4 h), Sync beim Öffnen an/aus, **Nachtpause** ab Uhrzeit (oder ab „Ich gehe schlafen“) bis X min vor dem Wecker (ohne Wecker: feste Uhrzeit). Manueller Sync geht immer. | `lib/sync/sync_schedule.dart`, `sync_policy.dart` (`BackfillPolicy.shouldRun`), `ui2/profile/sync_schedule_screen.dart` |
+| Schnelleinstellung | Kachel **„Ich gehe schlafen“**: speichert „im Bett“ = jetzt + 1 min, startet die Nachtpause. | `android/.../BedtimeTileService.kt`, `lib/sync/bedtime_marks.dart` |
+| Schlaf | Neue Karte **„Ablauf der Nacht“**: Im Bett → Eingeschlafen → Wach geworden → Wieder eingeschlafen → … → Aufgestanden (Wachphasen ab 5 min). | `lib/ui2/screens/night_timeline.dart` |
+| Schritte (Health Connect) | Stunden, die der Handy-Zähler nicht kennt (vor dem Einschalten, nach Neustart), werden aus Health Connect gefüllt — nur fremde Quellen, pro Stunde die beste einzelne Quelle (kein Doppelzählen). Knopf „Frühere Schritte aus Health Connect“ (30 Tage). | `lib/health/health_connect_steps.dart`, `phone_pedometer.dart` |
+| Schritte pro Wachtag | Startseite zählt Schritte vom Aufwachen bis zum nächsten Aufwachen statt 0–24 Uhr (abschaltbar). Reine Anzeige; Kalorien etc. bleiben auf Kalendertagen. | `lib/data/wake_day_steps.dart`, `home_screen.dart` (`wakeDayStepsOr`) |
+
+Tests: `test/plus_features_test.dart`.
+
+## Daten aus der offiziellen App übernehmen
+
+1. Offizielle App: Einstellungen → Daten → **Datenbank exportieren** (`.db`).
+2. Edge+ installieren, beim Start „Importieren“ wählen (oder Einstellungen → Daten → Importieren) und die `.db` auswählen.
+3. Offizielle App beenden/deinstallieren — nur **eine** App darf das Band gleichzeitig verbinden. Dann in Edge+ das Band koppeln.
+
+## Bauen
+
+```
+flutter build apk --release
+```
+Signiert wird mit `android/key.properties` (nicht im Repo).

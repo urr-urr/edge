@@ -13,6 +13,7 @@ import '../ble/ios_ble_restore.dart';
 import '../compute/derive_scheduler.dart';
 import '../data/db.dart';
 import '../data/models.dart';
+import '../sync/sync_schedule.dart';
 import '../sync/band_ownership.dart';
 import '../sync/edge_tracking.dart';
 import '../sync/paired_device.dart';
@@ -315,6 +316,16 @@ class SyncController {
     }
     if (_syncBurst != null) {
       _log('Periodic history refresh skipped — a sync burst is already running.');
+      return;
+    }
+    // The user's sync schedule. This 10-minute foreground pull is unfloored,
+    // so it is the one path that would sync every ten minutes regardless of a
+    // longer chosen interval or the night pause; with either in force the
+    // engine's own floored timer is the only periodic offload.
+    if (SyncSchedule.quietNow() ||
+        SyncSchedule.intervalMin > SyncSchedule.defaultIntervalMin) {
+      await _throttledWakeWindowRefresh();
+      _log('Periodic history refresh skipped — the sync schedule owns it.');
       return;
     }
     await _throttledWakeWindowRefresh();

@@ -63,7 +63,10 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "wtf.openstrap.openstrap_edge"
+        // Fork ("Edge+"): its own application id, so it installs NEXT TO the
+        // official OpenStrap Edge instead of colliding with its signature.
+        // The Kotlin namespace stays upstream's, which keeps merges clean.
+        applicationId = "wtf.openstrap.openstrap_edge.plus"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = maxOf(26, flutter.minSdkVersion) // Health Connect requires API 26+

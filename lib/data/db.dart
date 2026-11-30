@@ -59,6 +59,7 @@ import '../compute/manual_session.dart' show sampleSpansSec;
 import '../compute/vendor_sleep.dart' show VendorEpoch, VendorNight;
 import 'journal_fields.dart';
 import 'live_coverage_policy.dart';
+import 'wake_day_steps.dart' show sleepOffsetSecOf, spanInWindow;
 import '../compute/step_calibration_fit.dart';
 import 'step_calibration.dart';
 import '../sync/reset_gate.dart';
@@ -10597,6 +10598,50 @@ class LocalDb {
       limit: 1,
     );
     return rows.isEmpty ? null : _withDate(rows.first);
+  }
+
+  /// Fork (wake-day steps): when [dayId]'s night ended, in epoch seconds, from
+  /// the served day_result. Null when the day has no stored night.
+  static Future<int?> servedSleepOffsetSec(String dayId) async {
+    final db = await instance;
+    final rows = await db.query(
+      'day_result',
+      columns: ['window_json', 'payload_json'],
+      where: 'day_id = ? AND algo_version <= ?',
+      whereArgs: [dayId, _servedAlgoCeiling],
+      orderBy: 'algo_version DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return sleepOffsetSecOf(rows.first['window_json'], rows.first['payload_json']);
+  }
+
+  /// Fork (wake-day steps): every coverage span whose midpoint falls in
+  /// `[fromSec, toSec)`, whatever calendar day it was filed under. Same
+  /// row → span mapping as [resolvedStepsForDay].
+  static Future<List<CoverageSpan>> coverageSpansBetween(
+      int fromSec, int toSec) async {
+    final db = await instance;
+    // Widened by a day on each side: the midpoint test below is the filter;
+    // the WHERE only keeps the scan small.
+    final rows = await db.query(
+      'live_coverage',
+      columns: ['start_ts', 'end_ts', 'steps', 'source', 'device_id'],
+      where: 'end_ts > ? AND start_ts < ?',
+      whereArgs: [fromSec - 86400, toSec + 86400],
+    );
+    return [
+      for (final r in rows)
+        if (spanInWindow((r['start_ts'] as num).toInt(),
+            (r['end_ts'] as num).toInt(), fromSec, toSec))
+          CoverageSpan(
+            startTs: (r['start_ts'] as num).toInt(),
+            endTs: (r['end_ts'] as num).toInt(),
+            steps: (r['steps'] as num).toInt(),
+            fromBand: r['source'] != kStepSourcePhone,
+            deviceId: (r['device_id'] as String?) ?? kPrimaryDeviceId,
+          ),
+    ];
   }
 
   static bool? _json1;

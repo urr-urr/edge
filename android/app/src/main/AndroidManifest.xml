@@ -52,6 +52,13 @@
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <!-- Reboot survival: restart EdgeTrackingService + headless auto-connect after device reboot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Wake alarm (fork): the phone alarm is scheduled with
+         AlarmManager.setAlarmClock and shown full screen, like a clock app. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- CompanionDeviceManager: association makes us a "companion app" (exempt from the
          API 31+ background foreground-service-start restriction) and lets the OS relaunch
          us (EdgeCompanionService) when the associated band comes into range. -->
@@ -129,7 +136,7 @@
         android:required="false" />
 
     <application
-        android:label="Edge"
+        android:label="Edge+"
         android:name=".EdgeApplication"
         android:icon="@mipmap/launcher_icon"
         android:allowBackup="false"
@@ -243,6 +250,41 @@
              secret shown in Settings -> Automation, plus a short rate limit;
              anything else is silently dropped. Optional int extra "pattern"
              (default 2). -->
+        <!-- flutter_local_notifications delivers zonedSchedule() through these.
+             They were never declared, so on Android every scheduled reminder
+             (wind-down, check-in, doses …) was handed to AlarmManager and then
+             dropped at delivery. The wake alarm needs them too. -->
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
+            android:exported="false" />
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
+            android:exported="false" />
+
+        <!-- Quick Settings tile: "I'm going to bed" (BedtimeTileService). -->
+        <service
+            android:name=".BedtimeTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_bedtime"
+            android:label="@string/tile_bedtime_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
+
         <receiver
             android:name=".TaskerReceiver"
             android:exported="true"

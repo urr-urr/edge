@@ -48,6 +48,7 @@ import '../../data/day_label.dart'
 import '../../compute/onehz_pipeline.dart'
     show readinessInputShortfallNote, readinessUnstableBaselineNote;
 import '../../data/db.dart' show DbRebuild, LocalDb;
+import '../../data/wake_day_steps.dart';
 import '../../data/journal_fields.dart' show formatMinuteOfDay;
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
@@ -76,7 +77,9 @@ import '../profile/wearable_numbers.dart'
 import '../ui2.dart';
 import '../guides/help_entry.dart';
 import 'ai_briefing.dart' show AiBriefingScreen;
+import '../plus_text.dart';
 import 'coach.dart';
+import 'day_check_in.dart';
 import 'detected_activities.dart';
 import 'day_timeline.dart' show DayTimelineScreen;
 import 'metric_detail.dart';
@@ -360,6 +363,38 @@ Metric metricOf(Object? raw) => Metric.parse(raw);
 /// this must never blur is strap versus phone — a card that lets the phone's
 /// count read as the wrist's, or the other way round, defeats the whole point
 /// of resolving the day per window.
+/// Fork: the step figure for [day] counted from waking up to the next
+/// wake-up (see `wake_day_steps.dart`), or [calendar] unchanged when the
+/// setting is off, the day was counted by a whole-day counter, or no span
+/// falls in the window.
+Future<Metric> wakeDayStepsOr(String? day, Metric calendar) async {
+  if (day == null || !WakeDaySteps.enabled) return calendar;
+  final used = calendar.inputsUsed;
+  if (used.contains('band_step_counter') ||
+      used.contains('wearable_pedometer')) {
+    return calendar;
+  }
+  try {
+    final r = await WakeDaySteps.resolved(day);
+    if (r == null) return calendar;
+    return Metric(
+      value: r.total,
+      unit: calendar.unit ?? 'steps',
+      confidence: calendar.confidence > 0 ? calendar.confidence : 1,
+      tier: calendar.tier,
+      label: calendar.label,
+      inputsUsed: [
+        if (r.strap > 0) 'band_pedometer_100hz',
+        if (r.phone > 0) 'phone_pedometer',
+      ],
+      beta: calendar.beta,
+      note: calendar.note,
+    );
+  } catch (_) {
+    return calendar;
+  }
+}
+
 String? stepSensorLabel(Metric m, [AppLocalizations? l]) {
   final used = m.inputsUsed;
   final strap = used.contains('band_pedometer_100hz') ||
@@ -1920,7 +1955,7 @@ class HomeData {
       absentDiag: absentDiag,
       rhr: metricOf(overview['resting_hr']),
       strain: metricOf(strain['strain']),
-      steps: metricOf(strain['steps']),
+      steps: await wakeDayStepsOr(date, metricOf(strain['steps'])),
       calories: metricOf(strain['calories']),
       caloriesTotal: metricOf(strain['calories_total']),
       sleepMin: metricOf(sleep['duration_min']),
@@ -2018,7 +2053,9 @@ class HomeData {
       sleepStages: stages,
       sleepProvisional: sleepProvisional,
       rhr: overnightMetric(today, d('resting_hr'), l),
-      steps: metricOf(d('steps')),
+      steps: await wakeDayStepsOr(
+          (today['status'] as Map?)?['today_day']?.toString(),
+          metricOf(d('steps'))),
       calories: metricOf(d('calories')),
       caloriesTotal: metricOf(d('calories_total')),
       stepGoal: (today['step_goal'] as num?)?.toInt() ?? kDefaultStepGoal,
@@ -2599,6 +2636,9 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
               strainScored: false,
               recoveryNightsLeft: recoveryNightsLeft),
         ],
+        // A day with nothing measured can still be checked into.
+        if (widget.data == null)
+          Section(tr(c, 'Check-in', 'Check-in'), DayCheckIn(day: _day)),
       ] else ...[
         // ── the three rings ──
         //
@@ -2676,6 +2716,12 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
         // when" card follows them.
         Section(l?.homeAtAGlance ?? 'At a glance',
             _glance(c, d, isToday: isToday)),
+        // ── the day's check-in: mood, habits, journal ──
+        // On Today itself, not two screens deep under Health, and for the day
+        // this screen is showing — so a habit forgotten last night can still
+        // be ticked this morning.
+        if (widget.data == null)
+          Section(tr(c, 'Check-in', 'Check-in'), DayCheckIn(day: _day)),
         if (firstWeeks) ...[
           const SizedBox(height: S.x3),
           firstWeekCard(c,

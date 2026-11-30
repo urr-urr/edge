@@ -23,6 +23,21 @@ String dayLabelOf(DateTime dt) {
 /// under. [now] is injectable for tests (defaults to the real clock).
 String todayLabel([DateTime? now]) => dayLabelOf(now ?? DateTime.now());
 
+/// Hour before which a check-in (mood, habits, journal) still belongs to the
+/// day before. Ticking "read before bed" at 00:20 is about yesterday, not
+/// about a day that is twenty minutes old.
+const int kCheckInRolloverHour = 4;
+
+/// The day a check-in made right now is about: today, or yesterday before
+/// [kCheckInRolloverHour]. Only a default — every check-in surface lets the
+/// user pick the other day.
+String checkInDayLabel([DateTime? now]) {
+  final t = now ?? DateTime.now();
+  return t.hour < kCheckInRolloverHour
+      ? dayLabelOf(DateTime(t.year, t.month, t.day - 1))
+      : dayLabelOf(t);
+}
+
 /// Parse a 'YYYY-MM-DD' label into its (year, month, day) parts, or null if it
 /// isn't one. Deliberately strict — a malformed label must not silently become
 /// epoch 0 and delete/export the wrong window.

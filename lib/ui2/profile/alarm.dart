@@ -38,6 +38,7 @@ import '../screens/home_screen.dart' show go, weekdayShortName;
 import '../screens/metric_detail.dart' show detailLinkRow;
 import '../ui2.dart';
 import 'profile.dart' show SetRow, settingsGroup;
+import 'wake_settings.dart';
 
 /// What we actually know about the armed alarm.
 enum AlarmArmState {
@@ -213,6 +214,7 @@ class AlarmScreen extends StatelessWidget {
           app.setScheduleDay(weekday: weekday, smartWindowMinutes: minutes)),
       onTest: app.testAlarmBuzz,
       onCancel: app.disableAlarm,
+      footer: const WakeGuardSettings(),
     );
   }
 }
@@ -247,6 +249,9 @@ class AlarmScreenView extends StatelessWidget {
   final Future<void> Function(int weekday, int minutes)? onSetSmartWindow;
   final Future<void> Function()? onTest, onCancel;
 
+  /// Below everything else: the fork's wake-guard settings. Null in goldens.
+  final Widget? footer;
+
   const AlarmScreenView({
     super.key,
     this.armedAt,
@@ -261,6 +266,7 @@ class AlarmScreenView extends StatelessWidget {
     this.onSetSmartWindow,
     this.onTest,
     this.onCancel,
+    this.footer,
   });
 
   @override
@@ -379,6 +385,7 @@ class AlarmScreenView extends StatelessWidget {
                         onTap: () => _run(
                             c, onCancel, l?.alarmCancelled ?? 'Alarm cancelled')),
                 ],
+                ?footer,
               ],
             ),
           ),

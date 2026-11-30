@@ -116,6 +116,40 @@ class NotificationService {
     description: 'Your daily recovery score',
     importance: Importance.defaultImportance,
   );
+  /// The phone half of the wake alarm (fork addition, see `wake_guard.dart`).
+  /// ALARM usage so it rings through Do Not Disturb like a clock app, at max
+  /// importance so it can take the full screen.
+  static const AndroidNotificationChannel _wakeChannel =
+      AndroidNotificationChannel(
+    'wake_alarm',
+    'Wake alarm (phone)',
+    description: 'Rings on the phone when the band alarm did not wake you',
+    importance: Importance.max,
+    playSound: true,
+    sound: UriAndroidNotificationSound('content://settings/system/alarm_alert'),
+    audioAttributesUsage: AudioAttributesUsage.alarm,
+    enableVibration: true,
+  );
+
+  /// Fixed id of the phone wake alarm that follows a band alarm which just
+  /// fired; outside every other band.
+  static const int idWakeBackup = 2900;
+
+  /// The two ids the pre-armed phone alarm alternates between, so arming the
+  /// next one never replaces one that is ringing right now.
+  static const int idWakeUpcomingA = 2901;
+  static const int idWakeUpcomingB = 2902;
+
+  static bool isWakeId(int? id) =>
+      id == idWakeBackup || id == idWakeUpcomingA || id == idWakeUpcomingB;
+
+  /// Action id of the phone wake alarm's Stop button.
+  static const String wakeStopAction = 'wake_stop';
+
+  /// Called when the phone wake alarm is stopped from its notification, so the
+  /// band can stop buzzing as well. Set by AppState.
+  static void Function()? onWakeStopped;
+
   static const AndroidNotificationChannel _remindersChannel =
       AndroidNotificationChannel(
     'reminders',
@@ -286,10 +320,20 @@ class NotificationService {
     await androidImpl?.createNotificationChannel(_healthChannel);
     await androidImpl?.createNotificationChannel(_recoveryChannel);
     await androidImpl?.createNotificationChannel(_remindersChannel);
+    await androidImpl?.createNotificationChannel(_wakeChannel);
     _inited = true;
   }
 
   void _onTap(NotificationResponse r) {
+    if (isWakeId(r.id)) {
+      // Stop button, or a tap on the alarm itself: either way the user is
+      // awake and holding the phone.
+      try {
+        onWakeStopped?.call();
+      } catch (_) {}
+      unawaited(cancel(r.id!));
+      if (r.actionId == wakeStopAction) return;
+    }
     final route = r.payload;
     if (route != null && route.isNotEmpty) _taps.add(route);
   }
@@ -669,6 +713,69 @@ class NotificationService {
     }
   }
 
+  /// Arm the phone wake alarm for [at] with the OS's alarm-clock scheduler, so
+  /// it rings with no Dart running and through Doze. Replaces any pending one.
+  /// Returns whether it was registered.
+  Future<bool> scheduleWakeBackup({
+    int id = idWakeBackup,
+    required DateTime at,
+    required String title,
+    required String body,
+    required String stopLabel,
+    bool allowPrompt = false,
+  }) async {
+    try {
+      await init();
+      if (!await ensurePermission(allowPrompt: allowPrompt)) return false;
+      await ensureTimezone();
+      final details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _wakeChannel.id,
+          _wakeChannel.name,
+          channelDescription: _wakeChannel.description,
+          importance: Importance.max,
+          priority: Priority.max,
+          category: AndroidNotificationCategory.alarm,
+          fullScreenIntent: true,
+          audioAttributesUsage: AudioAttributesUsage.alarm,
+          sound: const UriAndroidNotificationSound(
+              'content://settings/system/alarm_alert'),
+          playSound: true,
+          enableVibration: true,
+          ongoing: true,
+          autoCancel: false,
+          visibility: NotificationVisibility.public,
+          // FLAG_INSISTENT: the sound loops until the notification is gone.
+          additionalFlags: Int32List.fromList(<int>[4]),
+          actions: <AndroidNotificationAction>[
+            AndroidNotificationAction(
+              wakeStopAction,
+              stopLabel,
+              cancelNotification: true,
+              // Works from the lock screen without unlocking; the guard
+              // notices the alarm is gone (see WakeGuard) and stops the band.
+              showsUserInterface: false,
+            ),
+          ],
+        ),
+      );
+      await _plugin.zonedSchedule(
+        id,
+        title,
+        body,
+        tz.TZDateTime.from(at, tz.local),
+        details,
+        androidScheduleMode: AndroidScheduleMode.alarmClock,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      return true;
+    } catch (e) {
+      debugPrint('[notify] wake backup not scheduled: $e');
+      return false;
+    }
+  }
+
   /// Returns whether the cancel actually reached the plugin. False on a
   /// plugin error — callers that treat "slot cleared" as fact must key off
   /// this; a swallowed failure leaves the stale notification armed.
@@ -687,6 +794,21 @@ class NotificationService {
   /// NULL means the query FAILED: an unknown pending state must not be read
   /// as "not pending" (which would suppress a briefing for the day) nor as
   /// "delivered".
+  /// Ids of notifications currently SHOWN (Android only; null on failure or
+  /// elsewhere). The wake guard uses it to see that the phone alarm rang and
+  /// was dismissed from the lock screen, where no Dart callback runs.
+  Future<Set<int>?> activeIds() async {
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      if (android == null) return null;
+      final shown = await android.getActiveNotifications();
+      return {for (final n in shown) if (n.id != null) n.id!};
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Set<int>?> pendingIds() async {
     try {
       final reqs = await _plugin.pendingNotificationRequests();

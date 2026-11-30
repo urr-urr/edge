@@ -46,6 +46,9 @@ import 'data.dart';
 import 'gallery.dart';
 import 'gestures.dart';
 import 'health_store.dart';
+import '../../data/wake_day_steps.dart';
+import '../plus_text.dart';
+import 'sync_schedule_screen.dart';
 import 'profile.dart';
 import 'report_issue.dart';
 import 'wearable_numbers.dart' show WearableDisplay, wearableSettingsGroup;
@@ -850,6 +853,14 @@ class MoreSettingsView extends StatelessWidget {
                       sub: l?.settingsAlarmRowSub ??
                           'Buzzes on your wrist, on the band’s own clock',
                       onTap: onAlarm),
+                  // Fork: how often and when the app pulls the band's data.
+                  Builder(
+                      builder: (c) => SetRow(
+                          LucideIcons.refreshCw, C.blue,
+                          tr(c, 'Sync schedule', 'Sync-Zeitplan'),
+                          sub: tr(c, 'Interval, night pause, sync on open',
+                              'Intervall, Nachtpause, Sync beim Öffnen'),
+                          onTap: () => goto(c, const SyncScheduleScreen()))),
                   // Off by default — an existing user did not ask their band
                   // to start buzzing mid-workout. The target-zone row below
                   // only appears once this is on; a target for an alert
@@ -1002,6 +1013,47 @@ class MoreSettingsView extends StatelessWidget {
                               'band doesn’t cover. Nothing leaves the device',
                       value: phoneSteps ? on : off,
                       onTap: onTogglePhoneSteps),
+                  // Fork: steps counted from waking up to waking up.
+                  Builder(
+                      builder: (c) => StatefulBuilder(
+                          builder: (c, set) => SetRow(
+                              LucideIcons.sunrise, C.teal,
+                              tr(c, 'Count steps from waking up',
+                                  'Schritte ab dem Aufwachen zählen'),
+                              sub: tr(
+                                  c,
+                                  'Today shows the steps from waking up until '
+                                      'the next wake-up, so a late walk after '
+                                      'midnight still counts for that evening',
+                                  'Heute zeigt die Schritte vom Aufwachen bis '
+                                      'zum nächsten Aufwachen – ein später '
+                                      'Spaziergang nach Mitternacht zählt also '
+                                      'noch zum Abend davor'),
+                              chevron: false,
+                              trailing: Switch(
+                                value: WakeDaySteps.enabled,
+                                onChanged: (v) {
+                                  Prefs.setBool(WakeDaySteps.kEnabled, v);
+                                  set(() {});
+                                },
+                              )))),
+                  // Fork: the counter has no history; Health Connect may.
+                  if (phoneSteps)
+                    Builder(
+                        builder: (c) => SetRow(
+                            LucideIcons.history, C.teal,
+                            tr(c, 'Earlier steps from Health Connect',
+                                'Frühere Schritte aus Health Connect'),
+                            sub: tr(
+                                c,
+                                'Fill the last 30 days where the phone counter '
+                                    'was not running yet, from what other apps '
+                                    'recorded in Health Connect',
+                                'Füllt die letzten 30 Tage, in denen der '
+                                    'Handy-Zähler noch nicht lief, mit dem, was '
+                                    'andere Apps in Health Connect gespeichert '
+                                    'haben'),
+                            onTap: () => _backfillHcSteps(c))),
 
               // Step calibration. A per-wearer correction for the strap's own
               // 100 Hz pedometer — see step_calibration.dart for why it must be
@@ -2238,4 +2290,22 @@ class _AutomationSettingsState extends State<AutomationSettings> {
       ),
     );
   }
+}
+
+/// Fork: ask for Health Connect step access and fill uncovered hours.
+Future<void> _backfillHcSteps(BuildContext c) async {
+  final app = c.read<AppState>();
+  final messenger = ScaffoldMessenger.of(c);
+  final german = plusIsGerman(c);
+  final days = await app.backfillStepsFromHealthConnect();
+  if (!messenger.mounted) return;
+  messenger.showSnackBar(SnackBar(
+    content: Text(days == null
+        ? (german
+            ? 'Kein Zugriff auf Schritte in Health Connect'
+            : 'No access to steps in Health Connect')
+        : (german
+            ? '$days Tage aktualisiert – wird neu berechnet'
+            : '$days days updated — re-analysing')),
+  ));
 }

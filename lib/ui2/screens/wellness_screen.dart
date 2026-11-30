@@ -45,7 +45,7 @@ import 'home_screen.dart'
         weekdayShortName;
 import 'journal_compose.dart';
 import 'start_card.dart';
-import 'metric_detail.dart' show detailScaffold;
+import 'metric_detail.dart' show DayNav, detailScaffold;
 
 class WellnessScreen extends StatefulWidget {
   /// Only the sleep plan (need, debt, bedtime, what charged and drained you),
@@ -102,6 +102,29 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   /// its IndexedStack, so a field initialiser would still be yesterday after
   /// midnight and habit ticks would land on yesterday's date.
   String get _date => todayLabel();
+
+  /// The day Mind and Habits read and write. Null follows the clock — today,
+  /// or yesterday before the check-in rollover hour — so the default still
+  /// moves at midnight; picking a day pins it.
+  String? _pickedDay;
+  String get _jDay => _pickedDay ?? checkInDayLabel();
+
+  /// The days the stepper above Mind and Habits walks: the last fortnight,
+  /// newest first. Journal days are not derived days — a day with no band data
+  /// can still carry a mood or a tick — so this is a calendar walk, not
+  /// `availableDays()`.
+  List<String> get _journalDays {
+    final today = todayLabel();
+    return [
+      for (var i = 0; i < _habitDays; i++) dayLabelBefore(today, i) ?? today,
+    ];
+  }
+
+  void _pickDay(String day) {
+    setState(() => _pickedDay = day == checkInDayLabel() ? null : day);
+    _load();
+  }
+
   bool _loading = true;
 
   /// The last read threw. Shown as a retryable card rather than a spinner.
@@ -214,7 +237,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
               : null,
           charts: charts,
         );
-        fields = await repo.getJournalMetrics(_date);
+        fields = await repo.getJournalMetrics(_jDay);
         specs = await repo.getJournalFields();
       }
       // Day arithmetic, not a subtracted duration: a DST day is 23 or 25 hours
@@ -312,6 +335,12 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
               (i) => setState(() => _tab = visible[i]),
               color: C.domMind),
           const SizedBox(height: S.x5),
+          // Mind and Habits are a record of a DAY, and the day is not always
+          // today: a habit done last night gets ticked this morning.
+          if (tab == 0 || tab == 2) ...[
+            DayNav(day: _jDay, days: _journalDays, onDay: _pickDay),
+            const SizedBox(height: S.x4),
+          ],
           if (_loading)
             const Center(child: CircularProgressIndicator())
           else if (_failed)
@@ -412,7 +441,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           C.blue,
           onTap: () async {
             await Navigator.of(c).push(
-              MaterialPageRoute<void>(builder: (_) => const JournalCompose()),
+              MaterialPageRoute<void>(builder: (_) => JournalCompose(date: _jDay)),
             );
             await _load();
           },
@@ -478,7 +507,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       // field written since. Open Wellness, go and write your journal from the
       // compose screen, come back without the tab reloading, tick one habit,
       // and the journal entry was gone.
-      await repo.editJournalMetrics(_date, (next) {
+      await repo.editJournalMetrics(_jDay, (next) {
         if (v == null) {
           next.remove(key);
         } else {

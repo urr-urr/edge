@@ -57,8 +57,15 @@ class PhonePedometer {
   /// that does not touch a platform channel.
   PhonePedometer({
     StepIntervalReader? stepReader,
+    StepIntervalReader? fallbackReader,
     this.flushTimeout = const Duration(seconds: 6),
-  }) : _stepReader = stepReader;
+  })  : _stepReader = stepReader,
+        _fallbackReader = fallbackReader;
+
+  /// Asked only for an hour the sensor answers [intervalNotCovered] and
+  /// nothing is banked for. Null from it keeps the hour uncovered. Fork:
+  /// Health Connect's steps from other apps (see health_connect_steps.dart).
+  final StepIntervalReader? _fallbackReader;
 
   /// How long to wait for a flush to complete. The native side gives up first,
   /// at five seconds; this only guards against a call that never returns.
@@ -350,10 +357,26 @@ class PhonePedometer {
           banked ??= await LocalDb.phoneCoverageForDay(dayId);
           final fromSec = from.millisecondsSinceEpoch ~/ 1000;
           final toSec = to.millisecondsSinceEpoch ~/ 1000;
+          var carried = false;
           for (final w in banked) {
             if (w.startTs < fromSec || w.startTs >= toSec) continue;
             windows.add(w);
+            carried = true;
             if (w.steps > 0) total += w.steps;
+          }
+          // FORK: an hour the counter never saw (before phone steps were
+          // switched on, or lost across a reboot) can still be known to Health
+          // Connect, written there by something else on the phone. Only when
+          // nothing is banked for it; null keeps it uncovered.
+          final fallback = _fallbackReader;
+          if (!carried && fallback != null) {
+            final hc = await fallback(from, capped);
+            if (hc != null && hc >= 0) {
+              anyRead = true;
+              windows.add((startTs: fromSec,
+                  endTs: capped.millisecondsSinceEpoch ~/ 1000, steps: hc));
+              total += hc;
+            }
           }
           continue;
         }

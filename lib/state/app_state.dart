@@ -95,6 +95,7 @@ import 'live_stream_controller.dart';
 import 'sync_controller.dart';
 import 'workout_controller.dart';
 import 'smart_wake.dart';
+import 'wake_guard.dart';
 import 'prefs.dart';
 import '../ble/adapters/signals.dart' show InputSignal;
 import '../ui2/profile/devices.dart' show liveSources, rankSources;
@@ -121,6 +122,7 @@ import '../notify/notification_center.dart';
 import '../notify/notification_event.dart';
 import '../notify/notification_prefs.dart';
 import '../gestures/gesture_settings.dart';
+import '../health/health_connect_steps.dart';
 import '../health/auto_workout_import.dart';
 import '../health/health_export.dart';
 import '../health/health_permission_status.dart';
@@ -135,6 +137,8 @@ import '../notify/notification_service.dart';
 import '../notify/tap_router.dart';
 import '../notify/water_buzzer.dart';
 import '../sync/background_sync.dart' show checkSyncStaleness;
+import '../sync/bedtime_marks.dart';
+import '../sync/sync_schedule.dart';
 import '../sync/band_ownership.dart';
 import '../sync/high_freq_wake_window.dart';
 import '../sync/ios_bg_task.dart';
@@ -345,9 +349,56 @@ class AppState extends ChangeNotifier {
       LiveStreamController(
     background: () => _background,
     activeWorkoutType: () => activeWorkout?.type,
-    breathing: () => breathingActive || breathingWindowOpen,
+    // The wake guard rides the breathing owner: both want the beat stream
+    // and nothing else, and a second owner field would only restate that.
+    breathing: () =>
+        breathingActive || breathingWindowOpen || _wakeGuard.active,
     reconcileLiveStreams: () => engine.reconcileLiveStreams(),
   );
+
+  /// Keeps the band buzzing past its own 30 s until the pulse says you are
+  /// up, and owns the phone alarm behind it. See `wake_guard.dart`.
+  late final WakeGuard _wakeGuard = WakeGuard(
+    buzz: () async {
+      if (!isConnected) return false;
+      try {
+        return await engine.runAlarm();
+      } catch (_) {
+        return false;
+      }
+    },
+    liveHr: () => liveHr,
+    onActiveChanged: (_) {
+      _liveStreamController.nudge();
+      notifyListeners();
+    },
+    log: _log,
+  );
+
+  /// Whether the wake guard is running right now (alarm screen shows it).
+  bool get wakeGuardActive => _wakeGuard.active;
+
+  /// Stop the wake guard and the phone alarm by hand.
+  Future<void> stopWakeGuard() => _wakeGuard.stop('stopped in the app');
+
+  Timer? _wakeReconcileTimer;
+  int? _wakeReconciledEpoch = -1;
+
+  /// Re-arm the phone alarm when the band alarm changed. Called from a
+  /// listener (cheap int compare) and a slow timer.
+  void _reconcileWakeIfChanged({bool force = false}) {
+    final e = alarmEpoch;
+    if (!force && e == _wakeReconciledEpoch) return;
+    _wakeReconciledEpoch = e;
+    WakeBackup.setTexts(german: LocaleController.displayLanguageCode == 'de');
+    unawaited(WakeBackup.reconcile(e, log: _log));
+  }
+
+  /// The wake settings changed in the alarm screen.
+  void wakeSettingsChanged() {
+    _reconcileWakeIfChanged(force: true);
+    notifyListeners();
+  }
 
   late final WorkoutController _workoutController = WorkoutController(
     user: () => user,
@@ -1029,7 +1080,10 @@ class AppState extends ChangeNotifier {
   // ranks above it, but only inside a gait workout, and the gen5 on-chip
   // counter only exists on a gen5. Both are windows; this is the one that
   // covers a whole day.
-  final PhonePedometer _phonePedometer = PhonePedometer();
+  // Fork: hours the phone counter never saw are filled from Health Connect
+  // (other apps' step records, never our own) when read access is granted.
+  final PhonePedometer _phonePedometer =
+      PhonePedometer(fallbackReader: HealthConnectSteps.stepsIn);
   bool phoneStepsEnabled = false;
   static const String _kPhoneSteps = 'phone_steps';
 
@@ -1050,6 +1104,16 @@ class AppState extends ChangeNotifier {
   /// is uploaded and nothing is written back.
   Future<bool> requestPhoneSteps() async {
     final ok = await _phonePedometer.requestPermission();
+    // Fork: the counter has no history, so also ask (once, here, on the
+    // user's tap) for Health Connect's step records to fill the hours before
+    // it started counting. Declining changes nothing else.
+    if (ok) {
+      try {
+        if (!await HealthConnectSteps.hasPermission()) {
+          await HealthConnectSteps.requestPermission();
+        }
+      } catch (_) {}
+    }
     // PERSIST BEFORE mutating in-memory state. Setting the field first and
     // then awaiting the write leaves the two disagreeing if the write throws:
     // the toggle reads ON for this run and OFF on the next launch, and the
@@ -1187,6 +1251,20 @@ class AppState extends ChangeNotifier {
   /// retired (it can no longer bank rows or touch state) and frees the slot.
   /// Queue derivation after the rows land: screens read
   /// day_result/metric_series, not phoneStepsToday. Best-effort; never throws.
+  /// Fork: ask for Health Connect step access (user gesture) and walk the
+  /// last [days] days, filling hours the phone counter never covered. Null
+  /// when access was not granted; otherwise the days that were read.
+  Future<int?> backfillStepsFromHealthConnect({int days = 30}) async {
+    if (!phoneStepsEnabled) return null;
+    if (!await HealthConnectSteps.hasPermission() &&
+        !await HealthConnectSteps.requestPermission()) {
+      return null;
+    }
+    final read = await syncPhoneSteps(days: days);
+    unawaited(_reanalyzeForOverride());
+    return read;
+  }
+
   Future<int> syncPhoneSteps({
     int days = PhonePedometer.routineSyncDays,
   }) async {
@@ -2414,6 +2492,13 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _wakeReconcileTimer?.cancel();
+    _wakeReconcileTimer = null;
+    unawaited(_wakeGuard.stop('app state disposed',
+        cancelPhone: false, awake: false));
+    if (NotificationService.onWakeStopped != null) {
+      NotificationService.onWakeStopped = null;
+    }
     unawaited(_scaleWatcher?.stop());
     _deriveCoordinator.cancelActivityReviewRetry();
     if (IosShortcutSync.foregroundSync == syncForShortcut) {
@@ -3460,6 +3545,21 @@ class AppState extends ChangeNotifier {
   /// single launch. `main.dart` already wraps every OTHER start-up step exactly
   /// like this.
   Future<void> _init() async {
+    // The fork's sync schedule needs the armed alarm for its night pause, and
+    // the bedtime tile's marks for its start. Both are cheap and synchronous
+    // to read once wired.
+    SyncSchedule.nextAlarm = () {
+      final e = alarmEpoch;
+      return e == null ? null : DateTime.fromMillisecondsSinceEpoch(e * 1000);
+    };
+    BedtimeMarks.wire();
+    NotificationService.onWakeStopped =
+        () => unawaited(_wakeGuard.stop('stopped from the phone alarm'));
+    addListener(_reconcileWakeIfChanged);
+    _wakeReconcileTimer ??= Timer.periodic(
+      const Duration(minutes: 10),
+      (_) => _reconcileWakeIfChanged(force: true),
+    );
     try {
       await _initSteps();
     } catch (e, st) {
@@ -6072,6 +6172,9 @@ class AppState extends ChangeNotifier {
       }
       await engine.runAlarm();
       _log('[smart-wake] light sleep detected inside the window — early buzz.');
+      // Fork: the early buzz is the wake-up, so the guard starts here; the
+      // band's fallback fire at the set time is then ignored once you are up.
+      unawaited(_wakeGuard.start(DateTime.now(), firedEpochSec: epoch));
     } catch (e) {
       _log('[smart-wake] check failed (fallback alarm is unaffected): $e');
     }
@@ -6530,6 +6633,15 @@ class AppState extends ChangeNotifier {
           return false;
         }));
         unawaited(_notifyAlarmFired());
+        // Keep at it until the pulse says you are up (fork). Only for a fire
+        // that is happening now — a fire replayed from flash hours later is
+        // history, not a wake-up.
+        if (_alarm.firedJustNow(DateTime.now().millisecondsSinceEpoch)) {
+          unawaited(_wakeGuard.start(
+            DateTime.fromMillisecondsSinceEpoch(wallTs * 1000),
+            firedEpochSec: _savedAlarm ?? device.alarmEpoch,
+          ));
+        }
         // A one-shot alarm is SPENT the moment it fires. This used to only log
         // + notify, so `alarmEpoch` kept returning the past epoch across
         // relaunches (_init reloads `alarm_epoch`) and Profile's "Smart alarm"
