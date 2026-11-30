@@ -165,16 +165,23 @@ abstract final class SubstrateArchive {
   /// SQLITE_BUSY) is tried again a few times with a growing pause before the
   /// error is let through. Reads only — retrying a write is not this helper's
   /// business.
+  /// Fork: the key [restoreRows]' `preloaded` map uses for one bucket.
+  static String bucketKey(String deviceId, int day) => '$deviceId/$day';
+
+  /// Fork: true for SQLite's "database is locked" family (BUSY / LOCKED).
+  static bool isLockError(Object e) {
+    final msg = '$e';
+    return msg.contains('SQLITE_BUSY') ||
+        msg.contains('database is locked') ||
+        msg.contains('SQLITE_LOCKED');
+  }
+
   static Future<T> _readRetryingBusy<T>(Future<T> Function() read) async {
     for (var attempt = 0;; attempt++) {
       try {
         return await read();
       } catch (e) {
-        final msg = '$e';
-        final busy = msg.contains('SQLITE_BUSY') ||
-            msg.contains('database is locked') ||
-            msg.contains('SQLITE_LOCKED');
-        if (!busy || attempt >= 5) rethrow;
+        if (!isLockError(e) || attempt >= 5) rethrow;
         await Future<void>.delayed(Duration(milliseconds: 150 << attempt));
       }
     }
@@ -997,6 +1004,8 @@ abstract final class SubstrateArchive {
     List<Map<String, Object?>> rows, {
     bool tolerant = false,
     int? dataEdgeSec,
+    void Function(String why)? onLockSkip,
+    Map<String, Uint8List?>? preloaded,
   }) async {
     var copied = 0, skipped = 0;
     final policy = await readPolicy(txn);
@@ -1026,13 +1035,44 @@ abstract final class SubstrateArchive {
         skipped++;
         continue;
       }
-      final blob = await readBlob(src, deviceId, day);
-      final local = await txn.query(
-        table,
-        columns: ['codec', 'fingerprint'],
-        where: 'device_id = ? AND utc_day = ?',
-        whereArgs: [deviceId, day],
-      );
+      // Fork: a bucket that stays locked is SKIPPED, not fatal. The archive
+      // is the last table a restore copies and holds only compressed raw
+      // seconds of older days; aborting here threw away a restore whose
+      // every other table had already been written (and its settings).
+      final Uint8List? blob;
+      final List<Map<String, Object?>> local;
+      if (preloaded != null) {
+        // Read by the caller before the transaction; a key it could not read
+        // (locked) is absent and was already logged there.
+        final key = bucketKey(deviceId, day);
+        if (!preloaded.containsKey(key)) {
+          skipped++;
+          continue;
+        }
+        blob = preloaded[key];
+      } else {
+        try {
+          blob = await readBlob(src, deviceId, day);
+        } catch (e) {
+          if (!isLockError(e)) rethrow;
+          onLockSkip?.call('backup read $deviceId/$day: $e');
+          skipped++;
+          continue;
+        }
+      }
+      try {
+        local = await txn.query(
+          table,
+          columns: ['codec', 'fingerprint'],
+          where: 'device_id = ? AND utc_day = ?',
+          whereArgs: [deviceId, day],
+        );
+      } catch (e) {
+        if (!isLockError(e)) rethrow;
+        onLockSkip?.call('local read $deviceId/$day: $e');
+        skipped++;
+        continue;
+      }
       if (local.isEmpty) {
         final fp = r['fingerprint'];
         if (blob == null ||
@@ -1069,7 +1109,12 @@ abstract final class SubstrateArchive {
           codec,
           debugCorruptEncode,
         );
-      } catch (_) {
+      } catch (e) {
+        if (isLockError(e)) {
+          onLockSkip?.call('local merge $deviceId/$day: $e');
+          skipped++;
+          continue;
+        }
         if (!tolerant) rethrow;
         skipped++;
         continue;

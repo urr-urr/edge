@@ -62,6 +62,7 @@ import 'live_coverage_policy.dart';
 import 'wake_day_steps.dart' show sleepOffsetSecOf, spanInWindow;
 import '../compute/step_calibration_fit.dart';
 import 'step_calibration.dart';
+import '../sync/file_log.dart';
 import '../sync/reset_gate.dart';
 import 'hyrox_store.dart';
 import 'triathlon_store.dart';
@@ -13817,28 +13818,71 @@ class LocalDb {
                 }
               }
             }
+            // Fork: the archive page reads the BACKUP's blobs first and only
+            // then opens the write transaction — the same order every other
+            // table here uses (its page and its activity owners are read from
+            // `src` outside `db.transaction`). Reading `src` inside the open
+            // write transaction failed on Android on the very first bucket
+            // with "database is locked (SQLITE_BUSY): retrycount exceeded".
+            // A page is eight buckets (~1 MB each), so holding them is cheap.
+            // Anything still locked is skipped and logged, never fatal: the
+            // archive is the last table and the rest is already written.
+            if (t == SubstrateArchive.table) {
+              final rows = [
+                for (final r in page)
+                  {
+                    for (final e in r.entries)
+                      if (cols.contains(e.key)) e.key: e.value,
+                  },
+              ];
+              void logSkip(String why) {
+                debugPrint('[restore] archive skipped: $why');
+                unawaited(FileLog.write('[restore] archive skipped: $why'));
+              }
+
+              final preloaded = <String, Uint8List?>{};
+              for (final r in rows) {
+                final id = r['device_id'];
+                final day = r['utc_day'];
+                if (id is! String || day is! int) continue;
+                try {
+                  preloaded[SubstrateArchive.bucketKey(id, day)] =
+                      await SubstrateArchive.readBlob(src, id, day);
+                } catch (e) {
+                  if (!SubstrateArchive.isLockError(e)) rethrow;
+                  logSkip('backup read $id/$day: $e');
+                }
+              }
+              try {
+                await db.transaction((txn) async {
+                  await beforePageCommit(txn);
+                  final r = await SubstrateArchive.restoreRows(
+                    txn,
+                    src,
+                    rows,
+                    tolerant: tolerant,
+                    dataEdgeSec: archiveEdgeSec,
+                    preloaded: preloaded,
+                    onLockSkip: logSkip,
+                  );
+                  copied += r.copied;
+                  archiveSkipped += r.skipped;
+                });
+                onPageCommitted();
+              } catch (e) {
+                if (!SubstrateArchive.isLockError(e)) rethrow;
+                archiveSkipped += page.length;
+                logSkip('page: $e');
+              }
+              lastRowid = (page.last[rowidKey] as num).toInt();
+              if (page.length < pageSize) break;
+              page = await nextPage();
+              continue;
+            }
             await db.transaction((txn) async {
               // Rotate atomically with the first committed page. A killed
               // process must not leave old scratch valid after partial restore.
               await beforePageCommit(txn);
-              if (t == SubstrateArchive.table) {
-                final r = await SubstrateArchive.restoreRows(
-                  txn,
-                  src,
-                  [
-                    for (final r in page)
-                      {
-                        for (final e in r.entries)
-                          if (cols.contains(e.key)) e.key: e.value,
-                      },
-                  ],
-                  tolerant: tolerant,
-                  dataEdgeSec: archiveEdgeSec,
-                );
-                copied += r.copied;
-                archiveSkipped += r.skipped;
-                return;
-              }
               // CHUNKED, for the same reason commitSyncBatch chunks: sqflite
               // serialises a whole batch's args into ONE platform message, and
               // the orphan guard below adds an op per decoded_onehz row on top.
