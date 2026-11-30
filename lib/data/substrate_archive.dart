@@ -161,6 +161,25 @@ abstract final class SubstrateArchive {
     'updated_at',
   ];
 
+  /// Fork: a READ that hit a transient lock ("database is locked",
+  /// SQLITE_BUSY) is tried again a few times with a growing pause before the
+  /// error is let through. Reads only — retrying a write is not this helper's
+  /// business.
+  static Future<T> _readRetryingBusy<T>(Future<T> Function() read) async {
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await read();
+      } catch (e) {
+        final msg = '$e';
+        final busy = msg.contains('SQLITE_BUSY') ||
+            msg.contains('database is locked') ||
+            msg.contains('SQLITE_LOCKED');
+        if (!busy || attempt >= 5) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 150 << attempt));
+      }
+    }
+  }
+
   /// One bucket's blob, read in chunks, or null when there is no such row.
   ///
   /// NEVER select `blob` as a column: Android returns query results through a
@@ -174,19 +193,19 @@ abstract final class SubstrateArchive {
     int day,
   ) async {
     const where = 'device_id = ? AND utc_day = ?';
-    final n = (await ex.rawQuery(
+    final n = (await _readRetryingBusy(() => ex.rawQuery(
       'SELECT length(blob) AS n FROM $table WHERE $where',
       [deviceId, day],
-    ));
+    )));
     if (n.isEmpty || n.first['n'] is! num) return null;
     final len = (n.first['n'] as num).toInt();
     final out = Uint8List(len);
     for (var off = 0; off < len; off += _blobChunk) {
       final part =
-          (await ex.rawQuery(
+          (await _readRetryingBusy(() => ex.rawQuery(
                 'SELECT substr(blob, ?, ?) AS part FROM $table WHERE $where',
                 [off + 1, _blobChunk, deviceId, day],
-              )).first['part']
+              ))).first['part']
               as Uint8List;
       out.setRange(off, off + part.length, part);
     }

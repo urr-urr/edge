@@ -12682,19 +12682,27 @@ class LocalDb {
     if (!await File(path).exists()) {
       throw const FileSystemException('Backup file not found');
     }
-    if (await sniffFile(path) != ImportContainer.gzip) {
-      return _restoreFromDbFile(path);
-    }
     final work = await Directory.systemTemp.createTemp('openstrap_restore_');
     try {
-      final inflated = await inflateGzip(path, work);
-      if (inflated == null ||
-          await sniffFile(inflated) != ImportContainer.sqlite) {
-        throw const ImportFormatException(
-          'That file unpacked to something that is not an OpenStrap database.',
-        );
+      var source = path;
+      if (await sniffFile(path) == ImportContainer.gzip) {
+        final inflated = await inflateGzip(path, work);
+        if (inflated == null ||
+            await sniffFile(inflated) != ImportContainer.sqlite) {
+          throw const ImportFormatException(
+            'That file unpacked to something that is not an OpenStrap database.',
+          );
+        }
+        source = inflated;
       }
-      return await _restoreFromDbFile(inflated);
+      // Fork: read from a private ROLLBACK-JOURNAL copy, never from the
+      // picked file as it is. exportCopy's VACUUM INTO keeps the live
+      // database's WAL flag, and on Android a read-only connection to a WAL
+      // file reading the archive's large blobs failed mid-restore with
+      // "database is locked (SQLITE_BUSY): retrycount exceeded". A
+      // rollback-mode copy nobody else has open takes plain shared locks.
+      return await _restoreFromDbFile(
+          await rollbackJournalCopy(source, work) ?? source);
     } finally {
       // The inflated copy is a full second copy of the database, so it goes
       // whether the import worked or not.
@@ -12703,6 +12711,34 @@ class LocalDb {
       } catch (_) {
         /* the OS reclaims the temp dir eventually */
       }
+    }
+  }
+
+  /// Fork: copy [path] into [work] and switch the copy to rollback-journal
+  /// mode. Null when that is not possible (no space, unreadable): the caller
+  /// then reads the original, exactly as before.
+  @visibleForTesting
+  static Future<String?> rollbackJournalCopy(String path, Directory work) async {
+    final dest = p.join(work.path, 'restore_source.db');
+    Database? c;
+    try {
+      if (p.equals(path, dest)) return null;
+      await File(path).copy(dest);
+      c = await openDatabase(dest, singleInstance: false);
+      await c.rawQuery('PRAGMA journal_mode=DELETE');
+      await c.close();
+      c = null;
+      return dest;
+    } catch (e) {
+      debugPrint('[restore] rollback copy failed, reading the original: $e');
+      try {
+        await c?.close();
+      } catch (_) {}
+      try {
+        final f = File(dest);
+        if (f.existsSync()) await f.delete();
+      } catch (_) {}
+      return null;
     }
   }
 
