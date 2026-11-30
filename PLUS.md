@@ -12,12 +12,12 @@ Eigene App-ID (`wtf.openstrap.openstrap_edge.plus`, Name „Edge+“), damit sie
 | Wecker | Nach dem Band-Wecker vibriert das Band alle 35 s erneut, bis der Puls 15 s lang ≥ 90 bpm (einstellbar) liegt; max. 20 min. Zusätzlich ein echter **Handy-Wecker** (Weckton in Schleife, auch bei „Nicht stören“) 2 min danach (einstellbar), der bei „wach erkannt“ abgesagt wird. Funktioniert auch mit Smart Wake. | `lib/state/wake_guard.dart`, `ui2/profile/wake_settings.dart`, `notify/notification_service.dart` |
 | Benachrichtigungen | Die Empfänger für **geplante** Benachrichtigungen fehlten im Android-Manifest → geplante Erinnerungen kamen auf Android nie an. Nachgetragen. | `android/app/src/main/AndroidManifest.xml` |
 | Sync | Einstellbar: Intervall (15 min … 4 h), Sync beim Öffnen an/aus, **Nachtpause** ab Uhrzeit (oder ab „Ich gehe schlafen“) bis X min vor dem Wecker (ohne Wecker: feste Uhrzeit). Manueller Sync geht immer. | `lib/sync/sync_schedule.dart`, `sync_policy.dart` (`BackfillPolicy.shouldRun`), `ui2/profile/sync_schedule_screen.dart` |
-| Schnelleinstellung | Kachel **„Ich gehe schlafen“**: speichert „im Bett“ = jetzt + 1 min, startet die Nachtpause. | `android/.../BedtimeTileService.kt`, `lib/sync/bedtime_marks.dart` |
-| Schlaf | Neue Karte **„Ablauf der Nacht“**: Im Bett → Eingeschlafen → Wach geworden → Wieder eingeschlafen → … → Aufgestanden (Wachphasen ab 5 min). | `lib/ui2/screens/night_timeline.dart` |
+| Schnelleinstellungen | Kachel **„Ich gehe schlafen“**: speichert „im Bett“ = jetzt + 1 min, startet die Nachtpause. Kachel **„Nachts wach“**: antippen beim Aufwachen, nochmal beim Wieder-Einschlafen – zählt als Wachphase in der Auswertung. | `android/.../BedtimeTileService.kt`, `NightWakeTileService.kt`, `lib/sync/bedtime_marks.dart` |
+| Schlaf | Karte **„Ablauf der Nacht“** (Im Bett → Eingeschlafen → Wach → Wieder eingeschlafen → … → Aufgestanden) mit **Editor zum Selbst-Eintragen**. Eigene Einträge zählen: Bett/Aufstehen setzen das Schlaffenster (Neu-Auswertung), jede eingetragene Wachzeit wird in der Phasenliste zu „wach“ und Schlafdauer, Effizienz, Phasen, Aufwach-Zahl werden neu berechnet. | `lib/ui2/screens/night_edit.dart`, `night_timeline.dart`, `lib/data/night_log.dart` (`applyUserWake`), Einhängepunkt in `derivation_engine.dart` (`_prepareTargetDay`) |
 | Schritte (Health Connect) | Stunden, die der Handy-Zähler nicht kennt (vor dem Einschalten, nach Neustart), werden aus Health Connect gefüllt — nur fremde Quellen, pro Stunde die beste einzelne Quelle (kein Doppelzählen). Knopf „Frühere Schritte aus Health Connect“ (30 Tage). | `lib/health/health_connect_steps.dart`, `phone_pedometer.dart` |
 | Schritte pro Wachtag | Startseite zählt Schritte vom Aufwachen bis zum nächsten Aufwachen statt 0–24 Uhr (abschaltbar). Reine Anzeige; Kalorien etc. bleiben auf Kalendertagen. | `lib/data/wake_day_steps.dart`, `home_screen.dart` (`wakeDayStepsOr`) |
 
-Tests: `test/plus_features_test.dart`.
+Tests: `test/plus_features_test.dart`, `plus_night_log_test.dart`, `plus_hc_steps_fallback_test.dart`, `plus_restore_rollback_copy_test.dart`.
 
 ## Daten aus der offiziellen App übernehmen
 

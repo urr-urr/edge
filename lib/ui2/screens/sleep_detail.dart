@@ -35,7 +35,7 @@ import '../ui2.dart';
 import 'home_screen.dart';
 import 'investigate.dart';
 import '../plus_text.dart';
-import 'night_timeline.dart';
+import 'night_edit.dart';
 import 'metric_detail.dart';
 import 'naps.dart';
 import 'rough_night.dart';
@@ -906,7 +906,7 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
       // In bed → asleep → awake → asleep again → … → up, read off the same
       // hypnogram drawn above plus the bedtime tile's mark.
       Section(tr(c, 'How the night went', 'Ablauf der Nacht'),
-          NightTimelineCard(n)),
+          NightTimelineCard(n, day: d.day, onChanged: _load)),
 
       // ── 2b · WHOSE WINDOW IS THIS ──
       ...?_windowCard(c, p, d, n),

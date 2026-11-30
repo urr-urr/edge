@@ -25,6 +25,14 @@ class BedtimeMarks {
   /// re-read without polling.
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
+  /// The "Awake in the night" tile's marks: (when, awake?) oldest first.
+  static List<(DateTime, bool)> _nightMarks = const [];
+  static List<(DateTime, bool)> get nightMarks => _nightMarks;
+
+  /// Called after the night marks were (re)read. [live] is true for the
+  /// tile's own nudge (a tap just now), false for a read at start-up.
+  static Future<void> Function({required bool live})? onNightMarks;
+
   static bool _wired = false;
 
   /// Listen for the tile's nudge. Idempotent.
@@ -33,9 +41,16 @@ class BedtimeMarks {
     _wired = true;
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'marked') await refresh();
+      if (call.method == 'nightMarked') {
+        await refresh();
+        await onNightMarks?.call(live: true);
+      }
       return null;
     });
-    unawaited(refresh());
+    unawaited(() async {
+      await refresh();
+      await onNightMarks?.call(live: false);
+    }());
   }
 
   static bool get _supported {
@@ -55,6 +70,18 @@ class BedtimeMarks {
           if (v is num) DateTime.fromMillisecondsSinceEpoch(v.toInt()),
       ]..sort();
       _marks = List.unmodifiable(next);
+      final rawNight = await _ch.invokeListMethod<Object?>('nightMarks');
+      final night = <(DateTime, bool)>[];
+      final flat = rawNight ?? const <Object?>[];
+      for (var i = 0; i + 1 < flat.length; i += 2) {
+        final ms = flat[i], kind = flat[i + 1];
+        if (ms is num && kind is num) {
+          night.add((DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
+              kind.toInt() == 1));
+        }
+      }
+      night.sort((a, b) => a.$1.compareTo(b.$1));
+      _nightMarks = List.unmodifiable(night);
       revision.value++;
     } catch (e) {
       debugPrint('[bedtime] read failed: $e');

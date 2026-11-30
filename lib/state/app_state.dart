@@ -76,6 +76,7 @@ import '../compute/inputs/measurement_inputs.dart'
         profileWithWeighing,
         profileWithoutStaleWeighing;
 import '../compute/profile.dart';
+import '../data/night_log.dart' show absorbTileMarks;
 import '../data/backup_extras.dart';
 import '../data/day_label.dart';
 import '../data/journal_fields.dart'
@@ -393,6 +394,10 @@ class AppState extends ChangeNotifier {
     WakeBackup.setTexts(german: LocaleController.displayLanguageCode == 'de');
     unawaited(WakeBackup.reconcile(e, log: _log));
   }
+
+  /// Fork: analyse one night again after its record changed (the night log
+  /// editor, or tile marks found late). Same forced path a window edit uses.
+  Future<void> reanalyzeNight(String day) => _reanalyzeForOverride(day);
 
   /// The wake settings changed in the alarm screen.
   void wakeSettingsChanged() {
@@ -3551,6 +3556,20 @@ class AppState extends ChangeNotifier {
     SyncSchedule.nextAlarm = () {
       final e = alarmEpoch;
       return e == null ? null : DateTime.fromMillisecondsSinceEpoch(e * 1000);
+    };
+    // Live taps on the "Awake in the night" tile land in the night's record;
+    // marks found at start-up (tapped while nothing was running) also
+    // re-derive a night that was already analysed without them.
+    BedtimeMarks.onNightMarks = ({required bool live}) async {
+      try {
+        final changed = await absorbTileMarks(BedtimeMarks.nightMarks);
+        if (live) return;
+        for (final day in changed) {
+          if (await LocalDb.dayResult(day) != null) await reanalyzeNight(day);
+        }
+      } catch (e) {
+        _log('[night] tile marks not absorbed: $e');
+      }
     };
     BedtimeMarks.wire();
     NotificationService.onWakeStopped =

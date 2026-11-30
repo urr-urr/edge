@@ -19,6 +19,7 @@
 // rolling baseline artifact instead of recomputing the signature ad hoc from
 // metric_series each time.
 
+import '../data/night_log.dart' show NightLog, applyUserWake;
 import '../data/activity_store.dart';
 import '../sync/reset_gate.dart';
 import '../models/activity_suggestion.dart';
@@ -4640,8 +4641,15 @@ class DerivationEngine {
     // newer revision to rows that predate it and certify a stale ceiling.
     final ceilingInput = await _ceilingInputRevision(dayId);
     final useHmmStages = await _hmmStagesOn();
-    final candidate = await _sleepCandidateForDay(dayId, stats: stats, union: union,
+    final staged = await _sleepCandidateForDay(dayId, stats: stats, union: union,
         useHmmStages: useHmmStages);
+    // Fork: the user's own account of the night counts — every stretch they
+    // say they were awake is wake in the stage list, and the night's figures
+    // are recounted from it. See data/night_log.dart.
+    final nightRecord = await NightLog.forDay(dayId);
+    final candidate = nightRecord == null
+        ? staged
+        : applyUserWake(staged, nightRecord.forcedWake());
     final dayStart = _localDayLabelToSec(dayId);
     final dayEnd = _localNextDayLabelToSec(dayId);
 

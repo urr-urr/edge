@@ -123,6 +123,18 @@ class BedtimeTileService : TileService() {
                                 result.success(true)
                             }
                         }
+                        // The "Awake in the night" tile's marks, as
+                        // [epochMs, 1 = awake / 0 = asleep again] pairs.
+                        "nightMarks" -> result.success(
+                            NightWakeTileService.marks(app).flatMap {
+                                listOf(it.first, if (it.second) 1L else 0L)
+                            },
+                        )
+                        "removeNightMark" -> {
+                            val at = call.argument<Number>("atMs")?.toLong()
+                            if (at != null) NightWakeTileService.remove(app, at)
+                            result.success(at != null)
+                        }
                         "remove" -> {
                             val at = call.argument<Number>("atMs")?.toLong()
                             if (at != null) remove(app, at)

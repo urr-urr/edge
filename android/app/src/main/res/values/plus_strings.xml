@@ -2,4 +2,5 @@
 <!-- Strings for the fork's additions (Quick Settings tile, wake alarm). -->
 <resources>
     <string name="tile_bedtime_label">Going to bed</string>
+    <string name="tile_night_wake_label">Awake in the night</string>
 </resources>

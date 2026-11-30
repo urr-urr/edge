@@ -270,6 +270,21 @@
             android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
             android:exported="false" />
 
+        <!-- Quick Settings tile: "Awake in the night" (NightWakeTileService). -->
+        <service
+            android:name=".NightWakeTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_night_wake"
+            android:label="@string/tile_night_wake_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
         <!-- Quick Settings tile: "I'm going to bed" (BedtimeTileService). -->
         <service
             android:name=".BedtimeTileService"
