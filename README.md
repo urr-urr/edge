@@ -1,113 +1,134 @@
+# Edge+
+
+A personal Android fork of [OpenStrap Edge](https://github.com/OpenStrap/edge), the app that
+reads a WHOOP band without a subscription. Same app, same analytics, plus changes to the
+alarm, sleep, sync, check-ins and band notifications. No account, no fees, everything stays on
+the phone.
+
+Based on OpenStrap Edge **0.13.0**. This is an independent fork: not official, not endorsed and
+not supported by the OpenStrap project. Please report problems with Edge+ here, not upstream.
+
 > [!WARNING]
-> **WHOOP users: do not reconnect to the official WHOOP app.**
->
-> If you use OpenStrap or another open-source app, or plan to switch to one later,
-> do not connect your band to the WHOOP app again. It can install firmware updates
-> automatically.
-> Uninstall or disable the WHOOP app to prevent it from updating your band.
->
-> Users report blocked data access on WHOOP 5.0 / MG firmware **50.43.1.0** and
-> **50.43.2.0**. Bluetooth may still connect while history or live data is withheld.
-> OpenStrap cannot issue the WHOOP-signed membership token needed to unlock an
-> affected band. See [firmware compatibility](#whoop-firmware-compatibility)
-> for the evidence and its limits.
+> **Do not reconnect your band to the official WHOOP app.** It can install firmware updates
+> automatically, and on WHOOP 5.0 / MG some updates block open-source apps from the band's
+> data. Uninstall or disable it. Details, with the evidence and its limits:
+> [firmware compatibility](https://github.com/OpenStrap/edge#whoop-firmware-compatibility)
+> in the original README.
 
-<img width="1774" height="887" alt="OpenStrap Edge" src="https://github.com/user-attachments/assets/66653a25-ac97-4f8c-8be1-6c9fceeaf08b" />
+## What Edge+ adds
 
-A health app for your wearables. No subscription, no fees, private by default.
+**Waking up**
 
-<a href="https://trendshift.io/repositories/51733?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-51733" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/51733" alt="OpenStrap%2Fedge | Trendshift" width="250" height="55"/></a>
+- **Wake guard.** After the band alarm, the band keeps buzzing (every 35 s, for up to 20 min)
+  until your pulse stays at 90 bpm or more for 15 s. Threshold adjustable. Works with Smart Wake.
+- **Phone alarm as backup.** A real alarm on the phone, also in Do Not Disturb, two minutes
+  later. Cancelled as soon as you are seen awake.
 
-[![Download for Android](https://img.shields.io/badge/Android-Download%20APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/OpenStrap/edge/releases/latest)
-[![Download on TestFlight](https://img.shields.io/badge/iOS-TestFlight-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](https://testflight.apple.com/join/2BVSwq65)
+**Sleep**
 
-As featured in [Hackaday](https://hackaday.com/2026/07/15/making-a-locked-down-wearable-work-without-a-subscription/) and [Adafruit](https://blog.adafruit.com/2026/07/15/openstrap-edge-makes-a-whoop-4-0-band-useful-without-a-subscription/).
+- **The night as a timeline.** In bed, asleep, awake, asleep again, up. Enter any of it
+  yourself and the night is re-analysed with it.
+- **Saying you are up ends the night.** Enter "Woke up for good" or "Got up" and recovery is
+  scored as soon as the band's record reaches that time, instead of "Sleeping…" for another hour.
+- **Quick Settings tiles.** "Going to bed" and "Awake in the night" record it as it happens.
+
+**Band notifications**
+
+- **Do Not Disturb counts for the band too.** What it holds back never buzzes the strap.
+- **Silent stays silent.** Notifications your phone shows as silent don't buzz the strap either.
+- **Only new messages buzz.** An app re-posting what it already showed stays still, as WhatsApp
+  does with your other chats when you open one.
+- **Quiet until the alarm.** Nothing buzzes from bedtime until the alarm goes off or you enter
+  that you are awake. Can be switched off.
+
+**Day to day**
+
+- **Check-in on Today.** Mood, habits and journal on the start screen, for today and past days.
+- **Steps per waking day.** Counted from wake-up to wake-up, with gaps filled from Health Connect.
+- **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.
+- **Scheduled notifications arrive** on Android, where they used to get lost.
+
+The full list with the code behind each change is in [PLUS.md](PLUS.md) (German). The added
+screens are in English and German; other languages fall back to English.
+
+## Devices
+
+Edge+ is built for and used with a **WHOOP 4.0** on **GrapheneOS**. Everything else the original
+supports (WHOOP 5.0 and MG) is still in the code but not tested here. The changes are Android
+only; iOS is not built from this fork.
 
 | <img src="screenshots/today.png" width="160" alt="Today"> | <img src="screenshots/health.png" width="160" alt="Health"> | <img src="screenshots/sleep.png" width="160" alt="Sleep"> | <img src="screenshots/heart-rate.png" width="160" alt="Resting heart rate"> | <img src="screenshots/workout.png" width="160" alt="Workout"> |
 |:--:|:--:|:--:|:--:|:--:|
 | Today | Health | Sleep | Heart rate | Workout |
 
-## Devices
+Screenshots are from the original app; the parts it shares with Edge+ look the same.
 
-**Supported:** WHOOP 4.0, 5.0, MG, subject to the [firmware restrictions below](#whoop-firmware-compatibility).
+## Install
 
-**Being built:** Oura Ring, Garmin, Pebble, Colmi, Ultrahuman, Mi Band and more.
+There is no published download; [build the APK](#build) and install it.
 
-Full feature list: [docs/FEATURES.md](docs/FEATURES.md).
+Edge+ has its own app id (`wtf.openstrap.openstrap_edge.plus`), so it installs **next to** the
+official app. To move your data over:
 
-## WHOOP firmware compatibility
+1. In the official app: Settings → Data → **Export the database** (`.db`).
+2. In Edge+: choose **Import** on first start (or Settings → Data → Import) and pick that file.
+3. Close or uninstall the official app, then pair the band in Edge+. Only **one** app can hold
+   the band at a time.
 
-Research checked on **November 9, 2026**. These are community observations, not a
-complete list of affected firmware versions.
+For band notifications, Android asks for notification access. Edge+ reads which app posted, when,
+and whether the phone itself stays quiet for it; not what a notification says.
 
-| Device / firmware | Evidence |
-|---|---|
-| WHOOP 5.0, **50.43.1.0** | A [November 7 OpenStrap report](https://github.com/OpenStrap/edge/issues/673) describes successful Bluetooth connections and command replies, but no history or live HR. Data resumed after the official app installed a WHOOP-signed membership token. |
-| WHOOP 5.0 / MG, **50.43.2.0** | A [November 3 NOOP report](https://github.com/ryanbr/noop/issues/2890#issuecomment-6614654919) describes history stopping after the update while live HR and beat timing still worked. This is a reported sync failure; its token-related cause has not been established. |
-| WHOOP MG, **50.42.1.0** | A [November 1 report](https://github.com/ryanbr/noop/issues/2890) records certificate commands and a 45-day certificate counter. It does not establish when enforcement began. |
-| WHOOP 4.0 | These reports do not establish that the same signed-token restriction affects 4.0. Avoid reconnecting it to the official app too if you want to preserve open-source compatibility. |
+## Build
 
-The 50.43.1.0 report describes a device-bound token signed by WHOOP using ES256,
-a public/private-key signature scheme. The band checks WHOOP's signature;
-creating your own key pair cannot produce a token it will accept. The reported
-failure occurs after Bluetooth connects, when the band withholds sensor data.
-The reporter's token lasted about 45 days, but what happens at expiry or when
-membership ends remains unverified. OpenStrap cannot mint or renew these tokens.
+Needs Flutter **3.41.6**, JDK 17 and the Android SDK.
 
-**Release timing:** [users reported receiving 50.43.1.0 on October 19,
-2026](https://www.reddit.com/r/whoop/comments/1xa1r58/firmware_update_available_504310/).
-[WHOOP's release-notes page](https://support.whoop.com/s/article/WHOOP-5-0-MG-Firmware-Release-Notes?language=en_US)
-is dated October 26, 2026 and lists 50.43.2.0 as current. WHOOP says updates are
-automatic and phased, but provides no release date for each version or mention
-of this restriction. **The exact rollout start and first enforcing version are
-unknown.** October 19 establishes that 50.43.1.0 was available by then; October 26
-is the page date, not a confirmed firmware release date.
-
-If your band has already updated, the version alone does not prove it is locked.
-If you plan to switch to OpenStrap later, keep your band off the official WHOOP
-app in the meantime. We are working on a solution, but no fix is available yet.
-These reports do not establish a reliable downgrade.
-
-## Support
-
-OpenStrap has no company, no subscription and no paywall behind it. If it's useful to
-you, a tip helps keep it going.
-
-**Bitcoin**
-
-```
-bc1qvtcch38dcwp967ar764uu6eetw7tf907844wfq
+```bash
+git clone -b edge-plus https://github.com/urr-urr/edge.git
+cd edge
+flutter pub get
+flutter build apk --release
 ```
 
-**EVM** (Ethereum, Base, Arbitrum, Optimism, Polygon)
+Releases are signed with the key named in `android/key.properties`, which is not in the
+repository. An update only installs over a build signed with the same key.
 
+Tests for the fork's features:
+
+```bash
+flutter test test/plus_*_test.dart
 ```
-0x8310C89393366b7eBCD47ABa82e1dfB5ECeFFbD9
+
+How the app works inside is described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), and
+everything it inherits in [docs/FEATURES.md](docs/FEATURES.md).
+
+## Staying up to date
+
+The fork lives on the `edge-plus` branch and follows upstream by merging:
+
+```bash
+git remote add upstream https://github.com/OpenStrap/edge.git
+git fetch upstream
+git merge upstream/main
 ```
 
-## Community
-
-[Discord](https://discord.gg/dUXds5MWkd) · [Reddit](https://www.reddit.com/r/OpenStrap/)
+The fork's own texts sit next to the code (`tr()` from `lib/ui2/plus_text.dart`) instead of in
+the translation files, and most of its logic in files of its own, to keep merges simple.
 
 ## Guides
 
-- [Development: build and run from source](docs/DEVELOPMENT.md)
+Written for the original app, and still valid here:
+
 - [Features](docs/FEATURES.md)
-- [iOS installation](guides/IOS_INSTALLATION.md)
-- [iOS sideload](guides/IOS_SIDELOAD.md)
-- [iOS Shortcuts](guides/IOS_SHORTCUTS.md)
-- [Apple Watch setup](guides/WATCH_SETUP.md)
 - [AI coach](guides/AI_COACH.md)
 - [Tasker integration](guides/TASKER_INTEGRATION.md)
 - [Buzz meanings](guides/BUZZ_MEANINGS.md)
-- [Writing a device adapter](docs/ADAPTERS.md)
 
-## Contributing
+## Credit
 
-Bug reports from real devices are the most useful thing you can send. PRs are welcome;
-read [CONTRIBUTING.md](CONTRIBUTING.md) first, which covers which repo a change belongs
-in. Security issues go through
-[SECURITY.md](SECURITY.md).
+Nearly all of this is the work of the [OpenStrap](https://github.com/OpenStrap) contributors. If
+it is useful to you, [support the original project](https://github.com/OpenStrap/edge#support).
+Fixes that are not specific to this fork belong
+[upstream](https://github.com/OpenStrap/edge/blob/main/CONTRIBUTING.md).
 
 ## Privacy
 
@@ -115,10 +136,10 @@ Everything stays on your phone unless you opt in. Details in [PRIVACY.md](PRIVAC
 
 ## Disclaimer
 
-OpenStrap is independent and not affiliated with or endorsed by WHOOP, Oura, Garmin or
-any device maker. Product names are trademarks of their owners and are used only to
-describe compatibility.
+Edge+ is not affiliated with or endorsed by OpenStrap, WHOOP or any device maker. Product names
+are trademarks of their owners and are used only to describe compatibility. Not a medical device.
 
 ## License
 
-AGPL-3.0. See [LICENSE](LICENSE). The OpenStrap name and logo: [TRADEMARKS.md](TRADEMARKS.md).
+AGPL-3.0, like the original. See [LICENSE](LICENSE). "OpenStrap" and its logo are the project's
+marks and are not covered by that license; see [TRADEMARKS.md](TRADEMARKS.md).
