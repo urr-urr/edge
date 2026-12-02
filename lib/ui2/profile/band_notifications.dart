@@ -28,7 +28,12 @@ import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../notify/notification_relay.dart';
+import '../../notify/relay_night.dart';
 import '../../state/app_state.dart';
+import '../../state/clock_format.dart' show formatClockOf;
+import '../../state/prefs.dart';
+import '../../sync/sync_schedule.dart';
+import '../plus_text.dart';
 import '../ui2.dart';
 import 'profile.dart' show SetRow, settingsGroup;
 
@@ -91,8 +96,101 @@ class _BandNotificationsState extends State<BandNotifications>
         onEnabled: relay.setEnabled,
         onGrant: relay.requestPermission,
         onApp: relay.setAppEnabled,
+        night: const RelayNightSettings(),
       ),
     );
+  }
+}
+
+/// Fork: when the strap stays still, Do Not Disturb and the night.
+class RelayNightSettings extends StatefulWidget {
+  const RelayNightSettings({super.key});
+
+  @override
+  State<RelayNightSettings> createState() => _RelayNightSettingsState();
+}
+
+class _RelayNightSettingsState extends State<RelayNightSettings> {
+  String _clock(int m) => formatClockOf(DateTime(2000, 1, 1, m ~/ 60, m % 60));
+
+  Future<void> _pick(String help, int current, String key) async {
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: current ~/ 60, minute: current % 60),
+      helpText: help,
+    );
+    if (t == null || !mounted) return;
+    Prefs.setInt(key, t.hour * 60 + t.minute);
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final on = RelayNight.enabled;
+    return settingsGroup(c, tr(c, 'When it stays quiet', 'Wann es still bleibt'), [
+      SetRow(
+        LucideIcons.bellOff,
+        C.red,
+        tr(c, 'Do Not Disturb and silent', 'Nicht stören und lautlos'),
+        sub: tr(
+          c,
+          'What Do Not Disturb holds back or your phone shows as silent never '
+              'buzzes the strap. Neither does what an app only posts again.',
+          'Was „Nicht stören“ zurückhält oder dein Handy als lautlos anzeigt, '
+              'vibriert nie am Band. Auch nicht, was eine App nur erneut '
+              'anzeigt.',
+        ),
+        value: tr(c, 'Always', 'Immer'),
+        chevron: false,
+      ),
+      SetRow(
+        LucideIcons.moon,
+        C.indigo,
+        tr(c, 'Quiet until the alarm', 'Still bis zum Wecker'),
+        sub: tr(
+          c,
+          'No buzz from bedtime until your alarm goes off or you enter that '
+              'you are awake.',
+          'Keine Vibration von der Schlafenszeit, bis dein Wecker klingelt oder '
+              'du einträgst, dass du wach bist.',
+        ),
+        chevron: false,
+        trailing: Switch(
+          value: on,
+          onChanged: (v) {
+            Prefs.setBool(RelayNight.kEnabled, v);
+            setState(() {});
+          },
+        ),
+      ),
+      if (on) ...[
+        SetRow(
+          LucideIcons.bedDouble,
+          C.indigo,
+          tr(c, 'From', 'Ab'),
+          sub: tr(
+            c,
+            'Or earlier, when you tap "Going to bed". The sync night pause '
+                'uses the same time.',
+            'Oder früher, wenn du „Ich gehe schlafen“ antippst. Die Nachtpause '
+                'beim Sync nutzt dieselbe Uhrzeit.',
+          ),
+          value: _clock(RelayNight.fromMin),
+          chevron: false,
+          onTap: () => _pick(tr(c, 'QUIET FROM', 'STILL AB'),
+              RelayNight.fromMin, SyncSchedule.kPauseFromMin),
+        ),
+        SetRow(
+          LucideIcons.sunrise,
+          C.yellow,
+          tr(c, 'Without an alarm, until', 'Ohne Wecker bis'),
+          value: _clock(RelayNight.untilMin),
+          chevron: false,
+          onTap: () => _pick(tr(c, 'QUIET UNTIL', 'STILL BIS'),
+              RelayNight.untilMin, RelayNight.kUntilMin),
+        ),
+      ],
+    ]);
   }
 }
 
@@ -107,7 +205,11 @@ class BandNotificationsView extends StatelessWidget {
     this.onEnabled,
     this.onGrant,
     this.onApp,
+    this.night,
   });
+
+  /// Fork: the quiet settings, shown once the relay can do anything.
+  final Widget? night;
 
   final bool supported, enabled, granted;
   final List<RelayApp> apps;
@@ -205,6 +307,7 @@ class BandNotificationsView extends StatelessWidget {
                           _AppRow(a, onChanged: onApp),
                       ]),
                   ],
+                  if (enabled && granted) ?night,
                   const SizedBox(height: S.x4),
                   StatusCard(
                     l?.bandNotifOneBuzzTitle ?? 'One buzz, not a stream',

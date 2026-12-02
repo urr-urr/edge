@@ -20,6 +20,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart' show Database;
 
 import '../compute/derive_prepare.dart' show SleepSessionCandidate;
 import 'day_label.dart';
@@ -61,6 +62,12 @@ class NightRecord {
       up == null &&
       wakes.isEmpty &&
       tileWakes.isEmpty;
+
+  /// When the user says the sleep was over, whichever of the two they gave.
+  int? get saidAwake => awake ?? up;
+
+  /// The end of the night's window: got up, or at least awake for good.
+  int? get nightEnd => up ?? awake;
 
   /// Every stretch this record says was awake, for a night windowed
   /// `[windowStart, windowEnd)`: falling asleep, each awakening, lying in.
@@ -127,6 +134,28 @@ class NightRecord {
   }
 }
 
+/// When the user says they woke for good from the night ending on [day], in
+/// epoch seconds, or null when they have not said: the editor's "woke up for
+/// good" (else "got up"), else the end of a sleep window they typed in. A
+/// confirmed auto window is not it — its end is the band's guess, and while a
+/// sync is still running that is only where the sync has got to.
+Future<int?> userWakeFor(String day) async {
+  final rec = await NightLog.forDay(day);
+  final said = rec == null || !rec.edited ? null : rec.saidAwake;
+  if (said != null) return said;
+  try {
+    final ov = await LocalDb.getSleepOverride(day);
+    if (ov == null || ov['source'] != 'manual') return null;
+    // The editor owns the window of a night it has a record for, so a record
+    // with the wake left open outranks a window an earlier save wrote.
+    if (rec != null && rec.edited) return null;
+    return (ov['offset_ts'] as num?)?.toInt();
+  } catch (e) {
+    debugPrint('[night_log] wake of $day: $e');
+    return null;
+  }
+}
+
 /// The day a night-time instant belongs to: the night ending on that
 /// morning. 18:00 belongs to tomorrow's night, 03:00 to today's.
 String nightDayOf(DateTime t) => dayLabelOf(t.add(const Duration(hours: 12)));
@@ -135,15 +164,18 @@ class NightLog {
   NightLog._();
 
   static const String table = 'plus_night_log';
-  static bool _ensured = false;
+  /// The database the table is known to be in. Not a plain flag: a restore or
+  /// "Delete everything" swaps the file under a running app, and the new one
+  /// does not have the table.
+  static Database? _ensuredIn;
 
   static Future<void> _ensure() async {
-    if (_ensured) return;
     final db = await LocalDb.instance;
+    if (identical(_ensuredIn, db)) return;
     await db.execute('CREATE TABLE IF NOT EXISTS $table ('
         'day_id TEXT PRIMARY KEY, json TEXT NOT NULL, '
         'updated_at INTEGER NOT NULL)');
-    _ensured = true;
+    _ensuredIn = db;
   }
 
   /// Bumped on every write so screens re-read.

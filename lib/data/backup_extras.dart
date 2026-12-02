@@ -59,6 +59,8 @@ const Map<String, String> kPrefsNotBackedUp = {
       'install observes its own',
   'intervals_icu_auto_push': 'belongs to this phone\'s intervals.icu sign-in, '
       'which does not travel; connect again on the new phone',
+  'plus_relay_morning_ms': 'when the last alarm went off; says nothing about '
+      'the night this phone is in now',
   'hue_room': 'names a room on the bridge linked to this phone; link the '
       'bridge again on the new phone',
   'integration_weather_on': 'needs location access granted on this phone; '
@@ -178,6 +180,22 @@ const Map<String, String> kPrefTypes = {
   'onboard.skipped_pairing': 'bool',
   'onboarding_choice': 'string',
   'phone_steps': 'bool',
+  'plus_relay_night_quiet': 'bool',
+  'plus_relay_until_min': 'int',
+  'plus_steps_wake_day': 'bool',
+  'plus_sync_interval_min': 'int',
+  'plus_sync_night_pause': 'bool',
+  'plus_sync_on_open': 'bool',
+  'plus_sync_pause_from_min': 'int',
+  'plus_sync_pause_lead_min': 'int',
+  'plus_sync_pause_until_min': 'int',
+  'plus_wake_backup_min': 'int',
+  'plus_wake_guard': 'bool',
+  'plus_wake_hold_s': 'int',
+  'plus_wake_hr': 'int',
+  'plus_wake_max_min': 'int',
+  'plus_wake_rebuzz_s': 'int',
+  'plus_wake_upcoming': 'string',
   'phone_steps_healthstore_purged': 'bool',
   'rough_night.ask': 'string',
   'rough_night.dismissed': 'string',

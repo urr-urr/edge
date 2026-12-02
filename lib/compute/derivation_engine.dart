@@ -19,7 +19,7 @@
 // rolling baseline artifact instead of recomputing the signature ad hoc from
 // metric_series each time.
 
-import '../data/night_log.dart' show NightLog, applyUserWake;
+import '../data/night_log.dart' show NightLog, applyUserWake, userWakeFor;
 import '../data/activity_store.dart';
 import '../sync/reset_gate.dart';
 import '../models/activity_suggestion.dart';
@@ -2324,10 +2324,16 @@ const int kOvernightGiveUpSec = 12 * 60 * 60;
 /// for the give-up. A caught-up edge before local noon is still a night that
 /// may not have started (awake at 00:30, the coming sleep has no window yet),
 /// so "no sleep" waits for noon.
+///
+/// [userWakeSec] (fork) is when the user SAYS they woke for good. The margin
+/// exists because a window closing at the edge may just be where the sync
+/// stopped; the user's own word is not that guess, so a night whose record
+/// reaches their wake is complete without it.
 bool overnightSettled({
   required int? sleepOffsetSec,
   required int dataEdgeSec,
   int? nowSec,
+  int? userWakeSec,
 }) {
   if (sleepOffsetSec == null) {
     if (nowSec == null) return false;
@@ -2336,6 +2342,7 @@ bool overnightSettled({
             dataEdgeSec >= nowSec - _headlineFreezeMarginSec) ||
         nowSec >= dataEdgeSec + kOvernightGiveUpSec;
   }
+  if (userWakeSec != null && dataEdgeSec >= userWakeSec) return true;
   return dataEdgeSec >= sleepOffsetSec + _headlineFreezeMarginSec ||
       (nowSec != null && nowSec >= sleepOffsetSec + kOvernightGiveUpSec);
 }
@@ -2374,16 +2381,24 @@ extension RecoveryStateWire on RecoveryState {
 /// window has not settled ([overnightSettled]) is provisional; settled is
 /// final. No window at all and not settled is null: nothing says the user is
 /// asleep (an unworn night reads the same until noon), so no state is claimed.
+///
+/// A night the user says they woke from ([userWakeSec], fork) is never "in
+/// progress": final once the record reaches that wake, provisional until then.
 RecoveryState? recoveryStateOf({
   required int? wakeSec,
   required int dataEdgeSec,
   int? nowSec,
+  int? userWakeSec,
 }) {
   if (overnightSettled(
-      sleepOffsetSec: wakeSec, dataEdgeSec: dataEdgeSec, nowSec: nowSec)) {
+      sleepOffsetSec: wakeSec,
+      dataEdgeSec: dataEdgeSec,
+      nowSec: nowSec,
+      userWakeSec: userWakeSec)) {
     return RecoveryState.finalReady;
   }
   if (wakeSec == null) return null;
+  if (userWakeSec != null) return RecoveryState.provisional;
   return dataEdgeSec >= wakeSec + kWakeConfirmMarginSec
       ? RecoveryState.provisional
       : RecoveryState.nightInProgress;
@@ -8330,6 +8345,7 @@ class DerivationEngine {
     final overnightComplete = overnightSettled(
       sleepOffsetSec: day.sleepOffsetSec,
       dataEdgeSec: dataNowSec,
+      userWakeSec: await userWakeFor(day.date),
     );
     final current = await LocalDb.frozenHeadline();
     final next = nextFrozenHeadline(

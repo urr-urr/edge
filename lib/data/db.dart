@@ -68,6 +68,7 @@ import 'hyrox_store.dart';
 import 'triathlon_store.dart';
 import 'med_store.dart';
 import 'models.dart';
+import 'night_log.dart' show userWakeFor;
 import 'nutrition_store.dart';
 import 'observation.dart';
 import 'series_codec.dart';
@@ -15350,11 +15351,14 @@ class LocalDb {
       // without the stamp fall back to the band's edge.
       final edgeSec =
           (decoded['data_edge_sec'] as num?)?.toInt() ?? bandEdgeSec;
+      // Fork: the user's own "I am up" ends the night; see [userWakeFor].
+      final userWakeSec = dayId == today ? await userWakeFor(dayId) : null;
       if (dayId == today) {
         recoveryState = recoveryStateOf(
           wakeSec: wakeSec,
           dataEdgeSec: edgeSec,
           nowSec: nowSec,
+          userWakeSec: userWakeSec,
         )?.wire;
       }
       final flags = decoded['flags'];
@@ -15369,6 +15373,7 @@ class LocalDb {
             sleepOffsetSec: wakeSec,
             dataEdgeSec: edgeSec,
             nowSec: nowSec,
+            userWakeSec: userWakeSec,
           )) {
         // When the give-up lands; getToday re-checks then, since a quiet
         // strap triggers no derive to do it.

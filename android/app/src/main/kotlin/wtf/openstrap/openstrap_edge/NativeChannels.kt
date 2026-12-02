@@ -97,6 +97,8 @@ object NativeChannels {
         // "Going to bed" Quick Settings tile — in-bed marks for the night
         // timeline and the night sync pause.
         BedtimeTileService.register(engine, app)
+        // Do Not Disturb and "is this post new" for the band-notification relay.
+        RelayPosts.register(engine, app)
 
         MethodChannel(engine.dartExecutor.binaryMessenger, EDGE_TRACKING_CHANNEL)
             .setMethodCallHandler { call, result ->

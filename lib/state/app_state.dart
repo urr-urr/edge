@@ -76,7 +76,7 @@ import '../compute/inputs/measurement_inputs.dart'
         profileWithWeighing,
         profileWithoutStaleWeighing;
 import '../compute/profile.dart';
-import '../data/night_log.dart' show absorbTileMarks;
+import '../data/night_log.dart' show absorbTileMarks, userWakeFor;
 import '../data/backup_extras.dart';
 import '../data/day_label.dart';
 import '../data/journal_fields.dart'
@@ -134,6 +134,7 @@ import '../platform/tasker_bridge.dart';
 import '../data/models.dart';
 import '../notify/device_alerts.dart';
 import '../notify/notification_relay.dart';
+import '../notify/relay_night.dart';
 import '../notify/notification_service.dart';
 import '../notify/tap_router.dart';
 import '../notify/water_buzzer.dart';
@@ -204,6 +205,7 @@ bool recoveryNightSettled({
   required Map<String, dynamic>? payload,
   required int dataEdgeSec,
   required int nowSec,
+  int? userWakeSec,
 }) {
   if (dayId != todayLabel()) return true;
   // A no-sleep window's `value` is the string '—', not a Map.
@@ -215,6 +217,7 @@ bool recoveryNightSettled({
     sleepOffsetSec: offsetMs is num ? offsetMs ~/ 1000 : null,
     dataEdgeSec: dataEdgeSec,
     nowSec: nowSec,
+    userWakeSec: userWakeSec,
   );
 }
 
@@ -2768,6 +2771,7 @@ class AppState extends ChangeNotifier {
             ? await wearableLastTs() ?? 0
             : await LocalDb.lastDecodedRecTs() ?? 0,
         nowSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        userWakeSec: await userWakeFor(dayId),
       )) {
         return;
       }
@@ -6191,6 +6195,7 @@ class AppState extends ChangeNotifier {
       }
       await engine.runAlarm();
       _log('[smart-wake] light sleep detected inside the window — early buzz.');
+      RelayNight.noteMorning(DateTime.now());
       // Fork: the early buzz is the wake-up, so the guard starts here; the
       // band's fallback fire at the set time is then ignored once you are up.
       unawaited(_wakeGuard.start(DateTime.now(), firedEpochSec: epoch));
@@ -6645,6 +6650,8 @@ class AppState extends ChangeNotifier {
       case AlarmEffect.fired:
         _log('[alarm] strap FIRED — EXECUTED (event $id) received.');
         _alarmFiredAt = DateTime.fromMillisecondsSinceEpoch(wallTs * 1000);
+        // Fork: from here band notifications may buzz again.
+        RelayNight.noteMorning(_alarmFiredAt!);
         unawaited(SharedPreferences.getInstance()
             .then((p) => p.setInt('alarm_fired_at', wallTs))
             .catchError((Object e) {

@@ -2,11 +2,17 @@
 // addition). The event logic lives in night_timeline.dart; the record and how
 // it counts in the analysis in data/night_log.dart.
 
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/day_label.dart' show todayLabel;
+import '../../data/db.dart';
 import '../../data/night_log.dart';
+import '../../notify/relay_night.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../../sync/bedtime_marks.dart';
@@ -126,20 +132,56 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
   Future<void> _edit(List<NightEvent> shown) async {
     final day = widget.day;
     if (day == null) return;
+    var initial = _mine
+        ? _record!
+        : recordFromEvents(shown, tileWakes: _record?.tileWakes ?? const []);
+    if (!_mine) {
+      // While the night still counts as running, its "woke up" and "got up"
+      // are only where the sync has got to. Offered as a prefill they would
+      // be saved as the user's word and cut the night off there.
+      if (await _stillRunning(day)) {
+        initial = initial.copyWith(clearAwake: true, clearUp: true);
+      }
+      // No staged night yet, but the bedtime tile knows when it began.
+      if (initial.inBed == null && initial.asleep == null) {
+        initial = initial.copyWith(inBed: _tileBed(day));
+      }
+    }
+    if (!mounted) return;
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => NightEditScreen(
           day: day,
-          initial: _mine
-              ? _record!
-              : recordFromEvents(shown,
-                  tileWakes: _record?.tileWakes ?? const []),
+          initial: initial,
           hasRecord: _mine,
+          hasWindow: widget.night['onset_ts'] is num,
         ),
       ),
     );
     await _load();
     if (saved == true) await widget.onChanged?.call();
+  }
+
+  /// Whether [day] is tonight's night and no wake of it is confirmed yet.
+  Future<bool> _stillRunning(String day) async {
+    if (day != todayLabel()) return false;
+    try {
+      final raw = (await LocalDb.computeFreshness('today'))?['payload_json'];
+      final m = raw is String ? jsonDecode(raw) : null;
+      return m is Map &&
+          m['today_day'] == day &&
+          m['recovery_state'] == 'night_in_progress';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The newest bedtime-tile tap belonging to the night ending on [day].
+  int? _tileBed(String day) {
+    for (final m in BedtimeMarks.marks.reversed) {
+      if (nightDayOf(m) == day) return m.millisecondsSinceEpoch ~/ 1000;
+    }
+    return null;
   }
 
   @override
@@ -282,11 +324,15 @@ class NightEditScreen extends StatefulWidget {
   final NightRecord initial;
   final bool hasRecord;
 
+  /// Whether the night already has a window of its own to apply this to.
+  final bool hasWindow;
+
   const NightEditScreen({
     super.key,
     required this.day,
     required this.initial,
     this.hasRecord = false,
+    this.hasWindow = true,
   });
 
   @override
@@ -351,19 +397,38 @@ class _NightEditScreenState extends State<NightEditScreen> {
           });
       return;
     }
+    final draft = _draft;
+    // Either end will do: asleep stands in for in bed, awake for got up.
+    final start = draft.inBed ?? draft.asleep;
+    final end = draft.nightEnd;
+    if (end != null && start == null && !widget.hasWindow) {
+      setState(() => _error = tr(
+          context,
+          'The band has not worked this night out yet. Enter "In bed" or '
+              '"Fell asleep" too.',
+          'Das Band hat diese Nacht noch nicht ausgewertet. Trag bitte auch '
+              '„Im Bett“ oder „Eingeschlafen“ ein.'));
+      return;
+    }
     final app = context.read<AppState>();
     setState(() => (_busy = true, _error = null));
     try {
-      await NightLog.save(widget.day, _draft);
+      await NightLog.save(widget.day, draft);
+      final said = draft.saidAwake;
+      final tonight = widget.day == todayLabel();
+      if (said != null && tonight) {
+        RelayNight.noteMorning(
+            DateTime.fromMillisecondsSinceEpoch(said * 1000));
+      }
       var windowSet = false;
-      if (_inBed != null && _up != null) {
+      if (start != null && end != null) {
         try {
           // Restages the night inside your window and re-derives it; the
           // record above is applied on top in that same pass.
           await app.setSleepOverride(
             widget.day,
-            DateTime.fromMillisecondsSinceEpoch(_inBed! * 1000),
-            DateTime.fromMillisecondsSinceEpoch(_up! * 1000),
+            DateTime.fromMillisecondsSinceEpoch(start * 1000),
+            DateTime.fromMillisecondsSinceEpoch(end * 1000),
           );
           windowSet = true;
         } catch (_) {
@@ -372,6 +437,14 @@ class _NightEditScreenState extends State<NightEditScreen> {
         }
       }
       if (!windowSet) await app.reanalyzeNight(widget.day);
+      // Recovery is final once the record reaches the wake you entered. If
+      // the band has not handed that part over yet, fetch it now instead of
+      // at the next interval; the sync re-analyses today by itself.
+      if (said != null &&
+          tonight &&
+          (await LocalDb.lastDecodedRecTs() ?? 0) < said) {
+        unawaited(app.syncNow());
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) setState(() => (_busy = false, _error = '$e'));

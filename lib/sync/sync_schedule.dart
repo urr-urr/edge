@@ -105,7 +105,8 @@ DateTime _atMinute(DateTime day, int minuteOfDay) =>
 /// after the start; otherwise the first [untilMin] after the start. A window
 /// never ends before it starts — an alarm closer than the lead simply means no
 /// pause that night.
-@visibleForTesting
+///
+/// The band-notification relay's quiet night uses it too, with no lead.
 ({DateTime start, DateTime end}) nightPauseWindow({
   required DateTime now,
   required int fromMin,

@@ -19,13 +19,26 @@ import 'package:notification_listener_service/notification_listener_service.dart
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'notification_prefs.dart';
+import 'relay_night.dart';
+import 'relay_posts.dart';
 
 class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   NotificationRelay({
     required this.buzz,
     required this.isConnected,
     Future<bool> Function()? quietNow,
-  }) : quietNow = quietNow ?? _appQuietNow;
+    Future<RelaySnapshot?> Function(String package)? snapshot,
+  })  : quietNow = quietNow ?? _appQuietNow,
+        snapshot = snapshot ?? RelaySnapshot.read;
+
+  /// The app's notifications as the system shows them now (fork): what says
+  /// whether a post is new and whether Do Not Disturb holds it back.
+  final Future<RelaySnapshot?> Function(String package) snapshot;
+  final RelayFreshness _freshness = RelayFreshness();
+
+  /// Looks run one after the other: two posts read and compared at once would
+  /// both find the same message new.
+  Future<void> _looks = Future<void>.value();
 
   // The plugin's own MethodChannel. v1.0.0's Dart API doesn't expose the native
   // rebind/health handlers, so we invoke them directly to self-heal when Android
@@ -55,6 +68,8 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   final Future<bool> Function() quietNow;
 
   static Future<bool> _appQuietNow() async {
+    // Fork: nothing at night until the alarm. See relay_night.dart.
+    if (RelayNight.quietNow()) return true;
     final prefs = await NotificationPrefs.load();
     final t = DateTime.now();
     return prefs.inQuietHours(t.hour * 60 + t.minute);
@@ -305,14 +320,48 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   void _onNotification(ServiceNotificationEvent e) {
     // Only fresh, user-facing posts: skip removals and persistent/ongoing ones
     // (media players, foreground-service notifications) — those aren't "a ping".
-    if (e.hasRemoved || e.onGoing) return;
     final pkg = e.packageName;
     if (pkg.isEmpty) return;
+    if (e.hasRemoved) {
+      if (_packages.contains(pkg)) _enqueue(() => _noteRemoved(pkg));
+      return;
+    }
+    if (e.onGoing) return;
     // BEFORE the allow-list check: an app you have not chosen yet is exactly
     // the one the picker needs to be able to offer you.
     noteSeen(pkg, e.appIcon);
     if (!_packages.contains(pkg)) return;
-    if (!isConnected()) return;
+    final offGeneration = _offGeneration;
+    _enqueue(() => _consider(pkg, offGeneration));
+  }
+
+  void _enqueue(Future<void> Function() look) {
+    _looks = _looks.then((_) => look()).catchError((_) {});
+  }
+
+  Future<void> _noteRemoved(String pkg) async {
+    final posts = (await snapshot(pkg))?.posts;
+    if (posts != null) _freshness.noteRemoved(pkg, posts);
+  }
+
+  /// Buzz for [pkg]'s post if it is news and the phone may interrupt for it.
+  ///
+  /// The look comes first, whatever else would keep the strap still: a message
+  /// that came during quiet hours or with the strap away has been seen, and
+  /// must not buzz as new when the app posts it again later.
+  Future<void> _consider(String pkg, int offGeneration) async {
+    final snap = await snapshot(pkg);
+    final posts = snap?.posts;
+    if (posts != null) {
+      final fresh = _freshness.take(
+          pkg, posts, DateTime.now().millisecondsSinceEpoch);
+      if (!fresh.any((p) => p.mayBuzz)) return;
+    } else if (snap != null && snap.dnd) {
+      // Nothing to judge the post by, and the phone is in Do Not Disturb.
+      return;
+    }
+    if (offGeneration != _offGeneration || !isConnected()) return;
+    // Not awaited: the quiet-hours read must not hold up the next look.
     unawaited(_buzzUnlessQuiet(pkg));
   }
 
