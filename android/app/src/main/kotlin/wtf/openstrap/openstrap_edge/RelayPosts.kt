@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcelable
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -43,6 +44,12 @@ object RelayPosts {
         val app = context.applicationContext
         MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
+                if (call.method == "dnd") {
+                    // Here, not on the worker: it has to answer even while a
+                    // snapshot is stuck there.
+                    result.success(dndOn(app))
+                    return@setMethodCallHandler
+                }
                 if (call.method != "snapshot") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -70,10 +77,7 @@ object RelayPosts {
      * listener is not connected and nothing can be said about them.
      */
     private fun snapshot(ctx: Context, pkg: String): Map<String, Any?> {
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val filter = nm.currentInterruptionFilter
-        val dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
-            filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        val dnd = dndOn(ctx)
         val service = NotificationListener.getInstance()
         if (service == null || !NotificationListener.isConnected) {
             return mapOf("dnd" to dnd, "posts" to null)
@@ -111,6 +115,40 @@ object RelayPosts {
             )
         }
         return mapOf("dnd" to dnd, "posts" to posts)
+    }
+
+    /**
+     * Whether any Do Not Disturb mode is on: "Do Not Disturb" itself, bedtime,
+     * a schedule, whatever it lets through. Asked three ways, and one yes is
+     * enough: a buzz too few, not one too many.
+     */
+    private fun dndOn(ctx: Context): Boolean {
+        fun quiet(filter: Int) =
+            filter == NotificationManager.INTERRUPTION_FILTER_PRIORITY ||
+                filter == NotificationManager.INTERRUPTION_FILTER_NONE ||
+                filter == NotificationManager.INTERRUPTION_FILTER_ALARMS
+        try {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (quiet(nm.currentInterruptionFilter)) return true
+        } catch (e: Exception) {
+            Log.w(TAG, "filter: $e")
+        }
+        try {
+            val service = NotificationListener.getInstance()
+            if (service != null && NotificationListener.isConnected &&
+                quiet(service.currentInterruptionFilter)
+            ) {
+                return true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "listener filter: $e")
+        }
+        return try {
+            Settings.Global.getInt(ctx.contentResolver, "zen_mode", 0) != 0
+        } catch (e: Exception) {
+            Log.w(TAG, "zen_mode: $e")
+            false
+        }
     }
 
     /**

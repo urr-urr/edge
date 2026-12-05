@@ -18,6 +18,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 
+import '../state/prefs.dart';
+
 /// One showing notification, as far as the relay looks at it.
 class RelayPost {
   const RelayPost({
@@ -94,6 +96,36 @@ class RelayPost {
   }
 }
 
+const MethodChannel _ch = MethodChannel('openstrap/relay_posts');
+
+/// Do Not Disturb, as the band follows it: on is on.
+///
+/// The phone's own Do Not Disturb has exceptions (priority conversations,
+/// starred contacts, chosen apps), and what those let through used to buzz the
+/// band too. A band that buzzes in Do Not Disturb is broken to the one wearing
+/// it, so the exceptions stay on the phone unless asked for.
+class PhoneDnd {
+  PhoneDnd._();
+
+  static const String kExceptions = 'plus_relay_dnd_exceptions';
+
+  /// Whether the phone's exceptions buzz the band too.
+  static bool get exceptions => Prefs.getBool(kExceptions, false);
+
+  /// Whether any Do Not Disturb mode is on. Null when Android did not answer;
+  /// false where there is nothing to ask.
+  static Future<bool?> active() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _ch
+          .invokeMethod<bool>('dnd')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 class RelaySnapshot {
   const RelaySnapshot({required this.dnd, this.posts});
 
@@ -102,8 +134,6 @@ class RelaySnapshot {
 
   /// Null when the system could not be asked about the notifications.
   final List<RelayPost>? posts;
-
-  static const MethodChannel _ch = MethodChannel('openstrap/relay_posts');
 
   /// Null off Android or when the native side does not answer.
   static Future<RelaySnapshot?> read(String package) async {

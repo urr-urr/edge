@@ -22,14 +22,41 @@ import 'notification_prefs.dart';
 import 'relay_night.dart';
 import 'relay_posts.dart';
 
+/// What the relay did with a post, and when.
+enum RelayVerdict { buzzed, dnd, silent, quietHours }
+
+class RelayOutcome {
+  const RelayOutcome(this.package, this.at, this.verdict);
+  final String package;
+  final DateTime at;
+  final RelayVerdict verdict;
+}
+
 class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   NotificationRelay({
     required this.buzz,
     required this.isConnected,
     Future<bool> Function()? quietNow,
     Future<RelaySnapshot?> Function(String package)? snapshot,
+    Future<bool?> Function()? dndNow,
   })  : quietNow = quietNow ?? _appQuietNow,
-        snapshot = snapshot ?? RelaySnapshot.read;
+        snapshot = snapshot ?? RelaySnapshot.read,
+        dndNow = dndNow ?? PhoneDnd.active;
+
+  /// Whether the phone is in Do Not Disturb (fork), for when [snapshot] could
+  /// not say. Null: not even this could.
+  final Future<bool?> Function() dndNow;
+
+  /// What became of the last post of an armed app (fork), for the settings
+  /// screen: without it "it still buzzes" cannot be told from "it was not
+  /// this that buzzed". This run only.
+  RelayOutcome? get lastOutcome => _lastOutcome;
+  RelayOutcome? _lastOutcome;
+
+  void _note(String pkg, RelayVerdict v) {
+    _lastOutcome = RelayOutcome(pkg, DateTime.now(), v);
+    notifyListeners();
+  }
 
   /// The app's notifications as the system shows them now (fork): what says
   /// whether a post is new and whether Do Not Disturb holds it back.
@@ -352,12 +379,23 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _consider(String pkg, int offGeneration) async {
     final snap = await snapshot(pkg);
     final posts = snap?.posts;
+    var judged = false;
     if (posts != null) {
       final fresh = _freshness.take(
           pkg, posts, DateTime.now().millisecondsSinceEpoch);
-      if (!fresh.any((p) => p.mayBuzz)) return;
-    } else if (snap != null && snap.dnd) {
-      // Nothing to judge the post by, and the phone is in Do Not Disturb.
+      // A re-post is no news: it does not replace the last outcome either.
+      if (fresh.isEmpty) return;
+      judged = fresh.any((p) => p.mayBuzz);
+      if (!judged && !(snap?.dnd ?? false)) {
+        _note(pkg, RelayVerdict.silent);
+        return;
+      }
+    }
+    // Do Not Disturb on means still, whatever it lets through, and so does not
+    // knowing: a buzz too few, not one at night.
+    final dnd = snap?.dnd ?? await dndNow() ?? true;
+    if (dnd && !(judged && PhoneDnd.exceptions)) {
+      _note(pkg, RelayVerdict.dnd);
       return;
     }
     if (offGeneration != _offGeneration || !isConnected()) return;
@@ -377,7 +415,10 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
       // A prefs read that fails must not turn the relay off outright.
       quiet = false;
     }
-    if (quiet) return;
+    if (quiet) {
+      _note(pkg, RelayVerdict.quietHours);
+      return;
+    }
     // The user may have switched the relay or this app off, or the strap
     // dropped, while the read was pending.
     if (offGeneration != _offGeneration ||
@@ -393,6 +434,7 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     if (now - _lastAnyBuzzMs < _globalFloorMs) return;
     _lastBuzzMs[pkg] = now;
     _lastAnyBuzzMs = now;
+    _note(pkg, RelayVerdict.buzzed);
     // Fire-and-forget; never let a BLE hiccup throw into the system callback.
     unawaited(buzz().catchError((_) {}));
   }

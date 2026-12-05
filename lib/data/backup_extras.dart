@@ -180,6 +180,7 @@ const Map<String, String> kPrefTypes = {
   'onboard.skipped_pairing': 'bool',
   'onboarding_choice': 'string',
   'phone_steps': 'bool',
+  'plus_relay_dnd_exceptions': 'bool',
   'plus_relay_night_quiet': 'bool',
   'plus_relay_until_min': 'int',
   'plus_steps_wake_day': 'bool',

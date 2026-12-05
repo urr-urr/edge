@@ -315,12 +315,54 @@ void main() {
 
   group('wake-day steps', () {
     final mid = sec(DateTime(2026, 11, 30));
-    test('a plausible wake-up starts the day, anything else is midnight', () {
-      expect(plausibleWakeStart(mid, null), mid);
-      expect(plausibleWakeStart(mid, mid + 7 * 3600), mid + 7 * 3600);
-      expect(plausibleWakeStart(mid, mid - 2 * 3600), mid - 2 * 3600);
-      expect(plausibleWakeStart(mid, mid - 8 * 3600), mid);
-      expect(plausibleWakeStart(mid, mid + 20 * 3600), mid);
+    int h(num hours) => mid + (hours * 3600).round();
+    int? start(num now,
+            {num? night, num? user, num? alarm, List<(int, int)>? active}) =>
+        wakeDayStart(
+          midnight: mid,
+          now: h(now),
+          nightEnd: night == null ? null : h(night),
+          userWake: user == null ? null : h(user),
+          alarm: alarm == null ? null : h(alarm),
+          active: active ?? const [],
+        );
+
+    test('the analysed night starts the day', () {
+      expect(start(9, night: 7), h(7));
+      expect(start(9, night: -2), h(-2));
+      // Not plausible as this day's wake-up.
+      expect(start(9, night: -8), isNull);
+      expect(start(21, night: 20), h(4));
+    });
+    test('midnight never does: until the wake-up the day has not started', () {
+      expect(start(0.2), isNull);
+      expect(start(0.75, active: [(h(-3), h(-2)), (h(0), h(0.75))]), isNull);
+      // Still out at five.
+      expect(
+          start(5, active: [for (var i = -4; i < 5; i++) (h(i), h(i + 1))]),
+          isNull);
+    });
+    test('what the user or the alarm says stands in for the analysis', () {
+      expect(start(8, user: 7.2), h(7.2));
+      expect(start(8, alarm: 6.5), h(6.5));
+      expect(start(8, night: 7, user: 7.2, alarm: 6.5), h(7));
+      // Yesterday evening's alarm is not this morning's.
+      expect(start(8, alarm: -3), isNull);
+    });
+    test('else the long stretch without steps does', () {
+      // Walk home 00-01, up at 08, desk from 09.
+      final day = [(h(-2), h(-1)), (h(0), h(1)), (h(8), h(9))];
+      expect(start(9, active: day), h(8));
+      // A desk morning longer than the night is not the night.
+      expect(
+          start(16, active: [
+            (h(0), h(1)), (h(6), h(7)), (h(14.5), h(15)), //
+          ]),
+          h(6));
+      // A film before the walk home is not a night either.
+      expect(start(1, active: [(h(-4), h(-3.5)), (h(0.5), h(1))]), isNull);
+      // Nothing to go by at all, in the afternoon.
+      expect(start(16), h(4));
     });
     test('a span goes to the side its midpoint is on', () {
       final wake = mid + 7 * 3600 + 20 * 60; // 07:20

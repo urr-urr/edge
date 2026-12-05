@@ -36,6 +36,7 @@ import '../../data/day_label.dart';
 import '../../data/local_repository.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../activity/catalogue.dart' show activityByName;
+import '../plus_text.dart';
 import '../profile/devices.dart' show bandLabelFor;
 import '../ui2.dart';
 import 'home_screen.dart' show clockOfTs, prettyDay, repoOf, thousands;
@@ -76,7 +77,17 @@ class DayStepsData {
     this.note,
     this.bandLabel = _defaultBand,
     this.bandHasNoCounter = false,
+    this.fromTs,
+    this.toTs,
+    this.open = false,
   });
+
+  /// Fork: the wake day these spans are from, wake-up to wake-up (epoch
+  /// seconds). Null on a day counted from midnight to midnight.
+  final int? fromTs, toTs;
+
+  /// Fork: that day is still running; [toTs] is the time of the read.
+  final bool open;
 
   /// The fallback name for the strap. Nothing is paired, or the link has not
   /// said which generation it is this process — either way, naming a model we
@@ -153,8 +164,21 @@ class DayStepsData {
       note: d['note'] as String?,
       bandLabel: bandLabel,
       bandHasNoCounter: bandHasNoCounter,
+      fromTs: (d['from_ts'] as num?)?.toInt(),
+      toTs: (d['to_ts'] as num?)?.toInt(),
+      open: d['open'] == true,
     );
   }
+}
+
+/// Fork: the chart of a wake day runs from the hour of the wake-up, and for as
+/// long as the day did (a full day's width while it is still running).
+({int start, int hours}) wakeAxis(int fromTs, int toTs) {
+  final w = DateTime.fromMillisecondsSinceEpoch(fromTs * 1000);
+  final start = DateTime(w.year, w.month, w.day, w.hour)
+          .millisecondsSinceEpoch ~/
+      1000;
+  return (start: start, hours: ((toTs - start) / 3600).ceil().clamp(24, 40));
 }
 
 /// 24 hourly buckets, one list per sensor, apportioned across the hours each
@@ -168,15 +192,21 @@ class DayStepsData {
 /// not a new claim: `resolveDaySteps` already apportions by shared time when it
 /// settles an overlap. Nothing is invented — a span's steps stay inside the
 /// span's own extent.
-(List<double?>, List<double?>) hourlySteps(List<DayStepSpan> spans) {
-  final band = List<double>.filled(24, 0);
-  final phone = List<double>.filled(24, 0);
+///
+/// Fork: with [axis] the buckets are the hours from its start instead.
+(List<double?>, List<double?>) hourlySteps(List<DayStepSpan> spans,
+    {({int start, int hours})? axis}) {
+  final n = axis?.hours ?? 24;
+  final band = List<double>.filled(n, 0);
+  final phone = List<double>.filled(n, 0);
   for (final s in spans) {
     final dur = s.endTs - s.startTs;
     if (dur <= 0) continue;
     for (var t = s.startTs; t < s.endTs; t += 60) {
       final secs = (s.endTs - t).clamp(0, 60);
-      final h = DateTime.fromMillisecondsSinceEpoch(t * 1000).hour;
+      final h = axis == null
+          ? DateTime.fromMillisecondsSinceEpoch(t * 1000).hour
+          : ((t - axis.start) ~/ 3600).clamp(0, n - 1);
       final share = s.steps * secs / dur;
       if (s.fromBand) {
         band[h] += share;
@@ -189,9 +219,9 @@ class DayStepsData {
   // Two overlaid bars would hide the shorter one behind the taller, which is
   // the one thing a source chart may not do. The hour's height is still every
   // step counted in it, and the rows below carry the exact spans.
-  final a = List<double?>.filled(24, null);
-  final b = List<double?>.filled(24, null);
-  for (var h = 0; h < 24; h++) {
+  final a = List<double?>.filled(n, null);
+  final b = List<double?>.filled(n, null);
+  for (var h = 0; h < n; h++) {
     final sum = band[h] + phone[h];
     if (sum < .5) continue; // never measured — a hole, not a zero
     if (band[h] >= phone[h]) {
@@ -386,18 +416,35 @@ class _DayStepsDetailState extends State<DayStepsDetail> {
   // ── when they were counted ─────────────────────────────────────────────────
   Widget _chart(BuildContext c, P p, DayStepsData d) {
     final l = AppLocalizations.of(c);
-    final (band, phone) = hourlySteps(d.spans);
-    final totals = [for (var h = 0; h < 24; h++) band[h] ?? phone[h]];
+    final wake = d.fromTs == null || d.toTs == null
+        ? null
+        : wakeAxis(d.fromTs!, d.toTs!);
+    final (band, phone) = hourlySteps(d.spans, axis: wake);
+    final totals = [for (var h = 0; h < band.length; h++) band[h] ?? phone[h]];
     final axis = AxisSpec.of(totals.whereType<double>(), floor: 0);
     return Surface(
       child: Column(
         children: [
+          if (d.fromTs != null && d.toTs != null) ...[
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(_wakeWindow(c, d),
+                  style: F.cap.copyWith(color: p.ink2)),
+            ),
+            const SizedBox(height: S.x3),
+          ],
           ChartFrame(
             title: l?.dayStepsChartTitle ?? 'When they were counted',
             unit: l?.dayStepsUnit ?? 'steps',
             height: 150,
             yAxis: axis,
-            xLabels: const ['00:00', '12:00', '24:00'],
+            xLabels: wake == null
+                ? const ['00:00', '12:00', '24:00']
+                : [
+                    clockOfTs(wake.start),
+                    clockOfTs(wake.start + wake.hours * 1800),
+                    clockOfTs(wake.start + wake.hours * 3600),
+                  ],
             series: totals,
             // ONE colour, one key — a day with a single sensor has nothing to
             // tell apart, and a legend of one is noise.
@@ -453,6 +500,23 @@ class _DayStepsDetailState extends State<DayStepsDetail> {
         ],
       ),
     );
+  }
+
+  /// Fork: from which wake-up to which, in words.
+  String _wakeWindow(BuildContext c, DayStepsData d) {
+    final l = AppLocalizations.of(c);
+    String at(int ts) {
+      final day = dayLabelOf(DateTime.fromMillisecondsSinceEpoch(ts * 1000));
+      return day == todayLabel()
+          ? clockOfTs(ts)
+          : '${prettyDay(day, l)} ${clockOfTs(ts)}';
+    }
+
+    return d.open
+        ? tr(c, 'Counted since you woke up: ${at(d.fromTs!)}',
+            'Gezählt seit dem Aufwachen: ${at(d.fromTs!)}')
+        : tr(c, 'From waking up to waking up: ${at(d.fromTs!)} – ${at(d.toTs!)}',
+            'Von Aufwachen bis Aufwachen: ${at(d.fromTs!)} – ${at(d.toTs!)}');
   }
 
   /// THE line. One sentence, once, about why these two counts are not the same

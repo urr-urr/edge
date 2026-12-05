@@ -365,19 +365,20 @@ Metric metricOf(Object? raw) => Metric.parse(raw);
 /// of resolving the day per window.
 /// Fork: the step figure for [day] counted from waking up to the next
 /// wake-up (see `wake_day_steps.dart`), or [calendar] unchanged when the
-/// setting is off, the day was counted by a whole-day counter, or no span
-/// falls in the window.
-Future<Metric> wakeDayStepsOr(String? day, Metric calendar) async {
-  if (day == null || !WakeDaySteps.enabled) return calendar;
+/// setting is off, the day was counted by a whole-day counter, or nothing was
+/// counted in spans. `since` is the wake-up, while that day is still running.
+Future<(Metric, int?)> wakeDayStepsOr(String? day, Metric calendar) async {
+  if (day == null || !WakeDaySteps.enabled) return (calendar, null);
   final used = calendar.inputsUsed;
   if (used.contains('band_step_counter') ||
       used.contains('wearable_pedometer')) {
-    return calendar;
+    return (calendar, null);
   }
   try {
-    final r = await WakeDaySteps.resolved(day);
-    if (r == null) return calendar;
-    return Metric(
+    final w = await WakeDaySteps.read(day, published: calendar.value);
+    if (w == null) return (calendar, null);
+    final r = w.steps;
+    return (Metric(
       value: r.total,
       unit: calendar.unit ?? 'steps',
       confidence: calendar.confidence > 0 ? calendar.confidence : 1,
@@ -389,9 +390,9 @@ Future<Metric> wakeDayStepsOr(String? day, Metric calendar) async {
       ],
       beta: calendar.beta,
       note: calendar.note,
-    );
+    ), w.open ? w.from : null);
   } catch (_) {
-    return calendar;
+    return (calendar, null);
   }
 }
 
@@ -1799,6 +1800,10 @@ class HomeData {
   final Metric readiness;
   final Metric sleepMin, rhr, steps, calories, caloriesTotal;
 
+  /// Fork: the wake-up [steps] are counted from (epoch seconds), while that
+  /// day is still running.
+  final int? stepsSince;
+
   /// The day's 0–21 strain, read from the same `getToday` bundle the Workout
   /// tab reads. Nothing on this screen computes it.
   final Metric strain;
@@ -1868,6 +1873,7 @@ class HomeData {
     this.sleepMin = Metric.empty,
     this.rhr = Metric.empty,
     this.steps = Metric.empty,
+    this.stepsSince,
     this.calories = Metric.empty,
     this.caloriesTotal = Metric.empty,
     this.strain = Metric.empty,
@@ -1897,6 +1903,7 @@ class HomeData {
         sleepMin: sleepMin,
         rhr: rhr,
         steps: steps,
+        stepsSince: stepsSince,
         calories: calories,
         caloriesTotal: caloriesTotal,
         strain: strain,
@@ -1948,6 +1955,8 @@ class HomeData {
     // getDaySleepV2). Absent stays absent: the ring shows the labelled
     // default, and never measures an old night against today's need.
     final need = metricOf(sleep['need_min']);
+    final (steps, stepsSince) =
+        await wakeDayStepsOr(date, metricOf(strain['steps']));
     return HomeData(
       name: profile['name']?.toString(),
       dayId: date,
@@ -1955,7 +1964,8 @@ class HomeData {
       absentDiag: absentDiag,
       rhr: metricOf(overview['resting_hr']),
       strain: metricOf(strain['strain']),
-      steps: await wakeDayStepsOr(date, metricOf(strain['steps'])),
+      steps: steps,
+      stepsSince: stepsSince,
       calories: metricOf(strain['calories']),
       caloriesTotal: metricOf(strain['calories_total']),
       sleepMin: metricOf(sleep['duration_min']),
@@ -2037,6 +2047,10 @@ class HomeData {
         : await LocalDb.readinessAbsentDiag(
             (today['status'] as Map?)?['today_day']?.toString());
 
+    final (steps, stepsSince) = await wakeDayStepsOr(
+        (today['status'] as Map?)?['today_day']?.toString(),
+        metricOf(d('steps')));
+
     return HomeData(
       name: profile['name']?.toString(),
       dayId: (today['status'] as Map?)?['today_day']?.toString(),
@@ -2053,9 +2067,8 @@ class HomeData {
       sleepStages: stages,
       sleepProvisional: sleepProvisional,
       rhr: overnightMetric(today, d('resting_hr'), l),
-      steps: await wakeDayStepsOr(
-          (today['status'] as Map?)?['today_day']?.toString(),
-          metricOf(d('steps'))),
+      steps: steps,
+      stepsSince: stepsSince,
       calories: metricOf(d('calories')),
       caloriesTotal: metricOf(d('calories_total')),
       stepGoal: (today['step_goal'] as num?)?.toInt() ?? kDefaultStepGoal,
@@ -2923,6 +2936,9 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
                 l?.homeStepsPercentGoal(
                         ((d.steps.value! / d.stepGoal) * 100).clamp(0, 999).round()) ??
                     '${((d.steps.value! / d.stepGoal) * 100).clamp(0, 999).round()}% of goal',
+              if (d.stepsSince != null)
+                tr(c, 'since ${clockOfTs(d.stepsSince)}',
+                    'seit ${clockOfTs(d.stepsSince)}'),
               ?stepSensorLabel(d.steps, l),
             ].join(' · '),
       onTap: () => go(c, detail('steps')),

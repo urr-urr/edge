@@ -34,7 +34,8 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 
 **Band notifications**
 
-- **Do Not Disturb counts for the band too.** What it holds back never buzzes the strap.
+- **Do Not Disturb counts for the band too.** While it is on, no notification buzzes the strap,
+  unless you switch its exceptions on.
 - **Silent stays silent.** Notifications your phone shows as silent don't buzz the strap either.
 - **Only new messages buzz.** An app re-posting what it already showed stays still, as WhatsApp
   does with your other chats when you open one.
@@ -44,7 +45,8 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 **Day to day**
 
 - **Check-in on Today.** Mood, habits and journal on the start screen, for today and past days.
-- **Steps per waking day.** Counted from wake-up to wake-up, with gaps filled from Health Connect.
+- **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
+  with gaps filled from Health Connect.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.
 - **Scheduled notifications arrive** on Android, where they used to get lost.
 

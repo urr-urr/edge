@@ -29,6 +29,7 @@ import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../notify/notification_relay.dart';
 import '../../notify/relay_night.dart';
+import '../../notify/relay_posts.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/prefs.dart';
@@ -96,7 +97,7 @@ class _BandNotificationsState extends State<BandNotifications>
         onEnabled: relay.setEnabled,
         onGrant: relay.requestPermission,
         onApp: relay.setAppEnabled,
-        night: const RelayNightSettings(),
+        night: RelayNightSettings(last: relay.lastOutcome),
       ),
     );
   }
@@ -104,13 +105,58 @@ class _BandNotificationsState extends State<BandNotifications>
 
 /// Fork: when the strap stays still, Do Not Disturb and the night.
 class RelayNightSettings extends StatefulWidget {
-  const RelayNightSettings({super.key});
+  const RelayNightSettings({super.key, this.last});
+
+  /// What became of the last post, when there was one.
+  final RelayOutcome? last;
 
   @override
   State<RelayNightSettings> createState() => _RelayNightSettingsState();
 }
 
-class _RelayNightSettingsState extends State<RelayNightSettings> {
+class _RelayNightSettingsState extends State<RelayNightSettings>
+    with WidgetsBindingObserver {
+  /// Whether the phone is in Do Not Disturb, as the relay sees it.
+  bool? _dnd;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _readDnd();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _readDnd();
+  }
+
+  @override
+  void didUpdateWidget(RelayNightSettings old) {
+    super.didUpdateWidget(old);
+    if (old.last != widget.last) _readDnd();
+  }
+
+  Future<void> _readDnd() async {
+    final on = await PhoneDnd.active();
+    if (mounted && on != _dnd) setState(() => _dnd = on);
+  }
+
+  String _verdict(BuildContext c, RelayVerdict v) => switch (v) {
+        RelayVerdict.buzzed => tr(c, 'buzzed', 'vibriert'),
+        RelayVerdict.dnd =>
+          tr(c, 'still (Do Not Disturb)', 'still (Nicht stören)'),
+        RelayVerdict.silent => tr(c, 'still (silent)', 'still (lautlos)'),
+        RelayVerdict.quietHours =>
+          tr(c, 'still (night)', 'still (Nachtruhe)'),
+      };
+
   String _clock(int m) => formatClockOf(DateTime(2000, 1, 1, m ~/ 60, m % 60));
 
   Future<void> _pick(String help, int current, String key) async {
@@ -131,18 +177,52 @@ class _RelayNightSettingsState extends State<RelayNightSettings> {
       SetRow(
         LucideIcons.bellOff,
         C.red,
-        tr(c, 'Do Not Disturb and silent', 'Nicht stören und lautlos'),
+        tr(c, 'Do Not Disturb', 'Nicht stören'),
         sub: tr(
           c,
-          'What Do Not Disturb holds back or your phone shows as silent never '
-              'buzzes the strap. Neither does what an app only posts again.',
-          'Was „Nicht stören“ zurückhält oder dein Handy als lautlos anzeigt, '
-              'vibriert nie am Band. Auch nicht, was eine App nur erneut '
-              'anzeigt.',
+          'While it is on, no notification buzzes the strap. What your phone '
+              'shows as silent never does, nor what an app only posts again.',
+          'Solange es an ist, vibriert keine Benachrichtigung am Band. Was '
+              'dein Handy als lautlos anzeigt, vibriert nie, auch nicht, was '
+              'eine App nur erneut anzeigt.',
         ),
-        value: tr(c, 'Always', 'Immer'),
+        value: switch (_dnd) {
+          true => tr(c, 'On now', 'Gerade an'),
+          false => tr(c, 'Off now', 'Gerade aus'),
+          null => tr(c, 'Unknown', 'Unbekannt'),
+        },
         chevron: false,
       ),
+      SetRow(
+        LucideIcons.star,
+        C.red,
+        tr(c, 'Exceptions buzz anyway', 'Ausnahmen trotzdem vibrieren'),
+        sub: tr(
+          c,
+          'What you let through Do Not Disturb on the phone (priority chats, '
+              'favourites, chosen apps)',
+          'Was du am Handy bei „Nicht stören“ durchlässt (Prioritäts-Chats, '
+              'Favoriten, ausgewählte Apps)',
+        ),
+        chevron: false,
+        trailing: Switch(
+          key: const ValueKey('dnd-exceptions'),
+          value: PhoneDnd.exceptions,
+          onChanged: (v) {
+            Prefs.setBool(PhoneDnd.kExceptions, v);
+            setState(() {});
+          },
+        ),
+      ),
+      if (widget.last case final last?)
+        SetRow(
+          LucideIcons.history,
+          C.teal,
+          tr(c, 'Last notification', 'Letzte Benachrichtigung'),
+          sub: '${appLabel(last.package)} · ${formatClockOf(last.at)} · '
+              '${_verdict(c, last.verdict)}',
+          chevron: false,
+        ),
       SetRow(
         LucideIcons.moon,
         C.indigo,
@@ -156,6 +236,7 @@ class _RelayNightSettingsState extends State<RelayNightSettings> {
         ),
         chevron: false,
         trailing: Switch(
+          key: const ValueKey('relay-night'),
           value: on,
           onChanged: (v) {
             Prefs.setBool(RelayNight.kEnabled, v);

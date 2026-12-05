@@ -10602,28 +10602,36 @@ class LocalDb {
     return rows.isEmpty ? null : _withDate(rows.first);
   }
 
-  /// Fork (wake-day steps): when [dayId]'s night ended, in epoch seconds, from
-  /// the served day_result. Null when the day has no stored night.
-  static Future<int?> servedSleepOffsetSec(String dayId) async {
-    final db = await instance;
-    final rows = await db.query(
-      'day_result',
-      columns: ['window_json', 'payload_json'],
-      where: 'day_id = ? AND algo_version <= ?',
-      whereArgs: [dayId, _servedAlgoCeiling],
-      orderBy: 'algo_version DESC',
-      limit: 1,
+  /// Fork (wake-day steps): when the night of each day from [first] to [last]
+  /// ended, in epoch seconds, from the served day_result. A day with no stored
+  /// night has no entry.
+  static Future<Map<String, int>> servedSleepOffsets(String first, String last,
+      {DatabaseExecutor? executor}) async {
+    final db = executor ?? await instance;
+    final rows = await db.rawQuery(
+      'SELECT r.day_id AS day_id, r.window_json AS window_json, '
+      // The payload only where the window is not in its own column, as in
+      // [sleepWindowRows].
+      "CASE WHEN r.window_json LIKE '%offset_ms%' THEN NULL "
+      'ELSE r.payload_json END AS payload_json '
+      'FROM day_result r $_servedDayJoin '
+      'WHERE r.day_id >= ? AND r.day_id <= ?',
+      [first, last],
     );
-    if (rows.isEmpty) return null;
-    return sleepOffsetSecOf(rows.first['window_json'], rows.first['payload_json']);
+    final out = <String, int>{};
+    for (final r in rows) {
+      final off = sleepOffsetSecOf(r['window_json'], r['payload_json']);
+      if (off != null) out[r['day_id'] as String] = off;
+    }
+    return out;
   }
 
   /// Fork (wake-day steps): every coverage span whose midpoint falls in
   /// `[fromSec, toSec)`, whatever calendar day it was filed under. Same
   /// row → span mapping as [resolvedStepsForDay].
   static Future<List<CoverageSpan>> coverageSpansBetween(
-      int fromSec, int toSec) async {
-    final db = await instance;
+      int fromSec, int toSec, {DatabaseExecutor? executor}) async {
+    final db = executor ?? await instance;
     // Widened by a day on each side: the midpoint test below is the filter;
     // the WHERE only keeps the scan small.
     final rows = await db.query(

@@ -226,8 +226,11 @@ void main() {
     late bool connected;
     RelaySnapshot? snap;
 
+    bool? dndNow;
+
     NotificationRelay relay({Future<bool> Function()? quiet}) {
       SharedPreferences.setMockInitialValues(const {});
+      dndNow = false;
       buzzes = 0;
       connected = true;
       return NotificationRelay(
@@ -235,6 +238,7 @@ void main() {
         isConnected: () => connected,
         quietNow: quiet ?? () async => false,
         snapshot: (_) async => snap,
+        dndNow: () async => dndNow,
       )..packages.add(wa);
     }
 
@@ -259,10 +263,52 @@ void main() {
       expect(buzzes, 0);
     });
 
-    test('one Do Not Disturb lets through buzzes', () async {
+    test('Do Not Disturb is still for what it lets through too', () async {
       final r = relay();
       final t = now();
       snap = RelaySnapshot(dnd: true, posts: [chat('A', message: t, posted: t)]);
+      r.debugOnNotification(event());
+      await settle();
+      expect(buzzes, 0);
+      expect(r.lastOutcome?.verdict, RelayVerdict.dnd);
+    });
+
+    test('unless its exceptions are asked for', () async {
+      final r = relay();
+      SharedPreferences.setMockInitialValues({PhoneDnd.kExceptions: true});
+      await Prefs.reload();
+      addTearDown(() async {
+        SharedPreferences.setMockInitialValues(const {});
+        await Prefs.reload();
+      });
+      final t = now();
+      snap = RelaySnapshot(
+          dnd: true,
+          posts: [chat('B', message: t, posted: t, blocked: true)]);
+      r.debugOnNotification(event());
+      await settle();
+      expect(buzzes, 0);
+      snap = RelaySnapshot(dnd: true, posts: [chat('A', message: t, posted: t)]);
+      r.debugOnNotification(event());
+      await settle();
+      expect(buzzes, 1);
+      expect(r.lastOutcome?.verdict, RelayVerdict.buzzed);
+    });
+
+    test('Android not answering is no licence to buzz', () async {
+      final r = relay();
+      snap = null;
+      // Neither the notifications nor the mode could be read.
+      dndNow = null;
+      r.debugOnNotification(event());
+      await settle();
+      expect(buzzes, 0);
+      // Only the mode could: on, then off.
+      dndNow = true;
+      r.debugOnNotification(event());
+      await settle();
+      expect(buzzes, 0);
+      dndNow = false;
       r.debugOnNotification(event());
       await settle();
       expect(buzzes, 1);
@@ -456,18 +502,25 @@ void main() {
           data: MediaQueryData(textScaler: TextScaler.linear(scale)),
           child: MaterialApp(
             theme: buildTheme(Brightness.light),
-            home: const BandNotificationsView(
+            home: BandNotificationsView(
               enabled: true,
               granted: true,
-              night: RelayNightSettings(),
+              night: RelayNightSettings(
+                  last: RelayOutcome(
+                      wa, DateTime(2026, 12, 3, 14, 2), RelayVerdict.dnd)),
             ),
           ),
         ));
         await t.pumpAndSettle();
         expect(t.takeException(), isNull);
+        expect(find.textContaining('still (Do Not Disturb)'), findsOneWidget);
         expect(find.text('Quiet until the alarm'), findsOneWidget);
         expect(find.text('Without an alarm, until'), findsOneWidget);
-        await t.tap(find.byType(Switch));
+        expect(find.text('Exceptions buzz anyway'), findsOneWidget);
+        await t.tap(find.byKey(const ValueKey('dnd-exceptions')));
+        await t.pumpAndSettle();
+        expect(PhoneDnd.exceptions, isTrue);
+        await t.tap(find.byKey(const ValueKey('relay-night')));
         await t.pumpAndSettle();
         expect(RelayNight.enabled, isFalse);
         expect(find.text('Without an alarm, until'), findsNothing);

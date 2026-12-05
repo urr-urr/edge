@@ -37,6 +37,7 @@ import 'package:openstrap_protocol/openstrap_protocol.dart' as proto;
 import 'package:openstrap_analytics/onehz.dart' as ana;
 
 import 'day_label.dart';
+import 'wake_day_steps.dart' show WakeDaySteps;
 import 'db.dart';
 import 'json_fallback.dart' show crossdayInputFirstDateOf;
 import 'activity_store.dart';
@@ -1578,7 +1579,7 @@ class LocalRepositoryImpl extends LocalRepository {
 
   @override
   Future<Map<String, dynamic>> getDaySteps(String date) async {
-    final r = await LocalDb.resolvedStepsForDay(date);
+    var r = await LocalDb.resolvedStepsForDay(date);
     // THE EXACT DAY, never `_bundleForDate`'s latest-complete fallback: the
     // spans come from this date's coverage rows, and pairing them with another
     // day's published total is the one mismatch this screen must not show.
@@ -1609,7 +1610,7 @@ class LocalRepositoryImpl extends LocalRepository {
         : null;
     // Only for naming: a span that sits inside a session gets that session's
     // name. Cheap — one indexed read over one day.
-    final sessions = r.spans.isEmpty && counter == null
+    var sessions = r.spans.isEmpty && counter == null
         ? const <Map<String, dynamic>>[]
         : await LocalDb.sessionsInRange(
             _localMidnightSec(date),
@@ -1638,11 +1639,24 @@ class LocalRepositoryImpl extends LocalRepository {
         ],
       };
     }
+    // Fork: the wake day's spans and total, not the calendar day's.
+    final wake = st?['source'] == 'wearable'
+        ? null
+        : await WakeDaySteps.read(date, published: dayTotal);
+    if (wake != null) {
+      r = wake.steps;
+      sessions = r.spans.isEmpty
+          ? const []
+          : await LocalDb.sessionsInRange(wake.from, wake.to);
+    }
     return {
       'total': r.total,
       'strap': r.strap,
       'phone': r.phone,
       'day_total': dayTotal,
+      if (wake != null) 'from_ts': wake.from,
+      if (wake != null) 'to_ts': wake.to,
+      if (wake != null) 'open': wake.open,
       'day_source': st?['source'] as String?,
       'note': st?['note'] as String?,
       'spans': [
@@ -2233,7 +2247,13 @@ class LocalRepositoryImpl extends LocalRepository {
     // writing the day's readiness (or a later derive can write it as null).
     // The ring and the push show the pin; the chart, and the Observations log
     // built from it, must have the same number to show.
-    final stored = {for (final r in rows) r['date'] as String: r['value']};
+    var stored = <String, Object?>{
+      for (final r in rows) r['date'] as String: r['value'],
+    };
+    // Fork: steps per wake day, like Today's tile.
+    if (key == 'steps') {
+      stored = await WakeDaySteps.recut(stored);
+    }
     final pinDayValue = pin == null ? null : (day: pin.day, value: pin.value);
     final dates = [
       ...stored.keys,

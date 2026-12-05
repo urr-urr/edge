@@ -1022,13 +1022,13 @@ class MoreSettingsView extends StatelessWidget {
                                   'Schritte ab dem Aufwachen zählen'),
                               sub: tr(
                                   c,
-                                  'Today shows the steps from waking up until '
-                                      'the next wake-up, so a late walk after '
-                                      'midnight still counts for that evening',
-                                  'Heute zeigt die Schritte vom Aufwachen bis '
-                                      'zum nächsten Aufwachen – ein später '
-                                      'Spaziergang nach Mitternacht zählt also '
-                                      'noch zum Abend davor'),
+                                  'Steps count from waking up until the next '
+                                      'wake-up, never from midnight: a walk at '
+                                      '00:30 still belongs to the evening',
+                                  'Schritte zählen vom Aufwachen bis zum '
+                                      'nächsten Aufwachen, nie ab Mitternacht: '
+                                      'ein Spaziergang um 00:30 gehört noch zum '
+                                      'Abend davor'),
                               chevron: false,
                               trailing: Switch(
                                 value: WakeDaySteps.enabled,

@@ -79,6 +79,7 @@ import '../compute/profile.dart';
 import '../data/night_log.dart' show absorbTileMarks, userWakeFor;
 import '../data/backup_extras.dart';
 import '../data/day_label.dart';
+import '../data/wake_day_steps.dart' show WakeDaySteps;
 import '../data/journal_fields.dart'
     show JournalMetricValue, kJournalFieldsByKey;
 import '../data/med_store.dart' show MedDb, MedDef;
@@ -134,6 +135,7 @@ import '../platform/tasker_bridge.dart';
 import '../data/models.dart';
 import '../notify/device_alerts.dart';
 import '../notify/notification_relay.dart';
+import '../notify/relay_posts.dart' show PhoneDnd;
 import '../notify/relay_night.dart';
 import '../notify/notification_service.dart';
 import '../notify/tap_router.dart';
@@ -470,10 +472,16 @@ class AppState extends ChangeNotifier {
     isConnected: () => engine.isConnected,
   );
 
+  /// Fork: a reminder's buzz, held back while the phone is in Do Not Disturb.
+  Future<void> _reminderBuzz() async {
+    if (await PhoneDnd.active() ?? true) return;
+    await engine.buzz();
+  }
+
   /// Fires a strap haptic at each water-reminder slot (best-effort, only when
   /// the band is connected). Armed at launch + whenever the toggle changes.
   late final WaterBuzzer _waterBuzzer = WaterBuzzer(
-    buzz: () => engine.buzz(),
+    buzz: _reminderBuzz,
     isConnected: () => engine.isConnected,
   );
 
@@ -2957,10 +2965,15 @@ class AppState extends ChangeNotifier {
           (user?['step_goal'] as num?)?.toInt() ?? kDefaultStepGoal;
       if (goal <= 0) return;
       final rows = await LocalDb.metricSeries('steps');
-      if (rows.isEmpty) return;
-      final last = rows.last;
-      final date = last['date'] as String?;
-      final steps = (last['value'] as num?)?.toInt();
+      // Fork: the goal is met by the wake day Today shows. Same figure, so the
+      // alert never fires for a number the tile does not.
+      final today = todayLabel();
+      final last = rows.isEmpty ? null : rows.last;
+      final wake = await WakeDaySteps.read(today,
+          published:
+              last?['date'] == today ? last!['value'] as num? : null);
+      final date = wake?.day ?? last?['date'] as String?;
+      final steps = wake?.steps.total ?? (last?['value'] as num?)?.toInt();
       if (date == null || steps == null || steps < goal) return;
       // GUARD AFTER PRESENT — same shape as the recovery-ready fix above: the
       // guard used to be written before the emit, so a goal crossed inside
@@ -3045,7 +3058,7 @@ class AppState extends ChangeNotifier {
         // Strap haptic alongside the shade card — the WaterBuzzer trade in a
         // place that doesn't need its own timer: the live IMU feed this check
         // just read IS the proof of a recent link.
-        unawaited(engine.buzz());
+        unawaited(_reminderBuzz());
       }
     } catch (_) {
       /* best-effort */
