@@ -3,4 +3,7 @@
 <resources>
     <string name="tile_bedtime_label">Going to bed</string>
     <string name="tile_night_wake_label">Awake in the night</string>
+    <string name="tile_band_timer_1">Band timer 1</string>
+    <string name="tile_band_timer_2">Band timer 2</string>
+    <string name="tile_band_timer_3">Band timer 3</string>
 </resources>

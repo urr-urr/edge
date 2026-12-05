@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icon of the band-routine shortcuts (home screen, long press on the app). -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/band_timer_shortcut_bg" />
+    <foreground android:drawable="@drawable/ic_shortcut_timer_fg" />
+</adaptive-icon>

@@ -97,6 +97,7 @@ import 'live_stream_controller.dart';
 import 'sync_controller.dart';
 import 'workout_controller.dart';
 import 'smart_wake.dart';
+import 'band_timers.dart';
 import 'wake_guard.dart';
 import 'prefs.dart';
 import '../ble/adapters/signals.dart' show InputSignal;
@@ -2373,6 +2374,9 @@ class AppState extends ChangeNotifier {
     IosBgTask.foregroundPull = foregroundCatchUp;
     IosShortcutSync.attachForeground(syncForShortcut, () => engine);
     taskerBridge; // force init: register the method channel handler
+    // Fork: band timers and routines — the native alarm hands each due buzz
+    // to _deliverTimerBuzz.
+    BandTimers.wire(onFire: _deliverTimerBuzz);
     // A paired sensor's live beats, into the same trace as the band's. Touches
     // no radio — `HrsLink.reading` is a plain notifier whose identity survives
     // arm/disarm, which is why one listener for the life of this object works.
@@ -3717,6 +3721,93 @@ class AppState extends ChangeNotifier {
       }
     }
     unawaited(_checkPendingTaskerBuzz());
+    unawaited(_deliverTimerBuzz());
+  }
+
+  // ── Fork: band timers and routines ────────────────────────────────────────
+  //
+  // The native alarm (BandTimers.kt) persists each due buzz and nudges this;
+  // the buzz goes out once the band is connected, the same handoff as the
+  // Tasker buzz above. A timer buzzes through Do Not Disturb by the user's
+  // choice, and a buzz that cannot reach the band within
+  // PendingTimerBuzz.maxAge is dropped — nothing on the phone instead.
+
+  bool _timerBuzzInFlight = false;
+  bool _timerBuzzRerun = false;
+
+  Future<void> _deliverTimerBuzz() async {
+    if (!Platform.isAndroid) return;
+    if (_timerBuzzInFlight) {
+      _timerBuzzRerun = true;
+      return;
+    }
+    _timerBuzzInFlight = true;
+    try {
+      do {
+        _timerBuzzRerun = false;
+        await _deliverTimerBuzzOnce();
+      } while (_timerBuzzRerun);
+    } catch (e) {
+      _log('[timer] buzz failed: $e');
+    } finally {
+      _timerBuzzInFlight = false;
+      unawaited(BandTimers.handled());
+    }
+  }
+
+  Future<void> _deliverTimerBuzzOnce() async {
+    final pending = await BandTimers.peekPending();
+    if (pending == null) return;
+    if (!pending.isFresh(DateTime.now())) {
+      _log('[timer] dropping a stale buzz (${pending.strength.wire})');
+      await BandTimers.clearPending(pending.atMs);
+      return;
+    }
+    final connected = await _waitUntil(
+      () => engine.isConnected,
+      const Duration(seconds: 20),
+    );
+    if (!connected) {
+      _log('[timer] band not connected — buzz waits for a reconnect');
+      return;
+    }
+    // A newer moment may have replaced it while we waited.
+    final latest = await BandTimers.peekPending();
+    if (latest == null) return;
+    if (!latest.isFresh(DateTime.now())) {
+      _log('[timer] buzz went stale waiting for the band — dropped');
+      await BandTimers.clearPending(latest.atMs);
+      return;
+    }
+    if (!await _sendTimerBuzz(latest.strength)) {
+      _log('[timer] buzz write failed — retried on the next reconnect');
+      return;
+    }
+    _log('[timer] buzz sent (${latest.strength.wire})');
+    await BandTimers.clearPending(latest.atMs);
+    final after = await BandTimers.peekPending();
+    if (after != null && after.atMs != latest.atMs) _timerBuzzRerun = true;
+  }
+
+  Future<bool> _sendTimerBuzz(BuzzStrength s) async {
+    try {
+      return switch (s) {
+        BuzzStrength.short => await engine.buzzDelivered(),
+        BuzzStrength.twice => await engine.buzzPatternDelivered(2),
+        // RUN_ALARM: haptics only; the band reports it as event 58, which
+        // never starts the wake guard and leaves an armed alarm alone.
+        BuzzStrength.alarm => await engine.runAlarm(),
+      };
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The routine editor's "try it": buzz once with [s] now. False when the
+  /// band is not connected or did not take it.
+  Future<bool> testTimerBuzz(BuzzStrength s) async {
+    if (!isConnected) return false;
+    return _sendTimerBuzz(s);
   }
 
   // Single-flight guard for _checkPendingTaskerBuzz — it's now invoked both
@@ -5343,6 +5434,8 @@ class AppState extends ChangeNotifier {
       // method no-ops instantly if nothing's pending, and is single-flight
       // guarded against overlapping with its own in-progress wait.
       unawaited(_checkPendingTaskerBuzz());
+      // Fork: a band-timer buzz that came due while the link was down.
+      unawaited(_deliverTimerBuzz());
     }
     _prevConn = s.connection;
     notifyListeners();

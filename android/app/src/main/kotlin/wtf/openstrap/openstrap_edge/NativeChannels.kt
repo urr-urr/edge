@@ -99,6 +99,8 @@ object NativeChannels {
         BedtimeTileService.register(engine, app)
         // Do Not Disturb and "is this post new" for the band-notification relay.
         RelayPosts.register(engine, app)
+        // Edge+ band timers and routines (tiles, shortcuts, the exact alarm).
+        BandTimers.register(engine, app)
 
         MethodChannel(engine.dartExecutor.binaryMessenger, EDGE_TRACKING_CHANNEL)
             .setMethodCallHandler { call, result ->

@@ -49,6 +49,8 @@ import 'health_store.dart';
 import '../../data/wake_day_steps.dart';
 import '../plus_text.dart';
 import 'sync_schedule_screen.dart';
+import '../../state/band_timers.dart' show BandTimers;
+import '../screens/band_timers.dart' show openBandTimers;
 import 'profile.dart';
 import 'report_issue.dart';
 import 'wearable_numbers.dart' show WearableDisplay, wearableSettingsGroup;
@@ -861,6 +863,15 @@ class MoreSettingsView extends StatelessWidget {
                           sub: tr(c, 'Interval, night pause, sync on open',
                               'Intervall, Nachtpause, Sync beim Öffnen'),
                           onTap: () => goto(c, const SyncScheduleScreen()))),
+                  // Fork: the band buzzes after N minutes, routines, tiles.
+                  if (BandTimers.supported)
+                    Builder(
+                      builder: (c) => SetRow(
+                          LucideIcons.timer, C.orange,
+                          tr(c, 'Timers & routines', 'Timer & Routinen'),
+                          sub: tr(c, 'Band buzzes after minutes you set, tiles',
+                              'Band vibriert nach Minuten, Kacheln'),
+                          onTap: () => openBandTimers(c))),
                   // Off by default — an existing user did not ask their band
                   // to start buzzing mid-workout. The target-zone row below
                   // only appears once this is on; a target for an alert

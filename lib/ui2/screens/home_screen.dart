@@ -80,6 +80,7 @@ import 'ai_briefing.dart' show AiBriefingScreen;
 import '../plus_text.dart';
 import 'coach.dart';
 import 'day_check_in.dart';
+import 'band_timers.dart' show BandTimerHomeSection;
 import 'detected_activities.dart';
 import 'day_timeline.dart' show DayTimelineScreen;
 import 'metric_detail.dart';
@@ -2652,6 +2653,8 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
         // A day with nothing measured can still be checked into.
         if (widget.data == null)
           Section(tr(c, 'Check-in', 'Check-in'), DayCheckIn(day: _day)),
+        // Fork: band timers and routines, one tap from Today.
+        if (widget.data == null && isToday) const BandTimerHomeSection(),
       ] else ...[
         // ── the three rings ──
         //
@@ -2735,6 +2738,8 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
         // be ticked this morning.
         if (widget.data == null)
           Section(tr(c, 'Check-in', 'Check-in'), DayCheckIn(day: _day)),
+        // Fork: band timers and routines, one tap from Today.
+        if (widget.data == null && isToday) const BandTimerHomeSection(),
         if (firstWeeks) ...[
           const SizedBox(height: S.x3),
           firstWeekCard(c,

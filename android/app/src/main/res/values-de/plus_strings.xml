@@ -2,4 +2,7 @@
 <resources>
     <string name="tile_bedtime_label">Ich gehe schlafen</string>
     <string name="tile_night_wake_label">Nachts wach</string>
+    <string name="tile_band_timer_1">Band-Timer 1</string>
+    <string name="tile_band_timer_2">Band-Timer 2</string>
+    <string name="tile_band_timer_3">Band-Timer 3</string>
 </resources>

@@ -8,4 +8,6 @@
          white and pure black, and pure black against the app's #0B1017 was a
          visible step on every cold start. -->
     <color name="launch_background">#F8FAFC</color>
+    <!-- Edge+: background of the band-routine shortcut icon (C.orange). -->
+    <color name="band_timer_shortcut_bg">#F97316</color>
 </resources>
