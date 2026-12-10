@@ -97,6 +97,7 @@ import 'live_stream_controller.dart';
 import 'sync_controller.dart';
 import 'workout_controller.dart';
 import 'smart_wake.dart';
+import 'smart_wake_need.dart';
 import 'band_timers.dart';
 import 'wake_guard.dart';
 import 'prefs.dart';
@@ -6067,6 +6068,10 @@ class AppState extends ChangeNotifier {
   /// fired.
   int? _smartWakeFiredForEpoch;
 
+  /// Fork: reads whether tonight's sleep has reached the sleep need yet.
+  final SmartWakeNeedReader _smartWakeNeed = SmartWakeNeedReader();
+  SmartWakeNeedGate? _smartWakeNeedLogged;
+
   /// The journal-derived confounder profile for the current wake window,
   /// computed once when the window opens and cached for its duration.
   /// Re-reading the journal on every 30 s tick would be wasteful — the
@@ -6194,6 +6199,21 @@ class AppState extends ChangeNotifier {
       // usual. This is an early return that never touches the fallback.
       final profile = await _smartWakeConfounderProfile(armed.windowEnd);
       if (profile.earlyBuzzDisabled) return;
+
+      // Fork: no early buzz before tonight's sleep reached the learned sleep
+      // need. Light sleep alone passed on the first tick of nearly every
+      // window, so the band woke the user at the window's start after a
+      // short night. An early return like the one above: the band's own
+      // alarm at the window end is untouched.
+      if (SmartWakeNeed.enabled) {
+        final need = await _smartWakeNeed.check(
+            windowEnd: armed.windowEnd, now: now);
+        if (need.gate != _smartWakeNeedLogged) {
+          _smartWakeNeedLogged = need.gate;
+          _log('[smart-wake] sleep need: $need');
+        }
+        if (!need.allows) return;
+      }
 
       // The recent window is as long as the journal's trend window asks for
       // (5 min on alcohol/workout nights, 3 min otherwise) so the movement

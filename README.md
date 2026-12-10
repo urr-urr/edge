@@ -23,6 +23,8 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
   until your pulse stays at 90 bpm or more for 15 s. Threshold adjustable. Works with Smart Wake.
 - **Phone alarm as backup.** A real alarm on the phone, also in Do Not Disturb, two minutes
   later. Cancelled as soon as you are seen awake.
+- **Smart Wake waits for your sleep need.** It only wakes you early in the window once tonight's
+  sleep has reached your learned sleep need; otherwise the band wakes you at the set time.
 
 **Sleep**
 
@@ -45,6 +47,9 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 **Day to day**
 
 - **Check-in on Today.** Mood, habits and journal on the start screen, for today and past days.
+- **What leads to what.** For each habit, tag, dose, medication, steps and workouts: how resting
+  heart rate, HRV, recovery and sleep differed in the night after, and mood, energy and more on
+  the same day and the day after — days with it vs without, corrected for the many comparisons.
 - **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
   with gaps filled from Health Connect.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.

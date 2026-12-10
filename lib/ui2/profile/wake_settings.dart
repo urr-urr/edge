@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../../notify/notification_service.dart';
 import '../../state/app_state.dart';
 import '../../state/prefs.dart';
+import '../../state/smart_wake_need.dart';
 import '../../state/wake_guard.dart';
 import '../plus_text.dart';
 import '../ui2.dart';
@@ -193,7 +194,77 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
             },
           ),
         ],
+        const SizedBox(height: S.x4),
+        settingsGroup(c, 'Smart Wake', [
+          SetRow(
+            LucideIcons.moon,
+            C.purple,
+            tr(c, 'Only once the sleep need is met',
+                'Erst wenn der Schlafbedarf erreicht ist'),
+            sub: tr(
+              c,
+              'Wakes you early in the window only after you slept your sleep '
+                  'need tonight. Otherwise the band wakes you at the set time.',
+              'Weckt im Smart-Wake-Fenster nur früher, wenn du heute Nacht '
+                  'deinen Schlafbedarf geschlafen hast. Sonst weckt das Band '
+                  'zur eingestellten Zeit.',
+            ),
+            chevron: false,
+            trailing: Switch(
+              value: SmartWakeNeed.enabled,
+              onChanged: (v) {
+                Prefs.setBool(SmartWakeNeed.kEnabled, v);
+                setState(() {});
+              },
+            ),
+          ),
+        ]),
+        ValueListenableBuilder<SmartWakeNeedCheck?>(
+          valueListenable: SmartWakeNeed.last,
+          builder: (c, last, _) {
+            final text = _needStatus(c, last);
+            if (text == null) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: S.x2),
+              child: Text(text, style: F.cap.copyWith(color: p.ink3)),
+            );
+          },
+        ),
       ],
     );
+  }
+
+  /// The last live decision, when it was made in the last 12 hours.
+  String? _needStatus(BuildContext c, SmartWakeNeedCheck? last) {
+    if (last == null ||
+        DateTime.now().difference(last.at) > const Duration(hours: 12)) {
+      return null;
+    }
+    String hm(num min) {
+      final m = min.round();
+      return '${m ~/ 60}:${(m % 60).toString().padLeft(2, '0')} h';
+    }
+
+    final at =
+        '${last.at.hour.toString().padLeft(2, '0')}:${last.at.minute.toString().padLeft(2, '0')}';
+    final slept = last.sleptSec == null ? null : hm(last.sleptSec! / 60);
+    final need = last.needMin == null ? null : hm(last.needMin!);
+    return switch (last.gate) {
+      SmartWakeNeedGate.met => tr(c, 'At $at: $slept of $need slept — may wake early.',
+          'Um $at: $slept von $need geschlafen – darf früher wecken.'),
+      SmartWakeNeedGate.notMet => tr(
+          c,
+          'At $at: $slept of $need slept — no early wake.',
+          'Um $at: $slept von $need geschlafen – nicht früher wecken.'),
+      SmartWakeNeedGate.sleepUnknown => tr(
+          c,
+          'At $at: tonight was not analysed yet — no early wake.',
+          'Um $at: Die Nacht war noch nicht ausgewertet – nicht früher wecken.'),
+      SmartWakeNeedGate.needUnknown => tr(
+          c,
+          'No sleep need learned yet — smart wake goes by light sleep alone.',
+          'Noch kein Schlafbedarf bekannt – Smart Wake richtet sich nur nach '
+              'leichtem Schlaf.'),
+    };
   }
 }

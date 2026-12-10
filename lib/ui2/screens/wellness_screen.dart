@@ -30,7 +30,9 @@ import '../../l10n/app_localizations.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../../state/app_state.dart';
 import '../../stress/breath_phases.dart';
+import '../plus_text.dart';
 import '../ui2.dart';
+import 'action_effects.dart';
 import 'calm_breathing.dart';
 import 'driver_breakdown.dart';
 import 'cycle_screen.dart';
@@ -755,6 +757,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         // lived here computed-and-discarded for months; putting the rows on
         // this tab would bury the thing the tab is for, which is ticking.
         const SizedBox(height: S.x5),
+        _effectsCard(c),
+        const SizedBox(height: S.x3),
         ActionCard(
           l?.wellnessWhatYouLogTitle ?? 'What you log, against your numbers',
           l?.wellnessWhatYouLogSubtitle ??
@@ -769,6 +773,20 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       ],
     );
   }
+
+  /// Fork: the door to "what leads to what" (habit, medication, steps … →
+  /// heart rate, HRV, sleep, mood, same day and day after).
+  Widget _effectsCard(BuildContext c) => ActionCard(
+        tr(c, 'What leads to what', 'Was bewirkt was?'),
+        tr(c, 'Habits, medication, steps → your numbers, same day and day after',
+            'Habits, Medikamente, Schritte → deine Werte, am selben Tag und danach'),
+        tr(c, 'Open', 'Öffnen'),
+        LucideIcons.gitCompareArrows,
+        C.domMind,
+        onTap: () => Navigator.of(c).push(
+          MaterialPageRoute<void>(builder: (_) => const ActionEffectsScreen()),
+        ),
+      );
 
   int _habitDaysDone(String key) {
     var n = 0;
@@ -946,6 +964,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
             soft: true,
             onTap: () => _addMed(c),
           ),
+          const SizedBox(height: S.x5),
+          _effectsCard(c),
         ],
       ],
     );
