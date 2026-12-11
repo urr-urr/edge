@@ -23,20 +23,34 @@ String dayLabelOf(DateTime dt) {
 /// under. [now] is injectable for tests (defaults to the real clock).
 String todayLabel([DateTime? now]) => dayLabelOf(now ?? DateTime.now());
 
-/// Hour before which a check-in (mood, habits, journal) still belongs to the
-/// day before. Ticking "read before bed" at 00:20 is about yesterday, not
-/// about a day that is twenty minutes old.
+/// The day label a USER ENTRY (habit tick, journal, check-in) files under, for
+/// someone whose day ends after midnight: before [rolloverMin] (minutes past
+/// local midnight, 0 = off) it is still the previous calendar day. Never a
+/// derive/day_result key — those stay calendar. The subtraction runs on the
+/// local clock fields, not a Duration, so a DST day cannot skew the cut.
+String logDayLabel([DateTime? now, int rolloverMin = 0]) {
+  final t = now ?? DateTime.now();
+  final local = t.isUtc ? t.toLocal() : t;
+  if (rolloverMin <= 0) return dayLabelOf(local);
+  return dayLabelOf(DateTime(
+      local.year, local.month, local.day, local.hour, local.minute - rolloverMin));
+}
+
+/// Fork: Edge+ has filed a check-in made before 04:00 under the day before
+/// since its first version — ticking "read before bed" at 00:20 is about
+/// yesterday, not about a day that is twenty minutes old. Upstream's later
+/// "log day" setting (`Prefs.logDayRollover`) says the same thing in minutes;
+/// this hour is the fork's default for it, written once on first start while
+/// the setting was never chosen (`AppState`, `kPlusRolloverSeeded`).
 const int kCheckInRolloverHour = 4;
 
-/// The day a check-in made right now is about: today, or yesterday before
-/// [kCheckInRolloverHour]. Only a default — every check-in surface lets the
-/// user pick the other day.
-String checkInDayLabel([DateTime? now]) {
-  final t = now ?? DateTime.now();
-  return t.hour < kCheckInRolloverHour
-      ? dayLabelOf(DateTime(t.year, t.month, t.day - 1))
-      : dayLabelOf(t);
-}
+/// The day a check-in made right now is about: [logDayLabel] under the
+/// rollover the user chose ([rolloverMin], minutes past midnight; the fork's
+/// default is [kCheckInRolloverHour]). Only a default — every check-in surface
+/// lets the user pick the other day.
+String checkInDayLabel(
+        [DateTime? now, int rolloverMin = kCheckInRolloverHour * 60]) =>
+    logDayLabel(now, rolloverMin);
 
 /// Parse a 'YYYY-MM-DD' label into its (year, month, day) parts, or null if it
 /// isn't one. Deliberately strict — a malformed label must not silently become

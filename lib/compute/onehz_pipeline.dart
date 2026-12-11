@@ -75,9 +75,29 @@ String needInputNote(String name, {num? have, num? need}) =>
     'need_input:name=$name'
     '${have == null || need == null ? '' : ',have=$have,need=$need'}';
 
+/// Why skin-temp z is absent. [nightHasTemp] is true when tonight's temperature
+/// was recorded, false when it was not, null when that cannot be told.
+///
+/// A thin baseline is a baseline shortage. With enough baseline nights the
+/// reason is about tonight: no temperature at all (a gen4 night with @68 but no
+/// @72 candidate) is a missing INPUT; a recorded night that still has no z, or
+/// one we cannot read, is honestly unattributed, never a "need more nights".
+String skinTempAbsentNote({required int have, required bool? nightHasTemp}) {
+  if (have < 3) return 'need_baseline:have=$have,need=3';
+  if (nightHasTemp == false) return needInputNote('skin_temp');
+  return kUnknownAbsenceNote;
+}
+
 /// The note for an absence we cannot attribute. Honest; a plausible guess is
 /// not. Anything that renders a reason must be able to reach this.
 const String kUnknownAbsenceNote = 'unknown_cause';
+
+/// Every energy input is present and `dailyEnergy` abstained because the day
+/// billed past the 5x-basal ceiling. A sustained valid heart rate can do that
+/// as well as a motion artifact, so this does not blame the signal.
+const String kEnergyCeilingNote =
+    'This day\'s estimated energy was above what a day can plausibly burn, so '
+    'no figure is shown.';
 
 /// Least sleep a night needs before its resting HR is read (same 3 h the
 /// FINAL-night rule uses). Shorter nights do not reach the overnight low.
@@ -382,7 +402,8 @@ class DayBundleInput {
   /// matches today's raw mean (the old z-vs-z series was a unit mismatch bug).
   final List<double> skinTempAdcHistory;
 
-  /// Trailing per-day quiet-waking levels (`quiet_hrr`, %HRR fraction),
+  /// Per-day quiet-waking levels (`quiet_hrr`, %HRR fraction) from the trailing
+  /// 28 calendar days (at most 28 rows),
   /// strictly before this day, oldest→newest. Strain is priced against their
   /// median ([personalQuietWakingHrr]) — never against this day's own level,
   /// which would subtract the day's own living from itself.
@@ -756,6 +777,10 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
           'staging_fallback': 'hmm_epoch_unavailable',
           'staging_fallback_sec': fallbackSec,
         },
+        // A distinct count: these seconds were decoded, then kept their shipped
+        // label because the motion-aware stager saw sleep there.
+        if (restaged.clampedWakeSec > 0)
+          'staging_wake_clamped_sec': restaged.clampedWakeSec,
       };
       d = replaced;
     }
@@ -1089,9 +1114,12 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
   // Ts is not read by `nightlySkinTemp` (it is a median + a mean over the
   // night's samples), and `tempValid` has no parallel timestamp series, so 0
   // is passed rather than a fabricated clock.
+  // gen4's 40-count band was measured on u16@68, not on the u16@72 candidate
+  // this array holds now, so gen4 is handed over under a family with no band:
+  // no settled fraction or mean until one is measured on @72 nights.
   final settledTemp = nightlySkinTemp(
     [for (final v in tempValid) AdcSample(0, v)],
-    deviceFamily: d.deviceFamily,
+    deviceFamily: d.deviceFamily == 'gen4' ? 'gen4_u16_72' : d.deviceFamily,
     minSettledFraction: 0.0,
     minSamples: minTempSamples,
   );
@@ -1312,6 +1340,11 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
   // abstains with the baseline grammar rather than pricing being awake at a
   // population constant.
   final quiet = personalQuietWakingHrr(d.quietHrrHistory);
+  // Strain and its curve are priced on the same slow resting HR the quiet level
+  // was measured on, not this morning's (#471). Only a night's own value is
+  // smoothed; a typed or fallback one is already steady.
+  final rhrStrain =
+      steadyRestingHr(rhrForTrimp, rhrToday == null ? const [] : d.rhrHistory);
   // ── WHY the activity family is absent, named AT THE GATE THAT CAUSED IT ────
   //
   // These four figures — strain/TRIMP, the zone minutes, the ceiling they were
@@ -1368,7 +1401,14 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
       // The %HRR flex gate needs a resting end, as in the engine.
       : rhrForTrimp == null
       ? needInputNote('resting_hr')
-      : null;
+      // activeGateHr also refuses a resting HR outside (0, hrMax); a typed
+      // one is not range-checked, so name it rather than blame the HR signal
+      // or say none exists.
+      : (!rhrForTrimp.isFinite || rhrForTrimp <= 0 || rhrForTrimp >= hrMax)
+      ? needInputNote('resting_hr_range')
+      // Past that the only refusal left is the 5x ceiling (no on-skin HR is the
+      // wake_hr case above; perMin only holds on-skin minutes).
+      : kEnergyCeilingNote;
   final zonesAbsentNote = perMin.isEmpty
       ? needInputNote('wake_hr')
       : zoneSet == null
@@ -1459,7 +1499,7 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
         )
       : strainScoreFromSeries(
           perMin,
-          restingHr: rhrForTrimp,
+          restingHr: rhrStrain,
           maxHr: hrMax,
           quietHrr: quiet.value!.hrr,
           sex: sexEnum,
@@ -1499,7 +1539,7 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
   final nightShape = nightHrvShape(nn, nnTimes, coverage: rrCov);
   final strainCurve = _strainCurve(
     wakeHr,
-    restingHr: rhrForTrimp,
+    restingHr: rhrStrain,
     maxHr: hrMax,
     sex: sex,
     quietHrr: quiet.value?.hrr,
@@ -1721,11 +1761,11 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
       'confidence': skinTempZ == null ? 0 : (tempProvisional ? 0.25 : 0.5),
       if (skinTempZ != null && tempProvisional) 'provisional': true,
       'tier': Tier.relative,
-      // Both columns: gen4 stores a raw ADC count, gen5 centi-°C. Either way
+      // Both columns: gen4's u16@72 temperature candidate, gen5 centi-°C. Either way
       // this is only ever a deviation from the user's OWN baseline. The two
       // never mix within one day's array — see derive_prepare.dart's
       // _skinTempFor / _skinTempUnit for the read-side gate.
-      'inputs_used': const ['skin_temp_raw', 'skin_temp_c'],
+      'inputs_used': const ['skin_temp_cand', 'skin_temp_c'],
       'note':
           'relative deviation (z) vs your baseline; raw sensor units, '
           'never an absolute °C',
@@ -2741,8 +2781,12 @@ class HmmRestageResult {
   final bool atypicalNight;
   final double? enmoMedian;
   final int fallbackSec;
+
+  /// Seconds the decoder called wake where the shipped stager saw sleep, which
+  /// keep the shipped label: a substitution, not an epoch it could not read.
+  final int clampedWakeSec;
   const HmmRestageResult(this.labels, this.atypicalNight,
-      [this.enmoMedian, this.fallbackSec = 0]);
+      [this.enmoMedian, this.fallbackSec = 0, this.clampedWakeSec = 0]);
 }
 
 HmmRestageResult? _hmmRestage(DayBundleInput d) {
@@ -2802,11 +2846,19 @@ HmmRestageResult? _hmmRestage(DayBundleInput d) {
     },
   );
   if (labels == null) return null;
+  // The decoder re-stages SLEEP; it does not get to invent wake. It scores HR
+  // and RMSSD against ratios of the night's own early baseline, so a still
+  // wrist with a heart rate that stays high for a while (late meal, alcohol, a
+  // warm room, the onset transient) decodes as hours of wake. The shipped
+  // stager also weighs motion, so a decoded wake second counts only where the
+  // shipped label is wake too; anywhere else the shipped label stands.
   final merged = <String>[
     for (var i = 0; i < n; i++)
       d.hypnoStages[i] == 'unobserved'
           ? 'unobserved'
-          : (labels[i] ?? d.hypnoStages[i]),
+          : (labels[i] == 'wake' && d.hypnoStages[i] != 'wake'
+              ? d.hypnoStages[i]
+              : (labels[i] ?? d.hypnoStages[i])),
   ];
   // The decoder never goes from REM straight to deep between its own labels,
   // so any REM -> deep boundary left here involves a shipped label standing in
@@ -2851,11 +2903,17 @@ HmmRestageResult? _hmmRestage(DayBundleInput d) {
     }
     i = j;
   }
-  var fallbackSec = 0;
+  var fallbackSec = 0, clampedWakeSec = 0;
   for (var i = 0; i < n; i++) {
-    if (d.hypnoStages[i] != 'unobserved' && labels[i] == null) fallbackSec++;
+    if (d.hypnoStages[i] == 'unobserved') continue;
+    if (labels[i] == null) {
+      fallbackSec++;
+    } else if (labels[i] == 'wake' && d.hypnoStages[i] != 'wake') {
+      clampedWakeSec++;
+    }
   }
-  return HmmRestageResult(merged, atypical, enmoMedian, fallbackSec);
+  return HmmRestageResult(
+      merged, atypical, enmoMedian, fallbackSec, clampedWakeSec);
 }
 
 /// The Viterbi decode over 30 s epochs of [epochData] (per-second records

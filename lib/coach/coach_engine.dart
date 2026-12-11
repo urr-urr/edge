@@ -22,9 +22,12 @@ import '../ai/briefing.dart' show BriefingStore;
 import '../ai/journal_ai.dart' show mergeJournalEntry;
 import '../data/day_label.dart';
 import '../data/db.dart';
+import '../state/prefs.dart';
 import '../data/local_repository.dart';
+import '../models/metric.dart' show Metric;
 import '../models/payloads.dart' show todayHeadlineOf;
 import '../sync/reset_gate.dart';
+import '../state/vitals_only.dart';
 import 'coach_actions.dart';
 import 'coach_chat_completions.dart';
 import 'coach_chatgpt.dart';
@@ -191,6 +194,9 @@ class CoachEngine {
   final LocalRepository api;
   final String storageKey; // per-user, so accounts don't share a transcript
 
+  /// Pins the reply language (tests); null follows the app language.
+  final String? languageCode;
+
   /// The data generation this engine started under. A reply still in flight
   /// when "Delete everything" runs lands after the chat files were swept, and
   /// saving it would write the deleted conversation back.
@@ -233,6 +239,13 @@ class CoachEngine {
   @visibleForTesting
   void debugTrimHistory() => _trimHistory();
 
+  String _systemPrompt() => withLanguage(
+      coachSystemPrompt(_today(), vitalsOnly: VitalsOnlyMode.instance.on),
+      languageCode ?? appLanguageCode());
+
+  @visibleForTesting
+  String get debugSystemPrompt => _systemPrompt();
+
   // Current session identity (sessions are persisted per-user, many per user).
   String _sessionId = '';
   String _title = '';
@@ -267,6 +280,7 @@ class CoachEngine {
     required this.config,
     required this.api,
     this.storageKey = 'anon',
+    this.languageCode,
     http.Client? client,
   }) : _http = client ?? http.Client();
 
@@ -776,7 +790,7 @@ class CoachEngine {
       onStatus(_shenanigans[_rand.nextInt(_shenanigans.length)]);
       _trimHistory();
       final messages = <Map<String, dynamic>>[
-        {'role': 'system', 'content': '$kCoachSystemPrompt\n\nToday is ${_today()} (device-local date; all day-keyed data uses these local dates).'},
+        {'role': 'system', 'content': _systemPrompt()},
         ..._history,
       ];
 
@@ -908,7 +922,7 @@ class CoachEngine {
         'tools': _toolDefs,
         'tool_choice': 'auto',
         'temperature': 0.3,
-      }, client: _http, appleToday: _todayReadiness);
+      }, client: _http, appleToday: _todayReadiness, languageCode: languageCode);
 
   /// True when [model] names a Claude version that rejects OpenAI sampling
   /// params (temperature/top_p/top_k) with a 400: Opus >= 4.7, Sonnet and
@@ -951,11 +965,13 @@ class CoachEngine {
     Map<String, dynamic> body, {
     http.Client? client,
     Future<({String day, num? readiness})?> Function()? appleToday,
+    String? languageCode,
   }) async {
     // Apple's on-device model: no HTTP, nothing leaves the phone.
     if (config.usesApple) {
       try {
-        return await AppleOnDevice.reply(body, today: appleToday);
+        return await AppleOnDevice.reply(body,
+            today: appleToday, languageCode: languageCode);
       } on StateError catch (e) {
         throw CoachException(e.message);
       }
@@ -1122,7 +1138,30 @@ class CoachEngine {
         // `coach_db`'s allow-list to reach them would trade a structural btree
         // gate for a text-level one; a typed read tool costs nothing.
         case 'get_today':
-          return jsonEncode(todayHeadlineOf(await api.getToday()));
+          final today = await api.getToday();
+          final h = todayHeadlineOf(today);
+          // Settings › Vitals only: the prompt rule asks the model not to say
+          // a score; this one it is never handed. The vitals that replace
+          // the scores ride here (v_daily's today row waits for the night).
+          if (VitalsOnlyMode.instance.on) {
+            h.removeWhere((k, _) => isScoreKey(k));
+            final st = today['status'];
+            if (!(st is Map && st['showing_prior_overnight'] == true)) {
+              final daily = today['daily'] is Map ? today['daily'] as Map : const {};
+              final rhr = Metric.parse(daily['resting_hr']);
+              final rhrP = Metric.parse(daily['resting_hr_provisional']);
+              final hrv = today['hrv'] is Map ? (today['hrv'] as Map)['rmssd'] : null;
+              final hrvP = today['hrv_provisional'] is Map
+                  ? (today['hrv_provisional'] as Map)['rmssd']
+                  : null;
+              h['resting_hr'] = !rhr.isEmpty ? rhr.value : (rhrP.isEmpty ? null : rhrP.value);
+              h['hrv_rmssd_ms'] = hrv ?? hrvP;
+              // A value off the night still settling says so: it may move.
+              if (rhr.isEmpty && !rhrP.isEmpty) h['resting_hr_provisional'] = true;
+              if (hrv == null && hrvP != null) h['hrv_provisional'] = true;
+            }
+          }
+          return jsonEncode(h);
         case 'get_nutrition':
           return await CoachActions.nutritionDay(
               await LocalDb.instance, args['date']);
@@ -1160,7 +1199,8 @@ class CoachEngine {
 
         // actions (confirmed)
         case 'log_journal':
-          final journalDate = CoachActions.day(args['date']);
+          final journalDate =
+              CoachActions.day(args['date'], rolloverMin: Prefs.logDayRollover);
           return await _action(confirm, ActionRequest(
             tool: name, title: 'Log journal',
             summary: 'Add journal for $journalDate: tags ${args['tags'] ?? []}, note "${args['note'] ?? ''}".',
@@ -1222,12 +1262,30 @@ class CoachEngine {
             args: args,
           ), () async => CoachActions.logFood(await LocalDb.instance, args));
         case 'log_journal_fields':
+          // Resolved before the confirmation: approving after a rollover
+          // boundary must write the day the user was shown.
+          final fieldsDay =
+              CoachActions.journalFieldsDay(args, Prefs.logDayRollover);
+          final intakeDay = CoachActions.day(args['date']);
+          final (rest, intake) = _splitFields(args['fields']);
+          final split = fieldsDay != intakeDay && rest.isNotEmpty && intake.isNotEmpty;
+          // Intake-only calls are written to the calendar day, so show it.
+          final shownDay = rest.isEmpty ? intakeDay : fieldsDay;
+          final clean = {...args}..remove('intake_date');
           return await _action(confirm, ActionRequest(
             tool: name, title: 'Log how the day went',
-            summary: 'Record ${_fieldSummary(args['fields'])} for '
-                '${args['date'] ?? 'today'}.',
-            args: args,
-          ), () async => CoachActions.logJournalFields(api, args));
+            summary: split
+                ? 'Record ${_fieldSummary(rest)} for $fieldsDay, '
+                    '${_fieldSummary(intake)} for $intakeDay.'
+                : 'Record ${_fieldSummary(args['fields'])} for $shownDay.',
+            args: {
+              ...clean,
+              'date': shownDay,
+              if (split) 'intake_date': intakeDay,
+            },
+          ), () async => CoachActions.logJournalFields(
+              api, {...args, 'date': fieldsDay, 'intake_date': intakeDay},
+              rolloverMin: Prefs.logDayRollover));
         case 'add_completed_workout':
           return await _action(confirm, ActionRequest(
             tool: name, title: 'Log a workout',
@@ -1308,6 +1366,19 @@ class CoachEngine {
     return fields.entries
         .map((e) => '${e.key.toString().replaceAll('_', ' ')} ${e.value}')
         .join(', ');
+  }
+
+  /// (non-intake, intake) halves of a fields map, keys trimmed the way the
+  /// writer reads them.
+  static (Map, Map) _splitFields(Object? fields) {
+    final rest = {}, intake = {};
+    if (fields is Map) {
+      for (final e in fields.entries) {
+        final k = CoachActions.str(e.key);
+        (CoachActions.intakeFields.contains(k) ? intake : rest)[k] = e.value;
+      }
+    }
+    return (rest, intake);
   }
 
   static String _daysSummary(Object? weekdays) {
@@ -1427,7 +1498,9 @@ class CoachEngine {
         'them. Use this, not v_daily, for any question about today: v_daily\'s '
         'today readiness is NULL until the night is final. recovery_state: final | '
         'provisional (still finishing, may move) | night_in_progress (asleep, '
-        'no score yet) | none.', {}),
+        'no score yet) | none. Under Vitals only it carries today\'s resting_hr '
+        'and hrv_rmssd_ms (null when not measured yet; *_provisional true means '
+        'the night is still settling and it may move) instead of scores.', {}),
     _fn('get_medications',
         'Read the medication/supplement schedule and today\'s doses '
         '(taken/skipped/missed/upcoming). Not in run_sql — use this.', {}),

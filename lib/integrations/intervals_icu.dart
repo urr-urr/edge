@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/db.dart';
 import '../data/day_label.dart';
+import '../state/vitals_only.dart';
+import '../data/served_readiness.dart';
 import 'oauth_loopback.dart';
 import '../gps/route_models.dart';
 import 'tcx.dart';
@@ -34,10 +36,14 @@ const Map<String, (String, double)> kIntervalsWellnessMap = {
   'steps': ('steps', 1),
 };
 
-/// PUT body for one day. Absent values are omitted, never zero.
-Map<String, Object> intervalsWellnessBody(String day, Map<String, double> series) {
+/// PUT body for one day. Absent values are omitted, never zero. [scores]
+/// false (Settings › Vitals only) leaves the scores out: a score sent here is
+/// one the person turned off, on a screen they still read.
+Map<String, Object> intervalsWellnessBody(String day, Map<String, double> series,
+    {bool scores = true}) {
   final out = <String, Object>{'id': day};
   kIntervalsWellnessMap.forEach((key, f) {
+    if (!scores && isScoreKey(key)) return;
     final v = series[key];
     if (v == null || v.isNaN) return;
     final x = v * f.$2;
@@ -100,6 +106,13 @@ class IntervalsIcu extends ChangeNotifier {
   /// Hourly wellness push after a derive pass. On once connected; the user can
   /// turn it off and still send by hand.
   bool autoPush = true;
+
+  /// Fresh-install state after a wipe (prefs already cleared by the caller).
+  void resetForWipe() {
+    autoPush = true;
+    _lastAuto = null;
+    notifyListeners();
+  }
 
   Future<void> setAutoPush(bool on) async {
     autoPush = on;
@@ -177,11 +190,15 @@ class IntervalsIcu extends ChangeNotifier {
 
   Future<void> signOut() async {
     _authGen++;
-    await _secure.delete(key: _kAuth, iOptions: _apple, mOptions: _macos);
-    _authGen++;
-    _auth = null;
-    authFailed = false;
-    notifyListeners();
+    try {
+      await _secure.delete(key: _kAuth, iOptions: _apple, mOptions: _macos);
+    } finally {
+      // a failed keychain delete still drops the live token, so it stops pushing
+      _authGen++;
+      _auth = null;
+      authFailed = false;
+      notifyListeners();
+    }
   }
 
   /// API-key mode. Checks the key against the athlete endpoint before saving.
@@ -272,7 +289,10 @@ class IntervalsIcu extends ChangeNotifier {
   Future<Map<String, Map<String, double>>> _series(String from) async {
     final out = <String, Map<String, double>>{};
     for (final k in kIntervalsWellnessMap.keys) {
-      for (final r in await LocalDb.metricSeries(k, from: from, measuredOnly: true)) {
+      final rows = k == 'readiness'
+          ? await servedReadinessRows(from)
+          : await LocalDb.metricSeries(k, from: from, measuredOnly: true);
+      for (final r in rows) {
         (out[r['date'] as String] ??= {})[k] = (r['value'] as num).toDouble();
       }
     }
@@ -294,9 +314,11 @@ class IntervalsIcu extends ChangeNotifier {
   Future<int> pushRecent({int days = 7}) => _serial(() async {
         final now = DateTime.now();
         final from = dayLabelOf(DateTime(now.year, now.month, now.day - (days - 1)));
+        final scores = !await VitalsOnlyMode.stored();
         var n = 0;
         for (final e in (await _series(from)).entries) {
-          await putWellness(e.key, intervalsWellnessBody(e.key, e.value));
+          await putWellness(
+              e.key, intervalsWellnessBody(e.key, e.value, scores: scores));
           n++;
         }
         return n;

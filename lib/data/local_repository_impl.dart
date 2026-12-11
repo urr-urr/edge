@@ -28,12 +28,14 @@ import '../compute/inputs/canonical.dart'
     show deviceFlagOn, withoutWearableEstimates;
 import '../compute/inputs/garmin_inputs.dart' show kHrCadenceSec;
 import '../compute/manual_session.dart';
-import '../compute/onehz_pipeline.dart' show kUnknownAbsenceNote, needInputNote;
+import '../compute/onehz_pipeline.dart'
+    show kUnknownAbsenceNote, needInputNote, skinTempAbsentNote;
 import '../compute/profile.dart';
 import '../compute/quiet_level.dart';
 import '../compute/vendor_sleep.dart'
     show vendorHypnogram, vendorSleepMinutes, vendorStageMinutes;
 import 'package:openstrap_protocol/openstrap_protocol.dart' as proto;
+import 'session_load.dart';
 import 'package:openstrap_analytics/onehz.dart' as ana;
 
 import 'day_label.dart';
@@ -478,10 +480,18 @@ class LocalRepositoryImpl extends LocalRepository {
     // and nothing on the recovery side reads it: `sleep`, readiness, HRV,
     // resting HR, skin temperature and stress all still come off `sleepBundle`
     // and stay withheld until the night settles, exactly as #578 left them.
-    final sleepProvisional = recoveryState == 'night_in_progress' ||
-            recoveryState == 'provisional'
+    final nightSettling = recoveryState == 'night_in_progress' ||
+        recoveryState == 'provisional';
+    final sleepProvisional = nightSettling
         ? _provisionalSleepSummary(todayBundle, _sleepNeedMin(cd))
         : null;
+    // Resting HR and HRV, the same way and for the same window as sleep: the
+    // night's own measured values, greyed on Today only. On their own keys so
+    // the recovery side (readiness, baselines, widgets, coach) never reads
+    // them as a settled night.
+    final provisionalRhr = nightSettling ? _scalar(todayBundle, 'rhr') : null;
+    final provisionalRmssd =
+        nightSettling ? _scalar(todayBundle, 'rmssd') : null;
     if (b == null && wakeFeatures == null) {
       return {
         'daily': const {},
@@ -580,6 +590,9 @@ class LocalRepositoryImpl extends LocalRepository {
       'recovery': readinessMetric,
       if (provisionalReadiness != null)
         'readiness_provisional': _scalarMetric(provisionalReadiness, 'HIGH'),
+      if (provisionalRhr != null)
+        'resting_hr_provisional':
+            _scalarMetric(provisionalRhr.round(), 'HIGH', unit: 'bpm'),
       'readiness_update': ?readinessUpdate,
       'resting_hr': _scalarMetric(
         showOvernight ? _scalar(sleepBundle, 'rhr')?.round() : null,
@@ -660,6 +673,8 @@ class LocalRepositoryImpl extends LocalRepository {
           ? const {}
           : _sleepSummary(sleepBundle, needMin: _sleepNeedMin(cd)),
       'sleep_provisional': ?sleepProvisional,
+      if (provisionalRmssd != null)
+        'hrv_provisional': {'rmssd': provisionalRmssd, 'provisional': true},
       if (sleepBundle != null && rhrEnv != null)
         'nocturnal': _nocturnal(
           sleepBundle,
@@ -946,7 +961,7 @@ class LocalRepositoryImpl extends LocalRepository {
         'value': z,
         'confidence': (env?['confidence'] as num?) ?? 0.5,
         'tier': (env?['tier'] as String?) ?? ana.Tier.relative,
-        'inputs_used': env?['inputs_used'] ?? const ['skin_temp_raw'],
+        'inputs_used': env?['inputs_used'] ?? const ['skin_temp_cand'],
         'note': ?env?['note'],
         // A ring's deviation rests on a settle band not yet measured on one:
         // the row says so rather than read as a settled figure.
@@ -955,10 +970,18 @@ class LocalRepositoryImpl extends LocalRepository {
         'dev_c': ?_scalar(b, 'skin_temp_dev_c'),
       };
     }
-    final have = (await LocalDb.metricSeries('skin_temp_adc')).length;
+    final have = await skinTempBaselineNights();
     return {
       'value': null,
-      'note': 'need_baseline:have=$have,need=3',
+      'note': skinTempAbsentNote(
+        have: have,
+        // Coverage is null when the in-bed span or the cadence is unknown, and
+        // then samples can still exist: that is unknown, not "none recorded".
+        nightHasTemp: switch (_scalar(b, 'skin_temp_coverage_frac')) {
+          null => null,
+          final f => f > 0,
+        },
+      ),
       'dev_c': ?_scalar(b, 'skin_temp_dev_c'),
     };
   }
@@ -977,6 +1000,9 @@ class LocalRepositoryImpl extends LocalRepository {
     final rmssd = _scalar(b, 'rmssd');
     final cd = await _crossDay();
     return {
+      // The day these figures are from: Today falls back to the latest
+      // complete day, so a caller labelling "last night" must check it.
+      'served_day': served,
       'hr': hrCurve, // [{t, v}] — detail_cards reads e['v']
       'resting_hr': _scalar(b, 'rhr')?.round(),
       'recovery': _scalar(b, 'readiness'),
@@ -1614,7 +1640,7 @@ class LocalRepositoryImpl extends LocalRepository {
         ? const <Map<String, dynamic>>[]
         : await LocalDb.sessionsInRange(
             _localMidnightSec(date),
-            _localDayEndSec(date),
+            _localDayEndSec(date) - 1,
           );
     if (counter != null) {
       return {
@@ -1765,6 +1791,39 @@ class LocalRepositoryImpl extends LocalRepository {
       'restlessness': b['restlessness'],
       'daytime_hrv': b['daytime_hrv'],
     };
+  }
+
+  @override
+  Future<List<double>> sleepNightsBefore(String day, int n) =>
+      // tst_min, the series the Sleep trend plots; measured nights only.
+      LocalDb.trailingSeriesValues('tst_min', n, before: day);
+
+  @override
+  Future<bool?> zonesConfigured() async {
+    try {
+      // Not _zoneAnchors(): it swallows a failed read into "no ceiling", which
+      // would read here as "no zones" and tell the user to add an age.
+      final anchors = _ZoneAnchors(
+        observedCeilingBpm: (await _observedCeiling())?.bpm,
+        restingHrHistory: await LocalDb.trailingSeriesValues('rhr', 28),
+      );
+      return _zoneSetFor(null, anchors) != null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<int>?> getDayZoneMinutes(String date) async {
+    final z = _sub(await _bundle(date), 'zones');
+    if (z == null) return null;
+    final out = <int>[];
+    for (var i = 1; i <= 5; i++) {
+      final v = z['z$i'];
+      if (v is! num) return null; // a partial block is not a split
+      out.add(v.round());
+    }
+    return out;
   }
 
   @override
@@ -1935,7 +1994,7 @@ class LocalRepositoryImpl extends LocalRepository {
 
     // Workouts + device events for that calendar day.
     final sess = await LocalDb.withReadExecutor(
-        (db) => LocalDb.sessionsInRange(dayStart, dayEnd, executor: db));
+        (db) => LocalDb.sessionsInRange(dayStart, dayEnd - 1, executor: db));
     // Bounded BY THE DAY, in SQL. This used to pull `unuploadedEvents(limit:
     // 2000)` — `ORDER BY ts ASC LIMIT 2000`, i.e. the OLDEST 2000 rows — and
     // then filter that page down to this day. Once `events` held more than 2000
@@ -2468,6 +2527,21 @@ class LocalRepositoryImpl extends LocalRepository {
 
   // ── workouts (manual / live / auto) — local sessions store ──────────────────
 
+  /// The one-time clear of pre-guard VO2max estimates, run before a caller
+  /// reads its session rows (a row read first would carry the old estimate
+  /// into the rescore). Cheap after the first call.
+  bool _preGuardCleared = false;
+  Future<void> _clearPreGuardOnce() async {
+    if (_preGuardCleared) return;
+    try {
+      await LocalDb.clearPreGuardVo2maxEstimates();
+      _preGuardCleared = true;
+    } catch (_) {}
+  }
+
+  /// See [sessionCarriedLoad].
+  bool _carriedLoad(Map<String, dynamic> r) => sessionCarriedLoad(r);
+
   /// Shape one sessions-table row into the workout map the screens parse.
   /// start_ts/end_ts are epoch SECONDS; zone_min decodes the JSON list.
   Map<String, dynamic> _workoutOf(Map<String, dynamic> r) {
@@ -2496,7 +2570,12 @@ class LocalRepositoryImpl extends LocalRepository {
       // Submax VO2max estimate (ml/kg/min), backfilled from one completed km
       // route split — see `_submaxVo2maxFromSplits`. ESTIMATE tier; null on
       // any session without a qualifying steady bout, never fabricated.
-      'vo2max_estimate': (r['vo2max_estimate'] as num?)?.toDouble(),
+      // Served empty, not stored empty, for a session that carries weight now:
+      // one banked while it was a hike, then retyped to a ruck or given a
+      // pack, was worked out as if unloaded. Retyping it back serves it again.
+      'vo2max_estimate': _carriedLoad(r)
+          ? null
+          : (r['vo2max_estimate'] as num?)?.toDouble(),
       'zone_min': zoneMin,
       // manual / auto — the detail screen shows the AUTO tag + correct-type CTA.
       'source': r['source'],
@@ -2626,6 +2705,7 @@ class LocalRepositoryImpl extends LocalRepository {
 
   @override
   Future<Map<String, dynamic>> getWorkout(String id) async {
+    await _clearPreGuardOnce();
     final stored = await LocalDb.session(id);
     if (stored == null) return const {};
     // Reconcile the live tallies against the substrate BEFORE projecting the
@@ -2657,7 +2737,7 @@ class LocalRepositoryImpl extends LocalRepository {
       // Reuse the rows the rescore above already read for this exact window
       // rather than scanning it a second time on every detail open.
       final hrRows =
-          rescored.hrRows ?? await LocalDb.hrSamplesInRange(startTs, endTs);
+          rescored.hrRows ?? await LocalDb.hrSamplesInRange(startTs, endTs - 1);
       // Fewer seconds than the banked trace was built from = the prune cutoff
       // has cut into this window and only its tail is left. Redrawing from that
       // would swap the full session for its cooldown, so serve the banked trace
@@ -3171,10 +3251,34 @@ class LocalRepositoryImpl extends LocalRepository {
     // over the new window the replace-write would land every banked figure as
     // null — strain, calories, HR, zones, the frozen trace — and nothing could
     // rebuild them. Refuse before touching the Health store or the row.
-    if (_hasBankedScore(existing) &&
-        (await LocalDb.hrSamplesInRange(startTs, endTs)).isEmpty) {
-      throw const ManualWindowException(
-          ManualWindowError.scoreNotRecomputable);
+    if (_hasBankedScore(existing)) {
+      if ((await LocalDb.hrSamplesInRange(startTs, endTs - 1)).isEmpty) {
+        throw const ManualWindowException(
+            ManualWindowError.scoreNotRecomputable);
+      }
+      // Same for a session the prune has cut into: only its tail is left, and
+      // rescoring that would replace the full figures and frozen trace with
+      // tail-only ones. Judge the OLD window against what the trace banked.
+      final oStart = (existing['start_ts'] as num?)?.toInt();
+      final oEnd = (existing['end_ts'] as num?)?.toInt();
+      // Known gap: a banked score with no trace has nothing to compare, so a
+      // prune-cut session like that is not caught here (rare; scored rows
+      // nearly always carry a trace).
+      final banked = _bankedSeconds(existing);
+      if (banked != null && oStart != null && oEnd != null && oEnd > oStart) {
+        final rows = await LocalDb.hrSamplesInRange(oStart, oEnd - 1);
+        final ts = [for (final e in rows) (e['rec_ts'] as num).toInt()];
+        final c = _cadencesOf(rows);
+        final spans = c.any((v) => v > 1)
+            ? sampleSpansSec(ts, capsSec: c, endSec: oEnd)
+            : null;
+        final covered =
+            spans == null ? rows.length : spans.fold<int>(0, (a, b) => a + b);
+        if (covered < banked) {
+          throw const ManualWindowException(
+              ManualWindowError.scoreNotRecomputable);
+        }
+      }
     }
     // Same check the write seam runs, but BEFORE the Health delete below: a
     // refused retime must leave the old Health sample where it is.
@@ -3226,15 +3330,17 @@ class LocalRepositoryImpl extends LocalRepository {
   /// window can hold both, so one interval for the whole window is wrong.
   /// The seconds a session's banked trace covered: `trace_seconds` from the
   /// trace itself, else `trace_samples` (a trace from before that field was
-  /// 1 Hz, so its sample count is its seconds). Null with no trace.
+  /// 1 Hz, so its sample count is its seconds). Null with no trace. One less
+  /// than banked: sessions scored over the old inclusive window banked dur+1.
   static int? _bankedSeconds(Map<String, dynamic> row) {
     try {
       final j = row['trace_json'];
       final t = j is String && j.isNotEmpty ? jsonDecode(j) : null;
       final sec = t is Map ? t['trace_seconds'] : null;
-      if (sec is num) return sec.toInt();
+      if (sec is num) return sec.toInt() - 1;
     } catch (_) {}
-    return (row['trace_samples'] as num?)?.toInt();
+    final n = (row['trace_samples'] as num?)?.toInt();
+    return n == null ? null : n - 1;
   }
 
   static List<int> _cadencesOf(List<Map<String, dynamic>> rows) => [
@@ -3265,7 +3371,8 @@ class LocalRepositoryImpl extends LocalRepository {
     );
     if (invalid != null) throw ManualWindowException(invalid);
 
-    final hrRows = await LocalDb.hrSamplesInRange(startTs, endTs);
+    // windows are half-open [start, end): a sample stamped at end is not ours
+    final hrRows = await LocalDb.hrSamplesInRange(startTs, endTs - 1);
     final hrTs = [for (final e in hrRows) (e['rec_ts'] as num).toInt()];
     final hrBpm = [for (final e in hrRows) (e['hr'] as num).toInt()];
 
@@ -3274,7 +3381,7 @@ class LocalRepositoryImpl extends LocalRepository {
     // Both are real inputs — absent both, strain stays null rather than
     // leaning on a 60 bpm stand-in.
     final restingHr =
-        await _recentRestingHr() ?? profile.restingHrManual?.toDouble();
+        await _recentRestingHr(startTs) ?? profile.restingHrManual?.toDouble();
 
     // WHICH STRAP measured this window. An edit keeps the stamp the row already
     // carries; a hand-entered window has none of its own, so it is read off the
@@ -3283,7 +3390,8 @@ class LocalRepositoryImpl extends LocalRepository {
     final deviceFamily = (existing?['device_family'] as String?) ??
         await _windowDeviceFamily(startTs, endTs);
     final quiet = await personalQuietLevelBefore(
-        dayLabelOf(DateTime.fromMillisecondsSinceEpoch(startTs * 1000)));
+        dayLabelOf(DateTime.fromMillisecondsSinceEpoch(startTs * 1000)),
+        deviceFamily: deviceFamily);
 
     final stats = computeManualSessionStats(
       hrTs: hrTs,
@@ -3333,6 +3441,9 @@ class LocalRepositoryImpl extends LocalRepository {
       await LocalDb.putSession(row);
     }
 
+    // ponytail: row and stamp are two txns; a stop between them leaves
+    // the stamp missing; the rescore no-change branch only adds missing stamps,
+    // so a stale old-window wearable stamp can persist (over-mask only).
     await _stampSessionSensor(row['id'] as String, hrRows);
 
     // Retire the fragment(s) this window supersedes, so the athlete isn't
@@ -3403,21 +3514,25 @@ class LocalRepositoryImpl extends LocalRepository {
       return (row: row, hrRows: null, zoneMinutesRebinned: true);
     }
     try {
+      // Before any estimate is read or banked here, so the one-time clear of
+      // pre-guard estimates can never wipe one banked after it.
+      await LocalDb.clearPreGuardVo2maxEstimates();
       // Scored by a workout sensor whose flag is now off: what the window
       // holds without it (the band's partial minutes) must not overwrite its
       // stored score, which flag on serves again (rule R6).
+      // ponytail: same for a wearable stamp once that wearable is off: the
+      // session stays blank even if a band offload later fills its window;
+      // rescore it from band rows if that matters.
       if ((await LocalDb.sessionSensorsOf(id))
-          .any((s) => !LocalDb.sessionSensorSources.contains(s))) {
+          .any((s) => !LocalDb.sessionStampSourcesOn.contains(s))) {
         return (row: row, hrRows: null, zoneMinutesRebinned: true);
       }
       // Returned to the caller: `getWorkout` enriches from the SAME 1 Hz window
       // straight after this, and a two-hour session is ~7200 rows to scan twice.
-      final hrRows = await LocalDb.hrSamplesInRange(startTs, endTs);
+      final hrRows = await LocalDb.hrSamplesInRange(startTs, endTs - 1);
       if (hrRows.isEmpty) {
         return (row: row, hrRows: hrRows, zoneMinutesRebinned: true);
       }
-      await _stampSessionSensor(id, hrRows);
-
       final profile = Profile.fromMap(getProfileMap());
       final hrBpm = [for (final e in hrRows) (e['hr'] as num).toInt()];
       // Hoisted (not just passed inline) so the submax VO2max estimate below
@@ -3427,10 +3542,11 @@ class LocalRepositoryImpl extends LocalRepository {
       final hrMaxForSession =
           _profileMaxHr(row['device_family'] as String?)?.toDouble();
       final restingHrForSession =
-          await _recentRestingHr() ?? profile.restingHrManual?.toDouble();
+          await _recentRestingHr(startTs) ?? profile.restingHrManual?.toDouble();
       // Same rule as the save path: the session's own local day's level.
       final quiet = await personalQuietLevelBefore(
-          dayLabelOf(DateTime.fromMillisecondsSinceEpoch(startTs * 1000)));
+          dayLabelOf(DateTime.fromMillisecondsSinceEpoch(startTs * 1000)),
+          deviceFamily: row['device_family'] as String?);
       final stats = computeManualSessionStats(
         hrTs: [for (final e in hrRows) (e['rec_ts'] as num).toInt()],
         hrBpm: hrBpm,
@@ -3495,8 +3611,51 @@ class LocalRepositoryImpl extends LocalRepository {
       // vectors it was handed, so identity IS the answer to which side won —
       // the same test its own `changed` flag is built on.
       final rebinned = identical(merged.zoneMinutes, stats.zoneMinutes);
+      // A missing VO2max estimate is backfilled on its own account: enough
+      // heart rate can remain for a qualifying km while every score is
+      // unchanged, and the estimate would otherwise never be banked (or
+      // re-banked after the one-time clear).
+      final needsVo2 = (row['vo2max_estimate'] as num?) == null &&
+          !_carriedLoad(row) &&
+          hrMaxForSession != null &&
+          restingHrForSession != null &&
+          await LocalDb.sessionHasRoute(id);
       if (!merged.changed && !needsAvgBackfill && !needsTrace) {
-        return (row: row, hrRows: hrRows, zoneMinutesRebinned: rebinned);
+        // Nothing to write, but still stamp (backfills sessions scored before
+        // the stamp existed). Add-only: the stored scores were kept, so an
+        // existing wearable stamp must not be dropped because this window now
+        // also holds band rows. Window-guarded inside the write.
+        await _stampSessionSensor(id, hrRows,
+            window: (startTs, endTs), dropWearable: false);
+        // The estimate alone, never the scores: a partial window must not
+        // overwrite a stored full-session average.
+        double? onlyVo2;
+        if (needsVo2) {
+          onlyVo2 = await _submaxVo2maxFromSplits(
+            id,
+            hrRows: hrRows,
+            hrMaxBpm: hrMaxForSession,
+            restingHrBpm: restingHrForSession,
+          );
+          if (onlyVo2 != null) {
+            // The row may have been retimed or retyped while the splits ran.
+            final now = await LocalDb.session(id);
+            if (now != null &&
+                (now['start_ts'] as num?)?.toInt() == startTs &&
+                (now['end_ts'] as num?)?.toInt() == endTs &&
+                !_carriedLoad(now)) {
+              await LocalDb.setSessionVo2max(id, onlyVo2,
+                  ifWindow: (startTs, endTs));
+            } else {
+              onlyVo2 = null;
+            }
+          }
+        }
+        return (
+          row: onlyVo2 == null ? row : {...row, 'vo2max_estimate': onlyVo2},
+          hrRows: hrRows,
+          zoneMinutesRebinned: rebinned
+        );
       }
 
       String? traceJson;
@@ -3557,6 +3716,28 @@ class LocalRepositoryImpl extends LocalRepository {
         traceJson: traceJson,
         traceSamples: needsTrace ? stats.hrSampleCount : null,
         ifWindow: (startTs, endTs),
+        // Only a complete substrate that supplied every scalar replaced every
+        // stored value; on partial coverage, or where `sub ?? live` kept a
+        // stored non-null one (null strain, calories or max hr), wearable-derived
+        // numbers can survive, so the wearable stamp has to stay with them.
+        stamp: (
+          sources: _sessionSensorsOf(hrRows),
+          dropWearable: complete &&
+              (stats.strain != null || row['strain'] == null) &&
+              (stats.calories != null || row['calories'] == null) &&
+              (stats.maxHr != null || row['max_hr'] == null) &&
+              // the other masked columns: stored zones, trace, vo2max and hrr
+              // survive this write unless replaced above, so keep the stamp.
+              // ponytail: a stored hrr or trace (nearly every finished session)
+              // keeps the stamp, so flag off over-masks a band-rescored window;
+              // tighten by clearing those columns on a complete rescore.
+              (rebinned ||
+                  !_decodeList(row['zone_min_json'])
+                      .any((v) => v is num && v > 0)) &&
+              (traceJson != null || current['trace_json'] == null) &&
+              current['vo2max_estimate'] == null &&
+              current['hrr_bpm'] == null,
+        ),
       );
       // A retime slipped in after the re-read: it already wrote its own scores
       // for the new window, and these splits belong to the old one.
@@ -3577,8 +3758,16 @@ class LocalRepositoryImpl extends LocalRepository {
       // km split (a real known distance held over a real known duration) and
       // never recomputed once banked, because the raw substrate it needs ages
       // out in days while the split it was computed from does not change.
+      //
+      // Not for a session that carried weight. The estimate reads the speed
+      // as unloaded, and a pack raises the heart rate at any speed, so a ruck
+      // would bank a lower VO2max than the same person has. None is banked.
+      // The row's own weight counts too, so a ruck retyped to another activity
+      // stays out. Asked of the re-read row: a type or weight corrected while
+      // the scoring above ran is the one that counts.
       double? vo2max;
-      if ((row['vo2max_estimate'] as num?) == null &&
+      if ((current['vo2max_estimate'] as num?) == null &&
+          !_carriedLoad(current) &&
           hrMaxForSession != null &&
           restingHrForSession != null) {
         vo2max = await _submaxVo2maxFromSplits(
@@ -3587,7 +3776,10 @@ class LocalRepositoryImpl extends LocalRepository {
           hrMaxBpm: hrMaxForSession,
           restingHrBpm: restingHrForSession,
         );
-        if (vo2max != null) await LocalDb.setSessionVo2max(id, vo2max);
+        if (vo2max != null) {
+          await LocalDb.setSessionVo2max(id, vo2max,
+              ifWindow: (startTs, endTs));
+        }
       }
       final updated = {
         ...current,
@@ -3607,17 +3799,27 @@ class LocalRepositoryImpl extends LocalRepository {
     }
   }
 
-  /// Stamps session [id] with the workout sensor whose rows [hrRows] (a
+  /// Stamps session [id] with the workout sensors whose rows [hrRows] (a
   /// [LocalDb.hrSamplesInRange] read) scored it, if one did: rule R6 serves
-  /// its score empty once that sensor's flag is off.
-  Future<void> _stampSessionSensor(
-      String id, List<Map<String, dynamic>> hrRows) async {
-    for (final r in hrRows) {
-      final s = r['source'];
-      if (s is String && LocalDb.sessionSensorSources.contains(s)) {
-        return LocalDb.stampSessionSensor(id, s);
-      }
-    }
+  /// its score empty once that sensor's flag is off. A window that is now
+  /// band-owned drops the wearable stamp; sensor stamps are kept.
+  Future<void> _stampSessionSensor(String id, List<Map<String, dynamic>> hrRows,
+          {(int, int)? window, bool dropWearable = true}) =>
+      LocalDb.setSessionSensor(id, _sessionSensorsOf(hrRows),
+          ifWindow: window, dropWearable: dropWearable);
+
+  List<String> _sessionSensorsOf(List<Map<String, dynamic>> hrRows) {
+    // Every on-source whose rows scored the window: the sensor's span is
+    // filled by the wearable outside it, so both are stamped. The wearable is
+    // stamped only when no band row shares the window; the read already
+    // dropped its rows then ([sessionWindowRows]), so seeing them means none.
+    final seen = {for (final r in hrRows) r['source']};
+    return [
+      ...LocalDb.sessionSensorSources.where(seen.contains),
+      if (LocalDb.sessionWearableSource != null &&
+          seen.contains(LocalDb.sessionWearableSource))
+        LocalDb.sessionWearableSource!,
+    ];
   }
 
   /// Sessions this process has already scored as FINISHED, keyed by id and the
@@ -3645,6 +3847,7 @@ class LocalRepositoryImpl extends LocalRepository {
 
   @override
   Future<int> rescoreRecentSessions({int sinceDays = 3}) async {
+    await _clearPreGuardOnce();
     final now = DateTime.now();
     final nowSec = now.millisecondsSinceEpoch ~/ 1000;
     var changed = 0;
@@ -3721,17 +3924,23 @@ class LocalRepositoryImpl extends LocalRepository {
     return changed;
   }
 
-  /// Most recent nightly resting HR from `metric_series`, or null. Bounded to
-  /// the last week so a stale figure from a long gap can't anchor TRIMP.
-  Future<double?> _recentRestingHr() async {
+  /// Resting HR to price a session starting at [startTs]: the steady median of
+  /// the nights before its own day, the same ruler the day's strain and quiet
+  /// level use (`ana.steadyRestingHr`, #471). With fewer than three prior
+  /// nights it falls back to the newest night in the last week, or null.
+  Future<double?> _recentRestingHr(int startTs) async {
     try {
       // 'rhr' is the `metric_series` key the derivation engine writes nightly
       // resting HR under (see _BaselineHistoryCache.keys).
-      final now = DateTime.now();
-      final vals = await LocalDb.trailingSeriesValues('rhr', 1,
-          since: dayLabelOf(DateTime(now.year, now.month, now.day - 7)));
-      if (vals.isEmpty) return null;
-      return vals.last;
+      // Newest night up to the session's own day, within a week of it, so a
+      // backdated session never leans on a night that landed after it.
+      final day = DateTime.fromMillisecondsSinceEpoch(startTs * 1000);
+      final recent = await LocalDb.trailingSeriesValues('rhr', 1,
+          before: dayLabelOf(DateTime(day.year, day.month, day.day + 1)),
+          since: dayLabelOf(DateTime(day.year, day.month, day.day - 7)));
+      final prior = await LocalDb.trailingSeriesValues('rhr', 28,
+          before: dayLabelOf(day));
+      return ana.steadyRestingHr(recent.isEmpty ? null : recent.last, prior);
     } catch (_) {
       return null;
     }
@@ -3825,7 +4034,15 @@ class LocalRepositoryImpl extends LocalRepository {
           unitMeters: rmath.kMetersPerKm);
       // Full splits only — a trailing partial km has no fixed distance to
       // divide a duration by, so its "speed" is just noise.
-      final full = [for (final s in splits) if (s.meters >= 999) s];
+      // Running pace only: a walked or hiked km is not a valid bout for the
+      // estimate, and the slowest km of a mixed session must not be one.
+      final full = [
+        for (final s in splits)
+          if (s.meters >= 999 &&
+              s.durationSec > 0 &&
+              s.meters / s.durationSec >= ana.vo2maxRunThresholdMps)
+            s
+      ];
       if (full.isEmpty) return null;
       full.sort((a, b) => b.durationSec.compareTo(a.durationSec));
       final best = full.first;

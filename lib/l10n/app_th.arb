@@ -55,6 +55,16 @@
     "description": "Generic Continue button."
   },
   "actionDone": "เสร็จสิ้น",
+  "stopwatchTitle": "นาฬิกาจับเวลา",
+  "stopwatchSub": "จับเวลารอบ แพลงก์ และการพัก",
+  "stopwatchStart": "เริ่ม",
+  "stopwatchStop": "หยุด",
+  "stopwatchLap": "รอบ",
+  "stopwatchReset": "รีเซ็ต",
+  "stopwatchDoubleTapStart": "แตะสองครั้งเพื่อเริ่ม",
+  "stopwatchDoubleTapStop": "แตะสองครั้งเพื่อหยุด",
+  "stopwatchLapN": "รอบที่ {n}",
+  "whatsNewTitle": "มีอะไรใหม่",
   "@actionDone": {
     "description": "Generic Done status label."
   },
@@ -307,6 +317,8 @@
   "@alarmChangeTheTime": {
     "description": "Button: change the time."
   },
+  "alarmBackToSleepTitle": "สั่นอีกครั้งถ้าอัตราการเต้นของหัวใจลดลงเท่าตอนหลับ",
+  "alarmBackToSleepSub": "ต้องเปิดแอปไว้และเชื่อมต่อสายรัดอยู่",
   "alarmTestTheBuzz": "ทดสอบการสั่น",
   "@alarmTestTheBuzz": {
     "description": "Button: test the buzz."
@@ -1411,10 +1423,6 @@
   "@profileDefaultName": {
     "description": "Default display name."
   },
-  "profileQuickAccessGroup": "เข้าถึงด่วน",
-  "@profileQuickAccessGroup": {
-    "description": "Group header."
-  },
   "profileSourcesCount": "{n, plural, other{{n} แหล่ง}}",
   "@profileSourcesCount": {
     "description": "Row sub: N sources.",
@@ -1439,14 +1447,6 @@
   "profileNotSetUp": "ยังไม่ได้ตั้งค่า",
   "@profileNotSetUp": {
     "description": "Row sub: not configured."
-  },
-  "profileYourDataGroup": "ข้อมูลของคุณ",
-  "@profileYourDataGroup": {
-    "description": "Group header."
-  },
-  "profileStorage": "พื้นที่จัดเก็บ",
-  "@profileStorage": {
-    "description": "Row title."
   },
   "profileMoreSettings": "การตั้งค่าเพิ่มเติม",
   "@profileMoreSettings": {
@@ -1645,7 +1645,7 @@
   "@welcomeSummariesDidNotTitle": {
     "description": "Status card title: rollup error."
   },
-  "welcomeSummariesDidNotBody": "บันทึกข้อมูลที่นำเข้าทุกแถวแล้ว แต่อัปเดตแนวโน้มไม่สำเร็จ ({error}) แก้ไขได้โดยเปิด “ข้อมูลของคุณ” แล้วแตะ “วิเคราะห์ทั้งหมดอีกครั้ง”",
+  "welcomeSummariesDidNotBody": "บันทึกข้อมูลที่นำเข้าทุกแถวแล้ว แต่อัปเดตแนวโน้มไม่สำเร็จ ({error}) แก้ไขได้โดยเปิด “ข้อมูลและพื้นที่จัดเก็บ” แล้วแตะ “วิเคราะห์ทั้งหมดอีกครั้ง”",
   "@welcomeSummariesDidNotBody": {
     "description": "Status card body: rollup error.",
     "placeholders": {
@@ -1974,7 +1974,7 @@
       }
     }
   },
-  "aiBriefingCloudBody": "ส่งเฉพาะค่าต่อไปนี้ไปยัง {host} โดยใช้ {model} ไม่มีข้อมูลดิบ ชื่อ หรือข้อมูลระบุตัวตน",
+  "aiBriefingCloudBody": "ส่งเฉพาะแถวด้านล่างไปยัง {host} โดยใช้ {model} ไม่มีข้อมูลดิบ ชื่อ หรือข้อมูลระบุตัวตน",
   "@aiBriefingCloudBody": {
     "description": "Banner text describing exactly what was sent to a remote model host.",
     "placeholders": {
@@ -4489,11 +4489,11 @@
   "@coachListModels": {
     "description": "Coach AI settings: button label to fetch the list of available models"
   },
-  "coachLocalDataNote": "คำถามของคุณและแถวข้อมูลที่โค้ชอ่านจะอยู่บนเครื่องของคุณเอง",
+  "coachLocalDataNote": "คำถามของคุณและแถวข้อมูลที่โค้ชอ่านจะอยู่บนเครื่องของคุณเอง เว้นแต่โมเดลนั้นเป็นโมเดลคลาวด์ที่ให้บริการผ่านเครื่องนั้น",
   "@coachLocalDataNote": {
     "description": "Coach AI settings: privacy note shown when a local provider is selected"
   },
-  "coachLocalSub": "บนเครือข่ายนี้ ไม่มีข้อมูลออกจากเครื่องของคุณ",
+  "coachLocalSub": "บนเครือข่ายนี้",
   "@coachLocalSub": {
     "description": "Coach AI settings: subtitle shown under local provider presets (Ollama, LM Studio)"
   },
@@ -7531,6 +7531,10 @@
   "@homeStrainOf21": {
     "description": "Strain ring subtitle: out of the fixed 21-point scale."
   },
+  "homeRecoveryStallTitle": "หลังออกกำลังกาย อัตราการเต้นของหัวใจยังไม่คงที่",
+  "homeRecoveryStallBody": "นั่งพักสักสองสามนาที หากเจ็บหน้าอกหรือเวียนหัว ให้ขอความช่วยเหลือ",
+  "homeRecoveryStallCall": "โทรเรียกบริการฉุกเฉิน",
+  "homeRecoveryStallCallFailed": "เปิดแป้นโทรไม่ได้ โปรดใช้โทรศัพท์เครื่องอื่นโทรหาบริการฉุกเฉิน",
   "homeLoadFailedTitle": "อ่านข้อมูลวันนี้ไม่ได้",
   "@homeLoadFailedTitle": {
     "description": "Title of the card shown when today's data failed to load from the database."
@@ -7810,6 +7814,7 @@
     "description": "Plan row title when the step goal has been met."
   },
   "homeStrainTargetMet": "ถึงเป้าหมายความหนักแล้ว",
+  "homeStrainTargetMetRange": "ถึงเป้าหมายความหนักแล้ว ({low}–{high})",
   "@homeStrainTargetMet": {
     "description": "Plan row title when the strain target has been met."
   },
@@ -7928,6 +7933,11 @@
       }
     }
   },
+  "wellnessStayAwakeTitle": "ไม่ให้หลับ",
+  "wellnessStayAwakeMeta": "สายรัดจะสั่นเมื่ออัตราการเต้นของหัวใจต่ำกว่าระดับจากการอ่านค่า 10 นาทีแรกอย่างน้อย 8 ครั้งต่อนาทีนาน 90 วินาที และใกล้อัตราตอนพัก (ถ้าทราบ) ใช้เฉพาะอัตราการเต้นของหัวใจ จึงบอกไม่ได้ว่าคุณง่วงจริงหรือไม่ อย่าพึ่งพาขณะขับรถ เริ่มใช้ตอนที่ยังตื่นอยู่",
+  "wellnessStayAwakeOnMeta": "เปิดอยู่ เรียนรู้ระดับตอนตื่นของคุณ 10 นาที จากนั้นสายรัดจะสั่นหากอัตราการเต้นของหัวใจต่ำกว่าระดับนั้น 8 ครั้งต่อนาทีขึ้นไปนาน 90 วินาที",
+  "wellnessStayAwakeStart": "เริ่ม",
+  "wellnessStayAwakeStop": "หยุด",
   "wellnessWriteTheDayDown": "จดเรื่องราววันนี้",
   "@wellnessWriteTheDayDown": {
     "description": "Action card title opening the journal compose screen"
@@ -8708,7 +8718,7 @@
   "@sleepDetailWakeTimeHelp": {
     "description": "Help text on the time picker for when the user got up."
   },
-  "sleepDetailReanalyseFailed": "ยังไม่ได้วิเคราะห์คืนนี้ใหม่ เพราะมีงานอื่นทำอยู่หรือการวิเคราะห์ไม่สำเร็จ บันทึกเวลาแล้ว โปรดเปิด “ข้อมูลของคุณ” แล้วแตะ “วิเคราะห์ทั้งหมดอีกครั้ง”",
+  "sleepDetailReanalyseFailed": "ยังไม่ได้วิเคราะห์คืนนี้ใหม่ เพราะมีงานอื่นทำอยู่หรือการวิเคราะห์ไม่สำเร็จ บันทึกเวลาแล้ว โปรดเปิด “ข้อมูลและพื้นที่จัดเก็บ” แล้วแตะ “วิเคราะห์ทั้งหมดอีกครั้ง”",
   "sleepDetailWindowUnrecorded": "บันทึกเวลาแล้ว แต่สายรัดไม่ได้บันทึกเกือบตลอดช่วงนั้น เพราะถอดจากข้อมือหรือกำลังชาร์จ จึงไม่มีข้อมูลรายคืนให้คำนวณคะแนน",
   "sleepDetailWindowNoSleep": "บันทึกเวลาแล้ว แต่ข้อมูลสายรัดในช่วงนั้นไม่แสดงการนอนให้คำนวณคะแนน",
   "sleepDetailNightUnrecorded": "อัตราการเต้นหัวใจบ่งชี้การนอนหนึ่งคืน แต่สายรัดบันทึกการเคลื่อนไหวได้น้อยเกินไปเกือบตลอดช่วง จึงไม่มีข้อมูลรายคืนให้คำนวณคะแนน",
@@ -9765,6 +9775,9 @@
     "description": "Status card action button to jump to the already-running session"
   },
   "activitySetupStart": "เริ่ม",
+  "activityRoutineSave": "บันทึกเป็นรูทีน",
+  "activityRoutineSaved": "บันทึกเป็นรูทีนแล้ว",
+  "activityRoutineStart": "เริ่มรูทีนนี้",
   "@activitySetupStart": {
     "description": "Button label to start a new activity session"
   },
@@ -10181,9 +10194,9 @@
   "@activityShareDrawMap": {
     "description": "Row label for the toggle that fetches real map tiles for the route"
   },
-  "activityShareMapHint": "ขอแผ่นภาพแผนที่ครอบคลุมเส้นทางนี้จาก openstreetmap.org เมื่อปิดจะแสดงเฉพาะเส้นทาง",
+  "activityShareMapHint": "ขอแผ่นภาพแผนที่ครอบคลุมเส้นทางนี้จาก CARTO เมื่อปิดจะแสดงเฉพาะเส้นทาง",
   "@activityShareMapHint": {
-    "description": "Subtitle explaining the basemap toggle asks openstreetmap.org for tiles"
+    "description": "Subtitle explaining the basemap toggle asks CARTO for tiles"
   },
   "activityShareFetchingMapTitle": "กำลังดึงแผนที่",
   "@activityShareFetchingMapTitle": {
@@ -11068,6 +11081,8 @@
   "@activityLiveNoHrYetBody": {
     "description": "Live heart-rate block: explanation shown when the band is connected but has no beat yet."
   },
+  "activityLiveWarmupTitle": "อัตราการเต้นของหัวใจพุ่งเร็ว",
+  "activityLiveWarmupBody": "คุณเปลี่ยนจากพักไปอยู่โซนหนักภายในไม่กี่นาที ผ่อนลงสักหน่อยแล้วปล่อยให้อัตราการเต้นของหัวใจนิ่งลง",
   "activityLiveNoHrYetTitle": "ยังไม่มีอัตราการเต้นหัวใจ",
   "@activityLiveNoHrYetTitle": {
     "description": "Live heart-rate block: title shown when the band is connected but has no beat yet."
@@ -11564,7 +11579,7 @@
   "@settingsResetChatGptWarning": {
     "description": "Warning after reset when the ChatGPT sign-in may not have been revoked or removed from secure storage"
   },
-  "settingsResetBody": "จะลบข้อมูลของแอปนี้บนอุปกรณ์นี้อย่างถาวร:\n\n· ทุกวันที่วัด การนอน การออกกำลังกาย และเส้นทาง\n· ผลแล็บ มื้ออาหาร ยาที่ใช้ นิสัย การฝึกหายใจ และเซ็ตที่บันทึกทั้งหมด\n· บันทึกประจำวัน รอบเดือน และช่วงปกติที่แอปเรียนรู้\n· โปรไฟล์ การตั้งค่าทั้งหมด และคีย์ AI ที่เก็บไว้\n· วิดเจ็ตหน้าจอหลักและการเตือนตามกำหนดทั้งหมด\n\nสำเนาที่ส่งออกและข้อมูลสำรองในโฟลเดอร์เก่าหรือโฟลเดอร์ที่เข้าถึงไม่ได้อาจยังอยู่ โปรดลบแยกต่างหาก\n\nจะยกเลิกการจับคู่สายรัด และสายรัดส่งประวัติที่ส่งให้แล้วซ้ำไม่ได้ ส่งออกจาก “ข้อมูลของคุณ” ก่อนหากต้องการเก็บสำเนา",
+  "settingsResetBody": "จะลบข้อมูลของแอปนี้บนอุปกรณ์นี้อย่างถาวร:\n\n· ทุกวันที่วัด การนอน การออกกำลังกาย และเส้นทาง\n· ผลแล็บ มื้ออาหาร ยาที่ใช้ นิสัย การฝึกหายใจ และเซ็ตที่บันทึกทั้งหมด\n· บันทึกประจำวัน รอบเดือน และช่วงปกติที่แอปเรียนรู้\n· โปรไฟล์ การตั้งค่าทั้งหมด และคีย์ AI ที่เก็บไว้\n· วิดเจ็ตหน้าจอหลักและการเตือนตามกำหนดทั้งหมด\n\nสำเนาที่ส่งออกและข้อมูลสำรองในโฟลเดอร์เก่าหรือโฟลเดอร์ที่เข้าถึงไม่ได้อาจยังอยู่ โปรดลบแยกต่างหาก\n\nจะยกเลิกการจับคู่สายรัด และสายรัดส่งประวัติที่ส่งให้แล้วซ้ำไม่ได้ ส่งออกจาก “ข้อมูลและพื้นที่จัดเก็บ” ก่อนหากต้องการเก็บสำเนา",
   "@settingsResetBody": {
     "description": "Confirmation dialog body listing exactly what a full reset deletes"
   },
@@ -11592,6 +11607,8 @@
   "@settingsAlarmRowSub": {
     "description": "Settings row subtitle describing the band alarm"
   },
+  "settingsBedtimeGuardRowTitle": "ผู้เฝ้าเวลานอน",
+  "settingsBedtimeGuardRowSub": "สั่นเมื่ออัตราการเต้นของหัวใจสูงกว่าตอนพัก 15 ถึง 44 ครั้งต่อนาทีนาน 10 นาที ในช่วง 3 ชั่วโมงหลังเวลานอนปกติ ไม่ทำงานขณะออกกำลังกาย ใช้เฉพาะอัตราการเต้นของหัวใจ ต้องเปิดแอปไว้และเชื่อมต่อสายรัดอยู่ แจ้งเตือนสูงสุดสองครั้งต่อคืน",
   "settingsZoneAlertRowTitle": "เตือนโซน HR",
   "@settingsZoneAlertRowTitle": {
     "description": "Settings row title for the live-workout HR zone crossing haptic"
@@ -13468,6 +13485,15 @@
       }
     }
   },
+  "supplementCoachFieldsSplit": "บันทึก {fields} สำหรับ {date} และ {intakeFields} สำหรับ {intake}",
+  "@supplementCoachFieldsSplit": {
+    "placeholders": {
+      "fields": {"type": "String"},
+      "date": {"type": "String"},
+      "intakeFields": {"type": "String"},
+      "intake": {"type": "String"}
+    }
+  },
   "supplementCoachFields": "บันทึก {fields} สำหรับ {date}",
   "@supplementCoachFields": {
     "description": "Presentation-only text; interpolated values remain unchanged.",
@@ -14832,6 +14858,10 @@
   "@devicePickerBlurbPebble": {
     "description": "Category row subtitle for a Pebble 2 / 2 SE watch."
   },
+  "devicePickerBlurbPolarLoop": "Polar Loop หรือ Polar 360 ซิงค์อัตราการเต้นหัวใจ ก้าว และการนอน จับคู่ได้กับโทรศัพท์เครื่องเดียวเท่านั้น เมื่อจับคู่ที่นี่แล้วจะหายจากแอป Polar จนกว่าจะรีเซ็ตเป็นค่าโรงงาน ทดลองใช้",
+  "@devicePickerBlurbPolarLoop": {
+    "description": "Category row subtitle for a Polar Loop / Polar 360 band."
+  },
   "pairSensorStoredOnSync": "เก็บข้อมูลเมื่อซิงค์",
   "@pairSensorStoredOnSync": {
     "description": "Row sub: paired wearable, whose records are stored when it syncs; no workout uses it."
@@ -15626,21 +15656,9 @@
       }
     }
   },
-  "profileExportRow": "ส่งออกและสำรองข้อมูล",
-  "@profileExportRow": {
-    "description": "Profile row: open export, backup and import."
-  },
-  "profileExportRowSub": "สเปรดชีต สำเนาครบชุด และการนำเข้าประวัติ",
-  "@profileExportRowSub": {
-    "description": "Subtitle of the export row on Profile."
-  },
   "profileSettingsRow": "การตั้งค่า",
   "@profileSettingsRow": {
     "description": "Profile row: open Settings."
-  },
-  "profileSettingsRowSub": "สายรัด แอป ข้อมูล ความเป็นส่วนตัว และขั้นสูง",
-  "@profileSettingsRowSub": {
-    "description": "Subtitle of the Settings row on Profile: its groups."
   },
   "settingsGroupApp": "แอป",
   "@settingsGroupApp": {
@@ -16588,6 +16606,9 @@
   "strengthBodyweight": "น้ำหนักตัว",
   "strengthDelete": "ลบ",
   "strengthSaveFailed": "ไม่สามารถบันทึกการเปลี่ยนแปลงได้",
+  "deviceFirmwareLabel": "เวอร์ชันเฟิร์มแวร์",
+  "bandFirmwareLabel": "เฟิร์มแวร์ของสายรัด",
+  "bandFirmwareUnavailable": "ไม่พร้อมใช้งาน",
   "whoopFirmwareWarningTitle": "ผู้ใช้ WHOOP: อย่าเชื่อมต่อกับแอป WHOOP อีก",
   "whoopFirmwareWarningAction": "หากคุณใช้ OpenStrap หรือแอปโอเพนซอร์สอื่น หรือวางแผนจะเปลี่ยนไปใช้ในภายหลัง อย่าเชื่อมต่อสายรัดกับแอป WHOOP อย่างเป็นทางการอีก แอปอาจติดตั้งอัปเดตเฟิร์มแวร์โดยอัตโนมัติ ให้ถอนการติดตั้งหรือปิดใช้งานแอป WHOOP เพื่อไม่ให้แอปอัปเดตสายรัดของคุณ",
   "whoopFirmwareWarningDetails": "มีรายงานเกี่ยวกับเฟิร์มแวร์ WHOOP 5.0 / MG เวอร์ชัน 50.43.1.0 และ 50.43.2.0 ว่าเข้าถึงข้อมูลไม่ได้ บลูทูธอาจยังเชื่อมต่อได้ OpenStrap ไม่สามารถออกโทเค็นสมาชิกที่ WHOOP ลงนามซึ่งจำเป็นต่อการปลดล็อกสายรัดที่ได้รับผลกระทบ เรากำลังหาทางแก้ไข แต่ยังไม่มีวิธีแก้ในตอนนี้",
@@ -17308,7 +17329,7 @@
   "importSourceFilePicker": "ตัวเลือกไฟล์",
   "importSourceImport": "การนำเข้า",
   "importSourceNothingSelected": "ไม่ได้เลือกอะไร",
-  "welcomeEncryptedBackupUseSettings": "ไฟล์นี้เป็นข้อมูลสำรองที่เข้ารหัส เปิดจาก การตั้งค่า → ข้อมูลของคุณ ซึ่งจะถามรหัสผ่านได้",
+  "welcomeEncryptedBackupUseSettings": "ไฟล์นี้เป็นข้อมูลสำรองที่เข้ารหัส เปิดจาก การตั้งค่า → ข้อมูลและพื้นที่จัดเก็บ → นำเข้า ซึ่งจะถามรหัสผ่านได้",
   "welcomeNotUtf8": "{file}: ไม่ได้บันทึกเป็น UTF-8 ให้บันทึกเป็น \"CSV UTF-8\" แล้วนำเข้าอีกครั้ง",
   "welcomeCorruptTables": "อ่าน {tables} ไม่ได้ SQLite รายงานว่าไฟล์เสียหายในตารางเหล่านั้น ตารางอื่นทั้งหมดนำเข้าได้ตามปกติ",
   "welcomeRejectsMore": "{shown}; และอีก {count} รายการ",
@@ -17667,5 +17688,284 @@
   "activitySummaryUploadStrava": "อัปโหลดไปยัง Strava",
   "activitySummaryExportGpx": "ส่งออก GPX",
   "settingsWorkoutMapRowTitle": "แผนที่ในการออกกำลังกาย",
-  "settingsWorkoutMapRowSub": "เมื่อปิด จะแสดงเฉพาะจุดเริ่มต้นของการออกกำลังกาย"
+  "settingsWorkoutMapRowSub": "เมื่อปิด จะแสดงเฉพาะจุดเริ่มต้นของการออกกำลังกาย",
+  "profilePhotoFailed": "ใช้รูปภาพนั้นไม่ได้ ลองรูปอื่น",
+  "profilePhotoPickFailed": "เปิดตัวเลือกรูปภาพไม่ได้ ลองอีกครั้ง",
+  "profilePhotoSaveFailed": "บันทึกรูปภาพไม่ได้ ลองอีกครั้ง",
+  "profilePhotoEdit": "แก้ไขรูปภาพ",
+  "profilePhotoDragHint": "ลากเพื่อเลื่อน ถ่างหรือหุบนิ้วเพื่อซูม",
+  "profilePhotoZoomIn": "ซูมเข้า",
+  "profilePhotoZoomOut": "ซูมออก",
+  "profilePhotoPanLeft": "เลื่อนไปทางซ้าย",
+  "profilePhotoPanRight": "เลื่อนไปทางขวา",
+  "profilePhotoPanUp": "เลื่อนขึ้น",
+  "profilePhotoPanDown": "เลื่อนลง",
+  "profileSettingsDevice": "การตั้งค่าอุปกรณ์",
+  "profileSettingsApp": "การตั้งค่าแอป",
+  "profileSettingsData": "ข้อมูลและพื้นที่จัดเก็บ",
+  "profileSettingsDeviceSub": "นาฬิกาปลุก การแจ้งเตือน แตะสองครั้ง ซิงก์เบื้องหลัง",
+  "profileSettingsAppSub": "ภาษา การแจ้งเตือน หน่วย รูปลักษณ์",
+  "profileSettingsDataSub": "ส่งออก สำรองข้อมูล นำเข้า แอปสุขภาพ ก้าวเดิน",
+  "profileSettingsPrivacySub": "รายงานข้อขัดข้อง การค้นหาบาร์โค้ด การอัปเดต",
+  "profileDevModeOn": "เปิดโหมดนักพัฒนาแล้ว อยู่ที่ {settings} › {advanced}",
+  "dataBackupTitle": "สำรองข้อมูล",
+  "dataImportTitle": "นำเข้า",
+  "dataExportRowSub": "สเปรดชีต อัตราการเต้นของหัวใจ ฐานข้อมูล",
+  "dataBackupRowSub": "สำเนาอัตโนมัติและสำรองข้อมูลตอนนี้",
+  "dataImportRowSub": "ไฟล์ หรือค่าที่อ่านจากโทรศัพท์ของคุณ",
+  "dataStorageRowSub": "ค่าดิบและการบีบอัด",
+  "storageBreakdownGroup": "อะไรใช้พื้นที่อยู่",
+  "storageOnDisk": "ฐานข้อมูลในเครื่อง",
+  "storageCatReadings": "ค่าที่อ่านทุกวินาที",
+  "storageCatArchive": "ค่าดิบที่เก็บถาวร",
+  "storageCatRecordings": "ECG และเส้นทางออกกำลังกาย",
+  "storageCatScores": "คะแนนและสรุป",
+  "storageCatOther": "อื่น ๆ ทั้งหมด",
+  "storageCatFree": "พื้นที่ที่ไม่ได้ใช้",
+  "storageCatFreeSub": "บีบอัดฐานข้อมูลเพื่อคืนพื้นที่นี้ให้โทรศัพท์",
+  "storageBreakdownApproxNote": "ประมาณจากข้อมูลในแต่ละส่วน ไม่รวมดัชนี และขนาดเป็นค่าประมาณ ผลรวมจึงไม่ตรงกับขนาดไฟล์พอดี",
+  "storageBreakdownFailed": "วัดไม่ได้ เปิดหน้านี้อีกครั้งเพื่อลองใหม่",
+  "storageBreakdownIncomplete": "บางส่วนวัดไม่ได้และไม่ได้แสดง เปิดหน้านี้อีกครั้งเพื่อลองใหม่",
+  "rowOpensOutsideApp": "เปิดนอกแอป",
+  "settingsLogDayRowTitle": "วันใหม่เริ่มเวลา",
+  "settingsLogDayRowSub": "นิสัย บันทึกประจำวัน และเช็กอินประจำวันจะนับเป็นของวันก่อนหน้าจนถึงเวลานี้ ส่วนความหนัก การนอน และการฟื้นตัวยังนับตามวันปฏิทิน น้ำ คาเฟอีน และแอลกอฮอล์นับตามวันปฏิทิน",
+  "settingsLogDayMidnight": "เที่ยงคืน",
+  "wellnessDayChanged": "วันเปลี่ยนระหว่างที่หน้านี้เปิดอยู่ โหลดใหม่แล้ว โปรดแก้ไขอีกครั้ง",
+  "aiBriefingJournalReasonsTitle": "รวมบันทึกในส่วนบริบทที่พบร่วม",
+  "aiBriefingJournalReasonsBody": "ให้สรุปประจำวันกล่าวถึงสิ่งที่คุณบันทึกเมื่อวาน เช่น แอลกอฮอล์ เมื่ออธิบายการฟื้นตัว รายการนั้นจะถูกส่งไปยังโฮสต์โมเดลที่คุณตั้งค่าไว้ ปิด: จะไม่ถูกเพิ่มในสรุปใหม่",
+  "aiBriefingJournalReasonsSaveFailed": "บันทึกการตั้งค่านี้ไม่ได้ ลองอีกครั้ง",
+  "settingsHrAlertRowTitle": "แจ้งเตือนอัตราการเต้นของหัวใจ",
+  "settingsHrAlertRowSub": "แจ้งเตือนเมื่ออัตราการเต้นของหัวใจถึงหรือสูงกว่าเป้าหมายที่ตั้งไว้ขณะไม่ได้ออกกำลังกาย ใช้ได้เฉพาะเมื่อเซนเซอร์วัดชีพจรเชื่อมต่ออยู่และแอปกำลังทำงาน เป็นการเตือนที่คุณตั้งเอง ไม่ใช่การแจ้งเตือนทางการแพทย์",
+  "settingsHrAlertRowValue": "{bpm} ครั้ง/นาที",
+  "settingsHrAlertDialogHint": "เป้าหมาย (ครั้ง/นาที)",
+  "settingsHrAlertNotifBlocked": "การแจ้งเตือนถูกปิดกั้น จึงไม่สามารถแสดงการเตือนได้ โปรดอนุญาตในการตั้งค่าระบบ",
+  "settingsHrAlertTurnOff": "ปิด",
+  "notifHrAlertBody": "อัตราการเต้นของหัวใจของคุณถึงหรือสูงกว่าเป้าหมาย {bpm} ครั้ง/นาที",
+  "settingsHrAlertRange": "ป้อนค่าตั้งแต่ 60 ถึง 220 ครั้ง/นาที",
+  "settingsAutoPauseRowTitle": "หยุดอัตโนมัติ",
+  "settingsAutoPauseRowSub": "หยุดการวิ่ง เดิน หรือปั่นที่บันทึกด้วย GPS ให้อัตโนมัติเมื่อคุณหยุดนิ่ง และเริ่มต่อเมื่อคุณเคลื่อนที่เร็วพอ",
+  "activityLiveAutoPaused": "หยุดอัตโนมัติ",
+  "activityLiveAvgHrLabel": "bpm เฉลี่ยตั้งแต่เริ่ม",
+  "activityLiveSplitPaceLabel": "/{unit} ช่วงนี้",
+  "activityLiveSplitsTitle": "สปลิต",
+  "activityLiveCurrentSplit": "สปลิตปัจจุบัน: {distance} ใน {time}",
+  "settingsLiveMapRowTitle": "แผนที่สด",
+  "settingsLiveMapRowSub": "แผนที่ถนนใต้เส้นทางของคุณระหว่างออกกำลังกายที่มี GPS ขอแผ่นภาพแผนที่ที่ครอบคลุมมุมมองแผนที่จาก CARTO เมื่อปิดจะแสดงเฉพาะเส้นทาง",
+  "activityLiveMapRecentre": "แสดงเส้นทางทั้งหมด",
+  "sleepLiveStart": "กำลังจะนอน",
+  "sleepLiveEnd": "ฉันตื่นแล้ว",
+  "sleepLiveSince": "อยู่บนเตียงตั้งแต่ {time}",
+  "sleepLiveStartFailed": "บันทึกเวลาเข้านอนไม่สำเร็จ ลองอีกครั้ง",
+  "sleepLiveCancel": "ยกเลิก",
+  "sleepLiveTooShort": "ไม่ถึง 10 นาที จึงไม่ได้บันทึก ยกเลิก หรือจับเวลาต่อ",
+  "sleepLiveSaved": "บันทึกแล้ว หากสายรัดของคุณเก็บคืนนี้ไว้ จะให้คะแนนหลังซิงค์ครั้งถัดไป",
+  "sleepDetailWindowWaitingSync": "หากสายรัดของคุณเก็บคืนนี้ไว้ จะให้คะแนนหลังซิงค์ครั้งถัดไป",
+  "sleepDetailWindowWaitingTitle": "บันทึกแล้ว",
+  "sleepLiveSavedScored": "บันทึกแล้ว คืนนี้ให้คะแนนเรียบร้อยแล้ว",
+  "importNoopDaysFailed": "{count, plural, other{คำนวณ {count} วันไม่สำเร็จ}} (วันแรก: {date}, {detail})",
+  "activityPackWeight": "น้ำหนักเป้",
+  "activityLoadShare": "{pct}% ของน้ำหนักตัวคุณ",
+  "activityPackWeightSaveFailed": "บันทึกน้ำหนักเป้ไม่สำเร็จ",
+  "settingsImportFoodCsvRowTitle": "นำเข้าบันทึกอาหาร (CSV)",
+  "settingsImportFoodCsvRowSub": "จาก MyNetDiary, MyFitnessPal และแอปที่คล้ายกัน",
+  "settingsFoodCsvImported": "นำเข้า {n} รายการ",
+  "settingsFoodCsvSkipped": "ข้าม {n} แถว",
+  "settingsFoodCsvImportFailed": "นำเข้า CSV นี้ไม่ได้",
+  "settingsFoodCsvBadColumns": "CSV นี้ต้องมีคอลัมน์วันที่ (เช่น Date) และคอลัมน์ชื่ออาหาร (เช่น Name, Food หรือ Food Name) คั่นด้วยเครื่องหมายจุลภาค",
+  "settingsFoodCsvTooBig": "ไฟล์นี้ใหญ่เกินไปที่จะนำเข้า (สูงสุด 8 MB)",
+  "homeRingRestingHr": "HR ขณะพัก",
+  "@homeRingRestingHr": {
+    "description": "Today ring label in no-scores mode: resting heart rate, short enough for a 96 pt ring column"
+  },
+  "sleepDetailAskUsualDuration": "คุณนอนได้นานเท่าปกติไหม",
+  "@sleepDetailAskUsualDuration": {
+    "description": "No-scores mode: the sleep-duration row's question, comparing last night with the user's usual rather than a sleep need"
+  },
+  "workoutNoZonesTitle": "ยังไม่มีนาทีในโซน",
+  "@workoutNoZonesTitle": {
+    "description": "Vitals only: Activity › For you, empty state when no day this week has heart-rate zone minutes"
+  },
+  "workoutNoZonesBody": "สวมสายรัดขณะตื่นอยู่ แล้วจำนวนนาทีในแต่ละโซนอัตราการเต้นของหัวใจจะแสดงที่นี่ วันละหนึ่งแท่ง",
+  "@workoutNoZonesBody": {
+    "description": "Vitals only: body of the empty zone-minutes card"
+  },
+  "workoutZonesByDayTitle": "นาทีในโซนรายวัน",
+  "@workoutZonesByDayTitle": {
+    "description": "Vitals only: title of the seven-day chart of minutes in each heart-rate zone, one stacked bar per day"
+  },
+  "workoutZonesWeekLabel": "ในโซน 7 วันล่าสุด",
+  "@workoutZonesWeekLabel": {
+    "description": "Vitals only: caption beside the week's total zone minutes, e.g. '312 min in zones this week'"
+  },
+  "workoutZonesByDayFootnote": "นาทีขณะตื่นในแต่ละโซนอัตราการเต้นของหัวใจ โดยโซน 1 อยู่ล่างสุดของแต่ละแท่ง ",
+  "@workoutZonesByDayFootnote": {
+    "description": "Vitals only: first sentence of the zone chart's footnote; a sentence about how many days were recorded follows it"
+  },
+  "workoutZonesPartialTitle": "อ่านข้อมูลบางวันไม่ได้",
+  "workoutZonesPartialBody": "โหลดข้อมูลโซนของ {days} วันจาก 7 วันล่าสุดไม่สำเร็จ ยอดรวมจึงไม่รวมวันเหล่านั้น ไม่มีข้อมูลใดถูกลบ",
+  "workoutZonesDayFailed": "โหลดข้อมูลโซนของวันที่เลือกไม่สำเร็จ",
+  "workoutZonesDayNone": "ไม่มีนาทีในโซนสำหรับวันที่เลือก",
+  "@workoutZonesDayNone": {
+    "description": "Vitals only: shown in place of the zone rows when the selected day on the zone chart has no zone minutes"
+  },
+  "workoutZoneMinutesTileLabel": "นาทีในโซน 7 วัน",
+  "@workoutZoneMinutesTileLabel": {
+    "description": "Vitals only: Activity › History summary tile label under the total minutes in heart-rate zones over the last 7 days"
+  },
+  "workoutTonnageFootnoteOutroNoScores": "แม่นยำตามที่คุณป้อน แต่เปรียบเทียบข้ามท่าออกกำลังกายไม่ได้",
+  "@workoutTonnageFootnoteOutroNoScores": {
+    "description": "Vitals only: end of the Mechanical load chart footnote, without the mention of strain and recovery"
+  },
+  "workoutLogPastBodyNoScores": "ป้อนเวลาเอง แล้วระบบจะวัดจากอัตราการเต้นของหัวใจที่บันทึกในช่วงนั้น เหมือนเซสชันอื่นๆ",
+  "@workoutLogPastBodyNoScores": {
+    "description": "Vitals only: body of the 'Did something the band missed?' card, saying measured instead of scored"
+  },
+  "logWorkoutMeasuredTitle": "วัดจากสิ่งที่สายรัดบันทึกไว้",
+  "@logWorkoutMeasuredTitle": {
+    "description": "Vitals only: Log a past workout, title of the note saying the session comes from the band's recording"
+  },
+  "logWorkoutMeasuredBody": "แคลอรี่คำนวณจากอัตราการเต้นของหัวใจในช่วงเวลานี้ ไม่มีการประมาณจากระยะเวลา",
+  "@logWorkoutMeasuredBody": {
+    "description": "Vitals only: body of that note, without strain"
+  },
+  "logWorkoutUnmeasuredSaved": "บันทึกแล้ว ไม่มีการบันทึกอัตราการเต้นของหัวใจในช่วงนั้น จึงไม่มีค่าแคลอรี่ มีเพียงเวลาเท่านั้น",
+  "@logWorkoutUnmeasuredSaved": {
+    "description": "Vitals only: shown after saving a logged workout whose window has no heart rate"
+  },
+  "logWorkoutImportedHrGoneNoScores": "ไม่มีข้อมูลอัตราการเต้นของหัวใจของการออกกำลังกายนี้แล้ว สายรัดจึงวัดไม่ได้",
+  "@logWorkoutImportedHrGoneNoScores": {
+    "description": "Vitals only: an imported workout's heart rate is no longer on the phone"
+  },
+  "logWorkoutUseBandHr": "ใช้อัตราการเต้นของหัวใจจากสายรัด",
+  "@logWorkoutUseBandHr": {
+    "description": "Vitals only: title of the screen that re-measures an imported workout from the band's heart rate"
+  },
+  "settingsVitalsOnlyRowTitle": "เฉพาะสัญญาณชีพ",
+  "@settingsVitalsOnlyRowTitle": {
+    "description": "Settings row title: on shows one screen of vitals instead of the score-based tabs"
+  },
+  "settingsVitalsOnlyRowSub": "แสดงเฉพาะสัญญาณชีพและซ่อนคะแนน คะแนนยังคงถูกคำนวณและบันทึกไว้",
+  "@settingsVitalsOnlyRowSub": {
+    "description": "Sub-line under the Vitals only row: scores are hidden, not deleted, and still computed"
+  },
+  "homeVitalsNotReadTitle": "ยังไม่มีสัญญาณชีพช่วงกลางคืน",
+  "@homeVitalsNotReadTitle": {
+    "description": "Today, Vitals only mode: title of the card shown when neither resting heart rate nor HRV was read overnight"
+  },
+  "guideHrZonesIntroVitals": "ในแท็บ{tab} หน้าจอโซนอัตราการเต้นหัวใจอยู่หลัง{section} ใช้เพียงสองการแตะ",
+  "@guideHrZonesIntroVitals": {
+    "description": "Heart-rate zones guide, Vitals only mode: one line under the guide title. {tab} is the in-app name of the Activity tab, {section} the 'Time in zones' heading there."
+  },
+  "healthDaysWithDataVitals": "วันที่มีข้อมูลใน 30 วันที่ผ่านมา",
+  "@healthDaysWithDataVitals": {
+    "description": "Health › Trends, Vitals only mode: caption under the 'N of 30 days' consistency bar, counting days the band recorded data (no scores are shown in this mode)"
+  },
+  "homeSleepPctOfAverage": "{pct}% ของค่าเฉลี่ย {avg} ของคุณ",
+  "@homeSleepPctOfAverage": {
+    "placeholders": {
+      "pct": {
+        "type": "int"
+      },
+      "avg": {
+        "type": "String"
+      }
+    }
+  },
+  "homeSleepPctOfAverageCompact": "{pct}% ของเฉลี่ย {avg}",
+  "@homeSleepPctOfAverageCompact": {
+    "placeholders": {
+      "pct": {
+        "type": "int"
+      },
+      "avg": {
+        "type": "String"
+      }
+    }
+  },
+  "homeWhySleepShortTitle": "สั้นกว่าค่าเฉลี่ยของคุณ",
+  "homeWhySleepShortBody": "หลับ {asleep} น้อยกว่าค่าเฉลี่ย {avg} ของคุณ {gap}",
+  "@homeWhySleepShortBody": {
+    "placeholders": {
+      "asleep": {
+        "type": "String"
+      },
+      "gap": {
+        "type": "String"
+      },
+      "avg": {
+        "type": "String"
+      }
+    }
+  },
+  "wellnessHrvLastNight": "HRV เมื่อคืน",
+  "wellnessOvernightHrv": "HRV ช่วงกลางคืน",
+  "wellnessNoHrvTitle": "ไม่มีค่า HRV เมื่อคืน",
+  "wellnessNoHrvBody": "HRV อ่านจากจังหวะการเต้นของหัวใจขณะนอนหลับ และเมื่อคืนไม่ได้ค่าใดเลย",
+  "wellnessWeekdayHeadlineHrv": "{weekday}: HRV {direction}ปกติของคุณ {delta} ms",
+  "@wellnessWeekdayHeadlineHrv": {
+    "placeholders": {
+      "weekday": {
+        "type": "String"
+      },
+      "delta": {
+        "type": "String"
+      },
+      "direction": {
+        "type": "String"
+      }
+    }
+  },
+  "wellnessNothingSeparatedBodyVitals": "เปรียบเทียบทุกสิ่งที่บันทึกกับ HRV อัตราการเต้นหัวใจขณะพัก และประสิทธิภาพการนอน ยังไม่มีสิ่งใดผ่านเกณฑ์",
+  "connectedAppsIntervalsSendsVitals": "ส่ง HRV อัตราการเต้นหัวใจขณะพัก การนอน SpO2 การหายใจ และจำนวนก้าวทุกวัน",
+  "connectedAppsIntervalsSendsScores": "ส่งการฟื้นตัว HRV อัตราการเต้นหัวใจขณะพัก การนอน SpO2 การหายใจ และจำนวนก้าวทุกวัน",
+  "connectedAppsIntervalsPitchVitals": "ส่งการนอน สัญญาณชีพ SpO2 การหายใจ และจำนวนก้าวทันที 7 วันล่าสุด อัปโหลดการออกกำลังกาย",
+  "connectedAppsIntervalsPitchScores": "ส่งการฟื้นตัวและการนอน อัปโหลดการออกกำลังกาย",
+  "homeFirstWeekVitalsHrSensor": "อัตราการเต้นหัวใจขณะพัก หากนาฬิกาของคุณมีเซ็นเซอร์วัดชีพจร: เช้าหลังคืนแรก",
+  "homeFirstWeekVitals": "อัตราการเต้นหัวใจขณะพัก และ HRV หากสายรัดของคุณบันทึกได้: เช้าหลังคืนแรก",
+  "homeFirstWeekUsualRange": "ช่วงปกติของคุณ: ตั้งแต่คืนที่ {night}",
+  "homeAnalyzingBodyVitals": "ได้รับข้อมูลแล้ว ต่อไปคือการนอน อัตราการเต้นหัวใจขณะพัก และ HRV",
+  "coachStarterVitals": "อัตราการเต้นหัวใจขณะพักและ HRV ของฉันเทียบกับปกติเป็นอย่างไร?",
+  "cycleComparisonNotCorrectionVitals": "เป็นการเปรียบเทียบ ไม่ใช่การปรับแก้ ค่าที่วัดได้ของคุณไม่ได้ปรับตามข้อมูลนี้ และไม่มีคำสั่งให้ฝึกซ้อมที่นี่",
+  "devicesPhoneCountingBodyVitals": "โทรศัพท์นับได้เฉพาะก้าว จะยังไม่แสดงอัตราการเต้นหัวใจ การนอน และอุณหภูมิจนกว่าจะจับคู่สายรัด",
+  "advancedIntroVitals": "มุมมองเพื่อการศึกษาจากข้อมูลเดิม ข้อมูลที่นี่ไม่เปลี่ยนค่าที่วัดได้ของคุณ",
+  "notifMorningBriefVitalsBody": "แตะเพื่อดูการนอนและสัญญาณชีพช่วงกลางคืนเมื่อคืนเทียบกับปกติ",
+  "notifJournalVitalsBody": "จดบันทึกสักนาทีคืนนี้ช่วยให้ OpenStrap เห็นรูปแบบในสัญญาณชีพของคุณ",
+  "notifWindDownVitalsBody": "ถึงเวลาเริ่มผ่อนคลายก่อนนอนแล้ว",
+  "homeComparisonUnavailable": "ไม่สามารถเปรียบเทียบได้",
+  "workoutNoZonesNeedAgeBody": "โซนอัตราการเต้นของหัวใจต้องใช้อายุของคุณ อัตราการเต้นหัวใจสูงสุดที่สายรัดวัดได้ หรือโซนที่คุณกำหนดเอง เพิ่มอายุในโปรไฟล์ หรือกำหนดโซนเองใน \"กำหนดค่าเหล่านี้อย่างไร\" เพื่อดูจำนวนนาทีในแต่ละโซนที่นี่",
+  "wellnessHrvLatestNight": "HRV ล่าสุด",
+  "workoutZonesUnreadableTitle": "อ่านโซนอัตราการเต้นของหัวใจไม่ได้",
+  "workoutZonesUnreadableBody": "โหลดข้อมูลโซนอัตราการเต้นของหัวใจของคุณไม่สำเร็จ ไม่มีข้อมูลใดถูกลบ นี่คือการอ่านที่ผิดพลาด ไม่ใช่ข้อมูลที่หายไป",
+  "coachLocalServeNote": "โดยค่าเริ่มต้น Ollama และ LM Studio จะตอบเฉพาะคอมพิวเตอร์ที่ตัวเองทำงานอยู่ หากต้องการเข้าถึงจากโทรศัพท์เครื่องนี้ เฉพาะในเครือข่ายที่คุณไว้ใจ: ใน LM Studio ให้เริ่มเซิร์ฟเวอร์แล้วเปิด \"Serve on Local Network\" ส่วน Ollama ให้ตั้ง OLLAMA_HOST=0.0.0.0 แล้วเปิดใหม่",
+  "guideCoachTitle": "วิธีตั้งค่าโค้ช AI",
+  "guideCoachIntro": "เชื่อมโค้ชกับโมเดล: บนคอมพิวเตอร์ของคุณเอง แพ็กเกจ ChatGPT ของคุณ หรือผู้ให้บริการที่ใช้คีย์ของคุณเอง",
+  "guideCoachStep1": "แตะไอคอนโปรไฟล์ของคุณที่มุมขวาบน (**{profile}**)",
+  "guideCoachAppSettings": "ใต้ **{settings}** แตะ **{appSettings}**",
+  "guideCoachStep2": "แตะ **{connectedApps}**",
+  "guideCoachStep3": "แตะ **{aiCoach}**",
+  "guideCoachStep4": "ใน **{where}** เลือกว่าโมเดลของคุณทำงานที่ไหน: **{ollama}** หรือ LM Studio บนคอมพิวเตอร์ของคุณเอง ChatGPT ด้วยแพ็กเกจ ChatGPT ของคุณ หรือ OpenAI, Anthropic หรือ OpenRouter ด้วยคีย์ของคุณเอง ถ้ายังไม่ได้ตั้งค่า ChatGPT การเลือกจะเริ่มการลงชื่อเข้าใช้ทันที",
+  "guideCoachLocalAddress": "Ollama และ LM Studio ทำงานบนคอมพิวเตอร์ของคุณ ไม่ใช่บนโทรศัพท์เครื่องนี้ ก่อนอื่นให้ตั้งค่าตามหมายเหตุใต้ **{apiKey}** จากนั้นแตะ **{baseUrl}** แล้วเปลี่ยน \"localhost\" เป็นที่อยู่ของคอมพิวเตอร์ในวง Wi-Fi ของคุณ เช่น 192.168.1.20 และเว้น **{apiKey}** ว่างไว้ เว้นแต่เซิร์ฟเวอร์ของคุณต้องการคีย์",
+  "guideCoachPasteKey": "แตะ **{apiKey}** แล้ววางคีย์ที่คุณสร้างไว้บนเว็บไซต์ของผู้ให้บริการ คีย์มักขึ้นต้นด้วย \"sk-\"",
+  "guideCoachOpenRouter": "แตะ **{signIn}** แล้วเข้าสู่ระบบ OpenRouter ในเบราว์เซอร์ที่เปิดขึ้น ถ้าคุณมีคีย์ OpenRouter อยู่แล้ว ให้วางลงใน **{apiKey}** แทน",
+  "guideCoachChatgpt": "อ่านข้อกำหนดของ OpenAI แล้วแตะ **{agree}** จากนั้นลงชื่อเข้าใช้ ChatGPT ในเบราว์เซอร์ หากไม่มีหน้าข้อกำหนดขึ้นมา ให้แตะ **{continueButton}** ก่อน เมื่อลงชื่อเข้าใช้แล้วจะกลับมาที่หน้านี้",
+  "guideCoachListModels": "แตะ **{listModels}** เพื่อดึงรายการโมเดลที่คุณใช้ได้ ถ้ามีข้อผิดพลาด ให้ตรวจสอบที่อยู่หรือคีย์ด้านบน หรือถ้าใช้ ChatGPT ให้ตรวจสอบการลงชื่อเข้าใช้",
+  "guideCoachPickModel": "แตะโมเดลที่ต้องการในรายการใต้ **{model}** หรือพิมพ์ชื่อโมเดลให้ตรงลงในช่องก็ได้ โมเดลบนคอมพิวเตอร์ของคุณต้องติดตั้งไว้แล้ว",
+  "guideCoachSave": "แตะ **{save}** ตอนนี้โค้ชจะใช้โมเดลนี้",
+  "guideCoachAltBody": "ระหว่างที่ยังไม่ได้ตั้งค่าโค้ช **{chip}** ใน **{today}** จะเปิดหน้าจอเดียวกันนี้",
+  "guideCoachMissingTitle": "ไม่เห็น \"{where}\" ใช่ไหม",
+  "guideCoachMissingBody": "บน iPhone ตัวเลือกจะถูกซ่อนไว้ขณะที่ **{apple}** เปิดอยู่ เพราะโค้ชจะใช้โมเดลบนเครื่องของ Apple ปิดสวิตช์นี้เพื่อเลือกโมเดลอื่น",
+  "guideCoachDataTitle": "ข้อมูลของฉันไปที่ไหน",
+  "guideCoachDataBody": "เมื่อใช้โมเดลบนคอมพิวเตอร์ของคุณเอง คำถามของคุณและแถวข้อมูลที่โค้ชอ่านจะส่งผ่าน Wi-Fi ของคุณไปยังคอมพิวเตอร์เครื่องนั้น หากโมเดลนั้นเป็นโมเดลคลาวด์ที่ให้บริการผ่าน Ollama หรือ LM Studio ข้อมูลจะส่งต่อไปยังผู้ให้บริการของโมเดลนั้น เมื่อใช้ ChatGPT หรือผู้ให้บริการคลาวด์ ข้อมูลจะส่งตรงไปยังผู้ให้บริการนั้น ไม่ผ่าน OpenStrap เลย **{sent}** ในเมนูของโค้ชแสดงข้อมูลที่ส่งไปสำหรับบรีฟฟิงปัจจุบัน",
+  "activityMachineDistanceHint": "อ่านจากลู่วิ่ง กรอกโดยคุณ",
+  "activityDistanceSaveFailed": "บันทึกระยะทางไม่สำเร็จ",
+  "healthVo2maxSub": "จากการวิ่งหลายครั้งล่าสุดของคุณ",
+  "healthVo2maxFitnessAge": "อายุสมรรถภาพ {age} · จากการวิ่งหลายครั้งล่าสุดของคุณ",
+  "@healthVo2maxFitnessAge": {
+    "placeholders": {
+      "age": {
+        "type": "String",
+        "example": "22"
+      }
+    }
+  }
 }

@@ -19,6 +19,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:provider/provider.dart';
 
 import '../../data/db.dart';
@@ -26,6 +27,7 @@ import '../../gps/gps_source.dart';
 import '../../gps/ghost_math.dart' show ghostUnusableReason;
 import '../../gps/route_math.dart' show totalDistanceMeters;
 import '../../gps/route_models.dart';
+import '../../gps/route_tracker.dart' show RouteTracker;
 import '../../health/health_import_state.dart';
 import '../../health/auto_workout_import.dart';
 import '../../health/health_workout_import.dart';
@@ -43,7 +45,9 @@ import '../activity/live.dart';
 import '../activity/picker.dart';
 import '../activity/poster.dart' show PosterStatRow;
 import '../activity/setup.dart';
+import '../activity/stopwatch.dart';
 import '../activity/summary.dart';
+import '../activity/zones.dart' show ZonesDetail;
 import 'slot_scrub.dart';
 import '../charts.dart';
 import '../profile/profile.dart' show ProfileAvatar, openProfile;
@@ -51,7 +55,8 @@ import '../grammar.dart';
 import '../guides/help_entry.dart';
 import '../revision.dart';
 import '../theme.dart';
-import '../../data/day_label.dart' show calendarDaysBetween;
+import '../../data/day_label.dart' show calendarDaysBetween, dayLabelOf;
+import '../../state/vitals_only.dart';
 import 'log_workout.dart';
 import 'metric_detail.dart' show MetricDetail, detailLinkRow;
 import 'nutrition_screen.dart';
@@ -73,6 +78,19 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
       ];
 
   Future<_WorkoutData>? _load;
+
+
+  /// Settings › Vitals only flipped: the zone week is only read while it is
+  /// on, so read again rather than just rebuild.
+  void _onNoScores() {
+    if (mounted) reload();
+  }
+
+  @override
+  void dispose() {
+    VitalsOnlyMode.instance.removeListener(_onNoScores);
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -225,6 +243,16 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
               loc?.activityNutritionSub ?? 'Log food and see today\'s protein',
               () => Navigator.of(c).push(MaterialPageRoute<void>(
                   builder: (_) => const NutritionScreen(page: true)))),
+          const SizedBox(height: S.x3),
+          // A plain stopwatch for the things structured workouts don't cover —
+          // laps, a plank hold, rest between sets.
+          detailLinkRow(
+              c,
+              LucideIcons.timer,
+              loc?.stopwatchTitle ?? 'Stopwatch',
+              loc?.stopwatchSub ?? 'Time laps, planks and rests',
+              () => Navigator.of(c).push(MaterialPageRoute<void>(
+                  builder: (_) => const StopwatchScreen()))),
         ]),
       ),
       Section(
@@ -268,6 +296,24 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
           ),
         ),
       ),
+      if (VitalsOnlyMode.instance.on)
+        Section(
+          loc?.workoutTimeInZonesTitle ?? 'Time in zones',
+          Column(children: [
+            _zonesCard(c, p, d),
+            if (d.tonnage7.any((v) => v != null)) ...[
+              const SizedBox(height: S.x3),
+              _tonnageCard(c, p, d),
+            ],
+          ]),
+          // The zones screen's other door is Today's Strain ring, which
+          // Vitals only does not show. Same words as that screen's link.
+          action: loc?.dayStrainHowSet ?? 'How these are set',
+          // _push reloads on return: setting zone bounds there changes the
+          // card's "needs an age" state, and no revision moves for it.
+          onAction: () => _push(c, const ZonesDetail()),
+        )
+      else
       Section(
         loc?.workoutTrainingLoad ?? 'Training load',
         Column(children: [
@@ -340,9 +386,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
                           'Sets logged without one are not in it, so '
                               'this is a floor rather than a total. ')
                       : '') +
-                  (loc?.workoutTonnageFootnoteOutro ??
-                      'Exact for what you typed and worthless across exercises — '
-                          'kept out of strain and recovery for that reason.'),
+                  (VitalsOnlyMode.instance.on
+                      ? (loc?.workoutTonnageFootnoteOutroNoScores ??
+                          'Exact for what you typed and worthless across '
+                              'exercises.')
+                      : (loc?.workoutTonnageFootnoteOutro ??
+                          'Exact for what you typed and worthless across exercises — '
+                              'kept out of strain and recovery for that reason.')),
               series: d.tonnage7,
               child: scrub(CustomPaint(
                 size: Size.infinite,
@@ -382,6 +432,185 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
       icon: LucideIcons.activity,
       color: C.orange,
     );
+  }
+
+  /// Minutes in zones over the seven days, or null when none has a split.
+  static int? _zoneWeekTotal(_WorkoutData d) {
+    final days = d.zones7.whereType<List<int>>();
+    if (days.isEmpty) return null;
+    return days.fold<int>(0, (a, m) => a + m.fold<int>(0, (b, v) => b + v));
+  }
+
+  /// The week's total as text; a trailing + when a day's read failed, so a
+  /// partial week is not passed off as the whole one.
+  static String? _zoneWeekTotalText(_WorkoutData d) {
+    final t = _zoneWeekTotal(d);
+    return t == null ? null : (d.zoneReadFailed ? '$t+' : '$t');
+  }
+
+  /// Vitals only: the training-load card's place and shape, built from
+  /// minutes in each heart-rate zone instead of fitness, fatigue and form.
+  /// Each day's bar is split by zone; the rows under it are the week's split.
+  Widget _zonesCard(BuildContext c, P p, _WorkoutData d) {
+    final loc = AppLocalizations.of(c);
+    // The retained snapshot of a reload that is still running was read with
+    // the zones off: empty, not failed.
+    if (!d.zonesRead) {
+      return const Padding(
+          padding: EdgeInsets.symmetric(vertical: S.x6),
+          child: Center(child: CircularProgressIndicator()));
+    }
+    final days = d.zones7;
+    final recorded = days.whereType<List<int>>().toList();
+    if (recorded.isEmpty) {
+      // null = the boundaries could not be read, and a failed day read is
+      // not a day without minutes: either way neither prompt below is true.
+      if (d.zonesConfigured == null || d.zoneReadFailed) {
+        return StatusCard(
+          loc?.workoutZonesUnreadableTitle ??
+              'Heart-rate zones could not be read',
+          loc?.workoutZonesUnreadableBody ??
+              'Your heart-rate zone data failed to load. Nothing was deleted; this '
+                  'is a read that went wrong, not missing data.',
+          icon: LucideIcons.triangleAlert,
+          fix: loc?.homeTryAgain ?? 'Try again',
+          onFix: reload,
+        );
+      }
+      // Wearing the band cannot fix a missing ceiling, so say what is missing.
+      final noBounds = d.zonesConfigured == false;
+      return StatusCard(
+        loc?.workoutNoZonesTitle ?? 'No zone minutes yet',
+        noBounds
+            ? (loc?.workoutNoZonesNeedAgeBody ??
+                'Heart-rate zones need your age, a maximum heart rate the band '
+                    'has measured, or zones you set yourself. Add your age in '
+                    'Profile, or set your own zones under "How these are set", to '
+                    'see minutes in each zone here.')
+            : (loc?.workoutNoZonesBody ??
+                'Wear the band while you are awake and the minutes in each '
+                    'heart-rate zone show up here, one bar a day.'),
+        icon: LucideIcons.heartPulse,
+      );
+    }
+    final total = _zoneWeekTotal(d)!;
+    final totals = [
+      for (final m in days) m?.fold<double>(0, (a, v) => a + v),
+    ];
+    final split = [
+      for (final m in days) m == null ? null : [for (final v in m) v.toDouble()],
+    ];
+    // At rest the panel reads the newest day with a figure, so the bar and
+    // the split under it start on that same day.
+    final rest = split.lastIndexWhere((m) => m != null);
+    final ink = ZoneRows.cols(p);
+    final end = d.trimpEnd ?? DateTime.now();
+    final axis = AxisSpec.of([for (final v in totals) ?v], floor: 0);
+    final title = loc?.workoutZonesByDayTitle ?? 'Zone minutes by day';
+    String minutes(num v) =>
+        loc?.zoneRowsMinutes(v.round()) ?? '${v.round()} min';
+    bool failedOn(int i) => i < d.zoneFailed7.length && d.zoneFailed7[i];
+    final failedDays = d.zoneFailed7.where((f) => f).length;
+    final chart = Surface(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(minutes(total), style: F.n34.copyWith(color: p.ink)),
+              const SizedBox(width: S.x2),
+              Flexible(
+                child: Text(loc?.workoutZonesWeekLabel ?? 'in zones, last 7 days',
+                    style: F.cap.copyWith(color: p.ink3)),
+              ),
+            ]),
+        const SizedBox(height: S.x4),
+        SlotScrub(
+          series: totals,
+          anchor: end,
+          bars: true,
+          label: title,
+          color: ink[2],
+          format: minutes,
+          builder: (c, pick, scrub, panel) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ChartFrame(
+                title: title,
+                unit: 'min',
+                height: 88,
+                yAxis: axis,
+                xLabels: [
+                  for (var i = 6; i >= 0; i--)
+                    _weekdayLetter(
+                        c, DateTime(end.year, end.month, end.day - i)),
+                ],
+                footnote: (loc?.workoutZonesByDayFootnote ??
+                        'Minutes awake in each heart-rate zone, zone 1 at the '
+                            'bottom of each bar. ') +
+                    (recorded.length == 7
+                        ? (loc?.workoutDailyLoadAllDays ?? 'Last seven days.')
+                        : (loc?.workoutDailyLoadPartialDays(recorded.length) ??
+                            '${recorded.length} of the last seven days '
+                                'produced a figure.')),
+                series: totals,
+                child: scrub(CustomPaint(
+                  size: Size.infinite,
+                  painter: ZoneStackBars(split, ink,
+                      highlight: pick ?? rest, axis: axis, t: animate(c, 1)),
+                )),
+              ),
+              const SizedBox(height: S.x3),
+              panel,
+              const SizedBox(height: S.x4),
+              _dayZones(c, p, split[pick ?? rest], split[rest]!,
+                  failed: failedOn(pick ?? rest)),
+            ],
+          ),
+        ),
+      ]),
+    );
+    if (failedDays == 0) return chart;
+    // Some days read and some threw: keep the days that read, but the total
+    // above leaves the failed ones out, so say so and offer the retry.
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      chart,
+      const SizedBox(height: S.x3),
+      StatusCard(
+        loc?.workoutZonesPartialTitle ?? 'Some days could not be read',
+        loc?.workoutZonesPartialBody(failedDays) ??
+            'Zone data for $failedDays of the last seven days failed to load, '
+                'so the total leaves those days out. Nothing was deleted.',
+        icon: LucideIcons.triangleAlert,
+        fix: loc?.homeTryAgain ?? 'Try again',
+        onFix: reload,
+      ),
+    ]);
+  }
+
+  /// The split of the day the panel above is showing. A day with no zone
+  /// block says so in the space its rows would take, so scrubbing across a
+  /// gap does not make the card jump.
+  Widget _dayZones(
+      BuildContext c, P p, List<double>? day, List<double> placeholder,
+      {bool failed = false}) {
+    if (day != null) return ZoneRows(day, compact: true);
+    final loc = AppLocalizations.of(c);
+    return Stack(alignment: Alignment.center, children: [
+      Visibility(
+        visible: false,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: ZoneRows(placeholder, compact: true),
+      ),
+      Text(
+          failed
+              ? (loc?.workoutZonesDayFailed ??
+                  "This day's zone data failed to load")
+              : (loc?.workoutZonesDayNone ?? 'No zone minutes for this day'),
+          style: F.cap.copyWith(color: p.ink3)),
+    ]);
   }
 
   Widget _loadCard(BuildContext c, P p, _WorkoutData d) {
@@ -639,9 +868,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
     final loc = AppLocalizations.of(c);
     return StatusCard(
       loc?.workoutLogPastTitle ?? 'Did something the band missed?',
-      loc?.workoutLogPastBody ??
-          'Enter the times yourself and it is scored from the heart rate '
-              'recorded across them, like any other session.',
+      VitalsOnlyMode.instance.on
+          ? (loc?.workoutLogPastBodyNoScores ??
+              'Enter the times yourself and it is measured from the heart '
+                  'rate recorded across them, like any other session.')
+          : (loc?.workoutLogPastBody ??
+              'Enter the times yourself and it is scored from the heart rate '
+                  'recorded across them, like any other session.'),
       fix: loc?.workoutLogPastFix ?? 'Log a past workout',
       icon: LucideIcons.calendarPlus,
       onFix: () => _push(c, const LogWorkout()),
@@ -675,6 +908,18 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
         Expanded(child: _sum(p, '${d.weekCount}',
             loc?.workoutThisWeek ?? 'This week')),
         const SizedBox(width: S.x3),
+        // Vitals only: the For you headline's figure, in place of summed
+        // strain.
+        if (VitalsOnlyMode.instance.on)
+          Expanded(
+              child: _sum(
+                  p,
+                  _zoneWeekTotalText(d) ??
+                      (d.zoneReadFailed || !d.zonesRead
+                          ? '–' // not read, or reads failed: not "None"
+                          : (loc?.workoutNoneLabel ?? 'None')),
+                  loc?.workoutZoneMinutesTileLabel ?? 'Zone min, 7 days'))
+        else
         Expanded(
             child: _sum(
                 p,
@@ -687,7 +932,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
       // week" counts every session you did; "Weekly load" counts only the ones
       // this band watched — and without this line the gap between them reads
       // as a bug rather than as the limit it is.
-      if (importedThisWeek > 0) ...[
+      if (importedThisWeek > 0 && !VitalsOnlyMode.instance.on) ...[
         const SizedBox(height: S.x3),
         Text(
           loc?.workoutImportedThisWeekNote(importedThisWeek, storeName) ??
@@ -855,6 +1100,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
   @override
   void initState() {
     super.initState();
+    VitalsOnlyMode.instance.addListener(_onNoScores);
     () async {
       final on = await AutoWorkoutImport.isEnabled();
       if (!mounted) return;
@@ -1159,7 +1405,7 @@ class _HistoryRow extends StatelessWidget {
                       style: F.over.copyWith(color: p.ink3)),
                 ]),
           ),
-          if (w.strain != null) ...[
+          if (w.strain != null && !VitalsOnlyMode.instance.on) ...[
             Text(displayFixed(w.strain!, 1),
                 style: F.n17.copyWith(color: p.ink)),
             const SizedBox(width: S.x1),
@@ -1420,11 +1666,13 @@ Future<List<RoutePoint>?> ghostRouteOf(String sessionId) async {
 /// were all inert. They all have producers; none of them needed new science.
 LiveFeed _feedOf(AppState app) {
   final w = app.activeWorkout;
+  final rf = routeFeedOf(app.routeTracker);
   return LiveFeed(
     // The freshness-checked getter, not `device.liveHr`: the raw field keeps
     // its last value forever after an unintentional drop, which suppressed
     // LiveHeart's "The band is not connected" card exactly when it was true.
     hr: app.liveHr,
+    warmupNudge: w?.warmupNudge ?? false,
     maxHr: (w?.maxHrSeen ?? 0) > 0 ? w!.maxHrSeen : null,
     zone: app.liveZone,
     calories: w?.caloriesOrNull,
@@ -1442,12 +1690,12 @@ LiveFeed _feedOf(AppState app) {
     // DENSE, not the hole-free variant: this feeds the summary's chart, whose
     // x axis is the session clock. `perMinuteHr()` is for statistics.
     hrCurve: _curveOverSession(w),
+    route: rf.route,
+    points: rf.points,
+    routeGaps: rf.gaps,
+    vertices: rf.vertices,
     distanceKm: app.liveDistanceKm,
-    // No fix while the stream is stalled: `current` keeps the last accepted
-    // fix, and a frozen runner against a moving ghost is a false gap.
-    position: app.routeTracker?.stalled.value == true
-        ? null
-        : app.routeTracker?.current.value,
+    position: rf.position,
     gpsActive: app.routeTracking,
     bandConnected: app.isConnected,
     // Both were implemented at the state layer and read by nothing, so a
@@ -1466,6 +1714,26 @@ LiveFeed _feedOf(AppState app) {
     },
   );
 }
+
+/// The route half of the live feed, straight from the recorder.
+// ponytail: normalised again each call, O(fixes); cache on the fix count if a
+// long ride shows it.
+@visibleForTesting
+({
+  List<Offset> route,
+  List<RoutePoint> points,
+  List<bool> gaps,
+  List<RouteVertex> vertices,
+  LatLng? position,
+}) routeFeedOf(RouteTracker? t) => (
+      route: _normalise(t?.points ?? const []),
+      points: t?.points ?? const [],
+      gaps: t?.gaps ?? const [],
+      vertices: t?.path.value ?? const [],
+      // No fix while the stream is stalled: `current` keeps the last accepted
+      // fix, and a frozen runner against a moving ghost is a false gap.
+      position: t?.stalled.value == true ? null : t?.current.value,
+    );
 
 /// The per-minute curve, padded out to the session's OWN length.
 ///
@@ -1530,6 +1798,23 @@ Future<ActivityResult> _finishSession(
   // what TS-09's rating is written against. A draft that never reached the
   // database keeps a null id and is never offered the prompt.
   draft = draft.copyWith(sessionId: id);
+
+  // The row is the record. A pack weight corrected on it while the session was
+  // live is newer than the draft's and `stopWorkout` kept it, so the summary
+  // shows that one and its stepper starts from what is stored. A distance
+  // typed on the row is not on the draft at all. A failed read leaves the
+  // draft's.
+  final name = draft.activity.name;
+  if (loadCarried.contains(name) || distanceEntered.contains(name)) {
+    try {
+      final row = await LocalDb.session(id);
+      draft = draft.copyWith(
+          loadKg: (row?['load_kg'] as num?)?.toDouble(),
+          bodyKg: (row?['body_kg'] as num?)?.toDouble());
+      final enteredM = (row?['entered_distance_m'] as num?)?.toDouble();
+      if (enteredM != null) draft = draft.copyWith(enteredKm: enteredM / 1000);
+    } catch (_) {}
+  }
 
   // The privacy toggle, finally landing somewhere. `putSession` is
   // INSERT-OR-REPLACE over the whole row and does not carry the flag, so this
@@ -1851,8 +2136,15 @@ Future<ActivityResult> _detailOf(AppState app, _PastWorkout w) async {
   // TS-09 — the session's own rating. `getWorkout` is the derived bundle and
   // does not carry the column, so this is one primary-key read of the row.
   try {
-    final rpe = (await LocalDb.session(w.id))?['rpe'] as num?;
+    final row = await LocalDb.session(w.id);
+    final rpe = row?['rpe'] as num?;
     if (rpe != null) out = out.copyWith(rpe: rpe.toDouble());
+    // The pack weight is on the same row, for the same reason.
+    out = out.copyWith(
+        loadKg: (row?['load_kg'] as num?)?.toDouble(),
+        bodyKg: (row?['body_kg'] as num?)?.toDouble());
+    final enteredM = (row?['entered_distance_m'] as num?)?.toDouble();
+    if (enteredM != null) out = out.copyWith(enteredKm: enteredM / 1000);
   } catch (_) {
     // An unrated session and an unreadable row both render as unrated.
   }
@@ -2112,6 +2404,28 @@ class _WorkoutData {
   /// with no `load_kg` has a volume nobody measured — not a volume of zero.
   final List<double?> tonnage7;
 
+  /// Vitals only: waking minutes in zones 1–5 per day over the SAME seven
+  /// slots as [trimp7]; null is a day with no zone block. Empty when the
+  /// setting is off, because nothing else reads it.
+  final List<List<int>?> zones7;
+
+  /// Vitals only: false when no zone boundaries exist (no age, no measured
+  /// maximum, no thresholds of the user's own), so wearing the band alone
+  /// cannot fill [zones7]. Null when unknown or the setting is off.
+  final bool? zonesConfigured;
+
+  /// Whether the zone reads ran for this snapshot (Vitals only was on when it
+  /// loaded). False is "not asked yet", never "asked and failed".
+  final bool zonesRead;
+
+  /// Vitals only: which of the seven day reads behind [zones7] threw, oldest
+  /// first. Those days are null in [zones7] too, but a failed read is not a
+  /// day without minutes: an all-empty week must not read as "wear the band",
+  /// and a week with some days read must not pass the rest off as empty.
+  final List<bool> zoneFailed7;
+
+  bool get zoneReadFailed => zoneFailed7.contains(true);
+
   /// Whether any set in that week was logged without a load, which makes every
   /// bar above a floor rather than a total.
   final bool tonnagePartial;
@@ -2162,6 +2476,10 @@ class _WorkoutData {
     this.trimp7 = const [],
     this.trimpEnd,
     this.tonnage7 = const [],
+    this.zones7 = const [],
+    this.zonesConfigured,
+    this.zonesRead = false,
+    this.zoneFailed7 = const [],
     this.tonnagePartial = false,
     this.workouts = const [],
     this.weekDays = const {},
@@ -2237,6 +2555,32 @@ Future<_WorkoutData> _loadWorkoutData(AppState app) async {
       trimp = lastSevenDays((await repo.getChart('trimp'))['points'], end);
     } catch (_) {
       trimp = List<double?>.filled(7, null);
+    }
+
+    // Vitals only: the zone split for the same seven calendar days, each read
+    // for exactly its own day. A failed read draws as a hole, like a missing
+    // day, but is marked so the card can say which days failed to load.
+    var zones7 = const <List<int>?>[];
+    var zoneFailed7 = const <bool>[];
+    bool? zonesConfigured;
+    var zonesRead = false;
+    if (VitalsOnlyMode.instance.on) {
+      zonesRead = true;
+      try {
+        zonesConfigured = await repo.zonesConfigured();
+      } catch (_) {}
+      final failed = List<bool>.filled(7, false);
+      zones7 = await Future.wait([
+        for (var back = 6; back >= 0; back--)
+          repo
+              .getDayZoneMinutes(dayLabelOf(
+                  DateTime(end.year, end.month, end.day - back)))
+              .then<List<int>?>((v) => v, onError: (_) {
+            failed[6 - back] = true;
+            return null;
+          }),
+      ]);
+      zoneFailed7 = failed;
     }
 
     // Not caught: a failed read of the session history has to reach the
@@ -2412,6 +2756,10 @@ Future<_WorkoutData> _loadWorkoutData(AppState app) async {
       trimp7: trimp,
       trimpEnd: end,
       tonnage7: tonnage7,
+      zones7: zones7,
+      zonesConfigured: zonesConfigured,
+      zonesRead: zonesRead,
+      zoneFailed7: zoneFailed7,
       tonnagePartial: tonnagePartial,
       workouts: past,
       // Imported days light a dot too. This strip says "you trained", not

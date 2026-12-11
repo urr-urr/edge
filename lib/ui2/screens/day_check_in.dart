@@ -5,7 +5,8 @@
 // moment the clock passed midnight yesterday's ticks were out of reach. Here
 // the day is a parameter. Home passes the day it is showing; on "today" the
 // card offers yesterday next to it (and starts there before 04:00, when the
-// evening you are still living in is, on the calendar, already yesterday).
+// evening you are still living in is, on the calendar, already yesterday —
+// the time is Settings' "Day rolls over at", 04:00 unless changed).
 
 import 'dart:async';
 
@@ -16,6 +17,7 @@ import 'package:provider/provider.dart';
 import '../../data/day_label.dart';
 import '../../data/journal_fields.dart';
 import '../../state/app_state.dart';
+import '../../state/prefs.dart';
 import '../plus_text.dart';
 import '../ui2.dart';
 import 'home_screen.dart' show prettyDay;
@@ -45,7 +47,8 @@ class _DayCheckInState extends State<DayCheckIn> {
   /// Home's "today" is a moving target: null means whatever today is when the
   /// card is built, and before the rollover hour that is the check-in day of
   /// yesterday.
-  String _initialTarget() => widget.day ?? checkInDayLabel();
+  String _initialTarget() =>
+      widget.day ?? checkInDayLabel(null, Prefs.logDayRollover);
 
   bool get _onToday => widget.day == null || widget.day == todayLabel();
 

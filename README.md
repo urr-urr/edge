@@ -5,7 +5,7 @@ reads a WHOOP band without a subscription. Same app, same analytics, plus change
 alarm, sleep, sync, check-ins and band notifications. No account, no fees, everything stays on
 the phone.
 
-Based on OpenStrap Edge **0.13.0**. This is an independent fork: not official, not endorsed and
+Based on OpenStrap Edge **0.13.0**, merged with its `main` of 10 December 2026. This is an independent fork: not official, not endorsed and
 not supported by the OpenStrap project. Please report problems with Edge+ here, not upstream.
 
 > [!WARNING]
@@ -47,6 +47,7 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 **Day to day**
 
 - **Check-in on Today.** Mood, habits and journal on the start screen, for today and past days.
+  Until 04:00 they still count for the day before (Settings → App → "Day rolls over at").
 - **What leads to what.** For each habit, tag, dose, medication, steps and workouts: how resting
   heart rate, HRV, recovery and sleep differed in the night after, and mood, energy and more on
   the same day and the day after — days with it vs without, corrected for the many comparisons.
