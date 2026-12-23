@@ -254,7 +254,9 @@ const _notComponents = {
   'NightTimelineCard', 'NightEditScreen', 'DayCheckIn', 'ActionEffectsScreen',
   'BandTimersScreen', 'BandTimerRuns', 'BandTimerHomeSection', 'RoutineEditor',
   'WakeGuardSettings', 'SyncScheduleScreen', 'RelayNightSettings',
-  'StressExplained',
+  'StressExplained', 'WakeRingingScreen',
+  // Edge+: draws nothing of its own. test/plus_wake_ringing_test.dart.
+  'WakeRingingScope',
   // profile routes
   'ProfileHome', 'ProfileHomeView', 'MoreSettings', 'MoreSettingsView',
   'NotificationSettings', 'NotificationSettingsView', 'EditProfile',

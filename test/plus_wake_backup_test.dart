@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeNotify implements NotificationService {
   final Map<int, DateTime> scheduled = {};
   final List<int> cancelled = [];
+  int calls = 0;
 
   @override
   Future<bool> scheduleWakeBackup({
@@ -27,6 +28,7 @@ class _FakeNotify implements NotificationService {
     required String stopLabel,
     bool allowPrompt = false,
   }) async {
+    calls++;
     scheduled[id] = at;
     return true;
   }
@@ -66,32 +68,33 @@ void main() {
 
   group('which alarm gets a phone alarm ahead', () {
     const now = 1000000;
-    int? want({
+    const soon = now + 1800, later = now + 2100;
+    List<int> want({
       bool enabled = true,
       int backup = 2,
-      int? epoch = now + 1800,
+      List<int> alarms = const [soon, later],
       int awake = 0,
     }) =>
-        wakeBackupWanted(
+        wakeBackupsWanted(
           enabled: enabled,
           backupMin: backup,
-          alarmEpochSec: epoch,
+          alarmEpochs: alarms,
           nowSec: now,
           awakeEpochSec: awake,
         );
 
-    test('an armed alarm still to come', () {
-      expect(want(), now + 1800);
+    test('the alarms still to come', () {
+      expect(want(), [soon, later]);
     });
     test('none while off, without a phone alarm, or for a past alarm', () {
-      expect(want(enabled: false), isNull);
-      expect(want(backup: 0), isNull);
-      expect(want(epoch: null), isNull);
-      expect(want(epoch: now), isNull);
+      expect(want(enabled: false), isEmpty);
+      expect(want(backup: 0), isEmpty);
+      expect(want(alarms: const []), isEmpty);
+      expect(want(alarms: const [now, soon]), [soon]);
     });
     test('none for the alarm the user is already up for', () {
-      expect(want(awake: now + 1800), isNull);
-      expect(want(awake: now + 1800 - 86400), now + 1800);
+      expect(want(awake: soon), [later]);
+      expect(want(awake: soon - 86400), [soon, later]);
     });
   });
 
@@ -102,7 +105,7 @@ void main() {
     final epoch = _sec(alarm);
 
     // Armed ahead while the alarm is set.
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled.values.single,
         DateTime.fromMillisecondsSinceEpoch(epoch * 1000)
             .add(const Duration(minutes: 2)));
@@ -122,7 +125,7 @@ void main() {
     expect(n.scheduled, isEmpty);
 
     // The ten-minute re-arm runs while the set time is still ahead.
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled, isEmpty, reason: 'no phone alarm for an alarm the user is up for');
 
     // The band's own fallback buzz at the set time does not start it over —
@@ -133,7 +136,7 @@ void main() {
     expect(n.scheduled, isEmpty);
 
     // Tomorrow's alarm is armed as usual.
-    await WakeBackup.reconcile(epoch + 86400, notifications: n);
+    await WakeBackup.reconcile([epoch + 86400], notifications: n);
     expect(n.scheduled.length, 1);
   });
 
@@ -145,7 +148,7 @@ void main() {
     final guard = _guard(n);
     await guard.start(now, firedEpochSec: epoch);
     // The periodic re-arm, before anyone is awake: back ahead for the alarm.
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled.length, 2);
 
     // Stopped on the lock screen; the guard notices it is gone.
@@ -184,13 +187,13 @@ void main() {
     final guard = _guard(n);
     await guard.start(now, firedEpochSec: epoch);
     await guard.stop('gave up', cancelPhone: false, awake: false);
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled.length, 2);
   });
 
   group('one phone alarm due, the next one already set', () {
-    const a = NotificationService.idWakeUpcomingA;
-    const b = NotificationService.idWakeUpcomingB;
+    const a = NotificationService.idWakeAheadBase;
+    const b = a + 1;
 
     // This morning's alarm time has come half a minute ago, its phone alarm is
     // about to ring, and the next alarm is half an hour away.
@@ -203,7 +206,7 @@ void main() {
       await Prefs.reload();
       n.scheduled[a] = DateTime.fromMillisecondsSinceEpoch(due * 1000)
           .add(const Duration(minutes: 2));
-      await WakeBackup.reconcile(next, notifications: n);
+      await WakeBackup.reconcile([next], notifications: n);
       expect(n.scheduled.keys, [a, b]);
       expect(n.cancelled, isEmpty);
       return (n: n, due: due, next: next);
@@ -234,7 +237,7 @@ void main() {
     test('the next alarm moves: the one that may be ringing is left alone',
         () async {
       final (:n, :due, :next) = await morning();
-      await WakeBackup.reconcile(next + 600, notifications: n);
+      await WakeBackup.reconcile([next + 600], notifications: n);
       expect(n.cancelled, [b]);
       expect(n.scheduled.keys, [a, b]);
       expect(
@@ -246,7 +249,7 @@ void main() {
     test('no next alarm: the due one still rings, and can be called off',
         () async {
       final (:n, :due, :next) = await morning();
-      await WakeBackup.reconcile(null, notifications: n);
+      await WakeBackup.reconcile(const [], notifications: n);
       expect(n.scheduled.keys, [a]);
       await WakeBackup.cancelDueUpcoming(n);
       expect(n.scheduled, isEmpty);
@@ -256,29 +259,110 @@ void main() {
   test('another delay applies to the alarm already set', () async {
     final n = _FakeNotify();
     final epoch = _sec(DateTime.now()) + 3600;
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     Prefs.setInt(WakeSettings.kBackupMin, 10);
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(
         n.scheduled.values.single,
         DateTime.fromMillisecondsSinceEpoch(epoch * 1000)
             .add(const Duration(minutes: 10)));
     Prefs.setInt(WakeSettings.kBackupMin, 0);
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled, isEmpty);
   });
 
   test('after a restart the noted phone alarm is set once more', () async {
     final n = _FakeNotify();
     final epoch = _sec(DateTime.now()) + 3600;
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     // Force-stopped: Android drops the app's alarms, the note survives.
     n.scheduled.clear();
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled, isEmpty, reason: 'same process: nothing to do');
     WakeBackup.forgetProcess();
-    await WakeBackup.reconcile(epoch, notifications: n);
+    await WakeBackup.reconcile([epoch], notifications: n);
     expect(n.scheduled.length, 1);
+  });
+
+  group('several alarms ahead', () {
+    DateTime rings(int epoch) =>
+        DateTime.fromMillisecondsSinceEpoch(epoch * 1000)
+            .add(const Duration(minutes: 2));
+
+    test('each has its phone alarm, and only a changed one is touched',
+        () async {
+      final n = _FakeNotify();
+      final t = _sec(DateTime.now()) + 3600;
+      await WakeBackup.reconcile([t, t + 300, t + 600], notifications: n);
+      expect(n.scheduled.values, [rings(t), rings(t + 300), rings(t + 600)]);
+
+      // The middle one is switched off, and one more comes after the last.
+      n.calls = 0;
+      await WakeBackup.reconcile([t, t + 600, t + 900], notifications: n);
+      expect(n.scheduled.values.toSet(),
+          {rings(t), rings(t + 600), rings(t + 900)});
+      expect(n.cancelled, hasLength(1));
+      expect(n.calls, 1);
+    });
+
+    test('up for the first of them: the others still ring', () async {
+      final n = _FakeNotify();
+      final now = DateTime.now();
+      final t = _sec(now) + 60;
+      await WakeBackup.reconcile([t, t + 300], notifications: n);
+      final guard = _guard(n);
+      await guard.start(now, firedEpochSec: t);
+      await guard.stop('awake');
+      expect(n.scheduled.values, [rings(t + 300)]);
+      await WakeBackup.reconcile([t, t + 300], notifications: n);
+      expect(n.scheduled.values, [rings(t + 300)]);
+    });
+
+    test('one that may be ringing is never replaced by one ahead', () async {
+      // Mornings stopped on the lock screen: the app keeps their notes.
+      final n = _FakeNotify();
+      final now = _sec(DateTime.now());
+      const slots = NotificationService.maxWakeAheadSlots;
+      final past = [
+        for (var i = 0; i < slots; i++)
+          '${now - (slots - i) * 60}:${NotificationService.idWakeAheadBase + i}:2',
+      ];
+      SharedPreferences.setMockInitialValues(
+          {'plus_wake_upcoming': past.join(';')});
+      await Prefs.reload();
+      final ahead = [
+        for (var i = 1; i <= WakeBackup.maxAhead; i++) now + i * 300,
+      ];
+      await WakeBackup.reconcile(ahead, notifications: n);
+      // The longest past ones made room, and no two share an id.
+      expect(n.scheduled.values, [for (final t in ahead) rings(t)]);
+      expect(n.scheduled.keys, [
+        for (var i = 0; i < WakeBackup.maxAhead; i++)
+          NotificationService.idWakeAheadBase + i,
+      ]);
+      expect(n.cancelled, isEmpty);
+    });
+
+    test('the last of many does not take the first one\'s place', () async {
+      final n = _FakeNotify();
+      final t = _sec(DateTime.now()) + 3600;
+      final all = [for (var i = 0; i < WakeBackup.maxAhead; i++) t + i * 300];
+      await WakeBackup.reconcile(all, notifications: n);
+      expect(n.scheduled, hasLength(WakeBackup.maxAhead));
+      expect(n.scheduled.keys.every(NotificationService.isWakeId), isTrue);
+    });
+
+    test('the note of an older version: set anew, not a second time', () async {
+      // Up to plus.19: one alarm, without the delay, on the second id.
+      final n = _FakeNotify();
+      final t = _sec(DateTime.now()) + 3600;
+      SharedPreferences.setMockInitialValues({'plus_wake_upcoming': '$t:2902'});
+      await Prefs.reload();
+      await WakeBackup.reconcile([t], notifications: n);
+      expect(n.scheduled, {2902: rings(t)});
+      await WakeBackup.reconcile(const [], notifications: n);
+      expect(n.scheduled, isEmpty);
+    });
   });
 
   test('medication buzz: the night holds whatever the relay switch says',

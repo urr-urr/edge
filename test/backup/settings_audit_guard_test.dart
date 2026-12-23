@@ -92,9 +92,9 @@ const _mustTravel = {
 
 const _mustStay = {
   'plus_relay_morning_ms', 'plus_wake_awake_epoch', 'plus_alarm_skip_epoch',
-  // The phone alarm set in this phone's clock. Restored, it claimed one that
-  // was never set there, so the first morning had no phone alarm.
-  'plus_wake_upcoming', 'plus_wake_due',
+  // The phone alarms set in this phone's clock. Restored, they claimed some that
+  // were never set there, so the first morning had no phone alarm.
+  'plus_wake_upcoming',
   // Layout estimates depend on this phone's display.
   'ui.load_memory.v1',
   'onboard.completed', 'onboard.skipped_pairing', 'onboard.saw_profile_setup',

@@ -254,8 +254,12 @@ class _OpenStrapAppState extends State<OpenStrapApp> with WidgetsBindingObserver
         return const Locale('en');
       },
       builder: (context, child) => _ClockScope(
-          child: AppLockScope(
-              child: ThemeSwitchOverlay(key: themeSwitchKey, child: child!))),
+          // Fork: the phone alarm's Stop, above the lock.
+          child: WakeRingingScope(
+              onStop: context.read<AppState>().stopPhoneAlarm,
+              child: AppLockScope(
+                  child: ThemeSwitchOverlay(
+                      key: themeSwitchKey, child: child!)))),
       navigatorObservers: [TelemetryNavigatorObserver(), _guideRunner.routes],
       home: const _Gate(),
     )));

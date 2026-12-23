@@ -135,16 +135,25 @@ class NotificationService {
   /// fired; outside every other band.
   static const int idWakeBackup = 2900;
 
-  /// The two ids the pre-armed phone alarm alternates between, so arming the
-  /// next one never replaces one that is ringing right now.
-  static const int idWakeUpcomingA = 2901;
-  static const int idWakeUpcomingB = 2902;
+  /// Slot band [idWakeAheadBase .. idWakeAheadBase + maxWakeAheadSlots) for the
+  /// phone alarms set ahead. Many more than are ever ahead at once, so setting
+  /// the next one never replaces one that is ringing right now.
+  static const int idWakeAheadBase = 2901;
+  static const int maxWakeAheadSlots = 12;
+
+  /// The test alarm from the settings. Stopping it says nothing about anyone
+  /// being up, so it is told apart from the real ones.
+  static const int idWakeTest = 2919;
 
   static bool isWakeId(int? id) =>
-      id == idWakeBackup || id == idWakeUpcomingA || id == idWakeUpcomingB;
+      id != null && id >= idWakeBackup && id <= idWakeTest;
 
   /// Action id of the phone wake alarm's Stop button.
   static const String wakeStopAction = 'wake_stop';
+
+  /// Called when the app was opened from the ringing phone alarm: by a tap, or
+  /// by Android itself (see [_onTap]).
+  static void Function()? onWakeOpened;
 
   /// Called when the phone wake alarm is stopped from its notification, so the
   /// band can stop buzzing as well. Set by AppState.
@@ -206,7 +215,10 @@ class NotificationService {
   /// back, a full water and medication band would leave the habit band the
   /// last 12 and the next one-shot would have nowhere to go.
   static int habitBudgetFromPending(Set<int> ids) {
-    final others = ids.where((id) => !isHabitSlot(id)).length;
+    // Fork: not the phone alarms. They exist on Android only, where nothing
+    // caps the list.
+    final others =
+        ids.where((id) => !isHabitSlot(id) && !isWakeId(id)).length;
     final notYetArmed = schedulableIds.where((id) => !ids.contains(id)).length;
     return habitBudgetFor(others + notYetArmed);
   }
@@ -377,13 +389,21 @@ class NotificationService {
 
   void _onTap(NotificationResponse r) {
     if (isWakeId(r.id)) {
-      // Stop button, or a tap on the alarm itself: either way the user is
-      // awake and holding the phone.
+      if (r.actionId == wakeStopAction) {
+        try {
+          onWakeStopped?.call();
+        } catch (_) {}
+        unawaited(cancel(r.id!));
+        return;
+      }
+      // Anything else must NOT end the alarm. With the screen off Android opens
+      // the app by itself the moment the alarm rings (full-screen intent), and
+      // that arrives here exactly like a tap. Taken for one, it silenced the
+      // alarm within a quarter of a second, and the band with it, with the
+      // user still asleep. The app offers Stop instead (WakeRingingScope).
       try {
-        onWakeStopped?.call();
+        onWakeOpened?.call();
       } catch (_) {}
-      unawaited(cancel(r.id!));
-      if (r.actionId == wakeStopAction) return;
     }
     final route = r.payload;
     if (route != null && route.isNotEmpty) _taps.add(route);

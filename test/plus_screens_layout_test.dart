@@ -236,6 +236,10 @@ void main() {
     'a new routine': (() => const RoutineEditor(), '5, 11'),
     'sync schedule': (() => const SyncScheduleScreen(), '90 min'),
     'alarm': (() => card(const WakeGuardSettings()), '7:35 h'),
+    'ringing alarm': (
+      () => WakeRingingScreen(now: DateTime(2026, 12, 23, 7, 2), onStop: () {}),
+      RegExp('7:02')
+    ),
     'quiet band': (
       () => card(RelayNightSettings(
           last: RelayOutcome('com.example.a_messenger_with_a_long_name',

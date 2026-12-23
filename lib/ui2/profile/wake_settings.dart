@@ -179,6 +179,7 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
             soft: true,
             onTap: () async {
               final ok = await NotificationService.instance.scheduleWakeBackup(
+                id: NotificationService.idWakeTest,
                 at: WakeBackup.testTime(),
                 title: WakeBackup.title,
                 body: WakeBackup.body,

@@ -410,6 +410,7 @@ class AppState extends ChangeNotifier {
     },
     log: _log,
     onAwakeFor: (epoch) => unawaited(_skipAlarmAfterEarlyWake(epoch)),
+    notifications: wakeNotifications,
   );
 
   /// Fork: smart wake woke the user before the set time and the wake guard
@@ -452,39 +453,62 @@ class AppState extends ChangeNotifier {
   /// Stop the wake guard and the phone alarm by hand.
   Future<void> stopWakeGuard() => _wakeGuard.stop('stopped in the app');
 
+  /// Fork: Stop, pressed in the app while the phone alarm rings.
+  Future<void> stopPhoneAlarm() async {
+    // Quiet first, going by what is ringing rather than by the notes.
+    final ringing = {
+      for (final id in await wakeNotifications.activeIds() ?? const <int>{})
+        if (NotificationService.isWakeId(id)) id,
+    };
+    for (final id in ringing) {
+      await wakeNotifications.cancel(id);
+    }
+    // Trying the alarm out says nothing about being up.
+    if (ringing.length == 1 && ringing.contains(NotificationService.idWakeTest)) {
+      return;
+    }
+    await _wakeGuard.stop('stopped from the phone alarm');
+  }
+
   Timer? _wakeReconcileTimer;
-  int? _wakeReconciledEpoch = -1;
+  List<int>? _wakeReconciled;
   Future<void> _wakeReconciling = Future.value();
 
-  /// Where the phone alarm is set. Tests put a recorder here.
+  /// Where the phone alarms are set. Tests put a recorder here.
   @visibleForTesting
   NotificationService wakeNotifications = NotificationService.instance;
 
-  /// Fork: the alarm (epoch seconds) the phone alarm stands behind — the next
-  /// one set in the app, past one already given up after an early wake. Not
+  /// Fork: the next alarms (epoch seconds) set in the app, which the phone
+  /// alarms stand behind, past one already given up after an early wake. Not
   /// [alarmEpoch]: that is what the band was last given, and an alarm set,
   /// moved or switched off without a connection has not reached it.
   @visibleForTesting
-  int? get nextSetAlarmEpoch {
-    final from =
+  List<int> get nextSetAlarmEpochs {
+    final next = <int>[];
+    var from =
         alarmArmFromSkipping(_alarms, DateTime.now(), AlarmSkip.skippedEpoch);
-    final next = nextAlarmHit(_alarms, from)?.at;
-    return next == null ? null : next.millisecondsSinceEpoch ~/ 1000;
+    while (next.length < WakeBackup.maxAhead) {
+      final at = nextAlarmHit(_alarms, from)?.at;
+      if (at == null) break;
+      next.add(at.millisecondsSinceEpoch ~/ 1000);
+      from = at;
+    }
+    return next;
   }
 
-  /// Re-arm the phone alarm when the next alarm changed. Called from a
-  /// listener (cheap int compare) and a slow timer.
+  /// Re-arm the phone alarms when the next alarms changed. Called from a
+  /// listener (cheap compare) and a slow timer.
   void _reconcileWakeIfChanged({bool force = false}) {
     // Before the alarms are read, or when they cannot be, an empty list says
-    // nothing: the phone alarm already set stays.
+    // nothing: the phone alarms already set stay.
     if (!_alarmsRead) return;
-    final e = nextSetAlarmEpoch;
-    if (!force && e == _wakeReconciledEpoch) return;
-    _wakeReconciledEpoch = e;
+    final next = nextSetAlarmEpochs;
+    if (!force && listEquals(next, _wakeReconciled)) return;
+    _wakeReconciled = next;
     WakeBackup.setTexts(german: LocaleController.displayLanguageCode == 'de');
     // One after the other, and none may hold up the next for good.
     _wakeReconciling = _wakeReconciling
-        .then((_) => WakeBackup.reconcile(e,
+        .then((_) => WakeBackup.reconcile(next,
             notifications: wakeNotifications, log: _log))
         .timeout(const Duration(seconds: 30))
         .catchError((Object err) => _log('[wake] phone alarm: $err'));

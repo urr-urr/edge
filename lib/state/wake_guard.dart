@@ -15,11 +15,13 @@
 //
 //  2. PHONE ALARM. A real alarm on the phone (alarm sound in a loop, through
 //     Do Not Disturb), registered with the OS alarm clock so it rings with no
-//     Dart running. It is armed for [WakeSettings.backupMin] minutes after the
-//     next alarm set in the APP, whether or not the band has taken that one
-//     yet; moved to that long after the ACTUAL fire when the band fires early
-//     (smart wake), and cancelled the moment the guard sees you awake. If the
-//     phone never hears from the band at all, it rings — the safe failure.
+//     Dart running. It is armed for [WakeSettings.backupMin] minutes after
+//     each of the next alarms set in the APP, whether or not the band has
+//     taken them yet; moved to that long after the ACTUAL fire when the band
+//     fires early (smart wake), and cancelled the moment the guard sees you
+//     awake. If the phone never hears from the band at all, it rings — the
+//     safe failure. Only Stop ends it, on the notification or in the app
+//     (wake_ringing.dart), never the app merely coming to the front.
 //
 // Nothing here writes a metric; the heart rate is read, compared and dropped.
 
@@ -284,26 +286,28 @@ class WakeGuard {
   }
 }
 
-/// The phone alarm armed AHEAD of the band alarm, so it rings even when the
+/// The phone alarms armed AHEAD of the band alarm, so they ring even when the
 /// phone never hears the band fire.
 ///
-/// One upcoming phone alarm at a time, on one of two alternating ids: arming
-/// tomorrow's must never replace today's while it rings.
+/// They stand behind the next alarms set in the APP, not behind the one the
+/// band was last given. An alarm saved, moved or switched off while the band is
+/// out of reach is only in the app until the next connect; going by the band,
+/// the phone kept silent for it as well, or rang at the old time.
 ///
-/// It stands behind the next alarm set in the APP, not behind the one the band
-/// was last given. An alarm saved, moved or switched off while the band is out
-/// of reach is only in the app until the next connect; going by the band, the
-/// phone kept silent for it as well, or rang at the old time.
+/// [maxAhead] of them, not just the next one: on a sleeping phone nothing is
+/// sure to run between two alarms a few minutes apart, so with the band out of
+/// reach the second was only looked at once its time had passed.
 class WakeBackup {
   WakeBackup._();
 
-  /// The upcoming phone alarm ([_Armed] as text), or empty.
-  static const String _kUpcoming = 'plus_wake_upcoming';
+  /// How many of the next alarms have their phone alarm set.
+  static const int maxAhead = 5;
 
-  /// The phone alarm whose alarm time has come — about to ring, or ringing —
-  /// once the next one has taken its place above. Whoever sees the user up
-  /// must still be able to call it off.
-  static const String _kDue = 'plus_wake_due';
+  /// The phone alarms handed to the OS ([_Armed] as text, joined by ';'), one
+  /// per id: those ahead, and those whose alarm time has come — about to ring,
+  /// ringing, or stopped on the lock screen, where no Dart runs. Whoever sees
+  /// the user up must still be able to call the latter off.
+  static const String _kArmed = 'plus_wake_upcoming';
 
   /// The armed alarm (epoch seconds) the user was last seen awake for, 0 for
   /// none. Its phone alarm is not armed again.
@@ -333,33 +337,43 @@ class WakeBackup {
     );
   }
 
-  static String _text(_Armed? a) =>
-      a == null ? '' : '${a.epoch}:${a.id}:${a.delayMin}';
+  static List<_Armed> _armed() => [
+        for (final raw in Prefs.getString(_kArmed, '').split(';'))
+          ?_parse(raw),
+      ];
 
-  static _Armed? _upcoming() => _parse(Prefs.getString(_kUpcoming, ''));
-  static void _setUpcoming(_Armed? a) => Prefs.setString(_kUpcoming, _text(a));
+  static void _save(Iterable<_Armed> all) => Prefs.setString(
+      _kArmed, [for (final a in all) '${a.epoch}:${a.id}:${a.delayMin}'].join(';'));
 
-  static _Armed? _due() => _parse(Prefs.getString(_kDue, ''));
-  static void _setDue(_Armed? a) => Prefs.setString(_kDue, _text(a));
-
-  /// Drop the note of [a], then cancel it. In that order: a re-arm for the
-  /// NEXT alarm that lands while the cancel is in flight must not be wiped out
-  /// after it.
+  /// Drop the note of [a], then cancel it. In that order: a re-arm that lands
+  /// while the cancel is in flight must not be wiped out after it.
   static Future<void> _callOff(_Armed a, NotificationService n) async {
-    if (_due() == a) _setDue(null);
-    if (_upcoming() == a) _setUpcoming(null);
+    _save(_armed().where((x) => x != a));
     await n.cancel(a.id);
   }
 
-  /// Whether this process has set the noted phone alarm itself. The note alone
-  /// is no proof: Android drops an app's alarms when it is force-stopped.
-  static bool _setHere = false;
+  /// The noted phone alarms this process has set itself. The note alone is no
+  /// proof: Android drops an app's alarms when it is force-stopped.
+  static final Set<_Armed> _setHere = {};
 
   /// As after a restart of the app.
   @visibleForTesting
-  static void forgetProcess() => _setHere = false;
+  static void forgetProcess() => _setHere.clear();
 
   static int _nowSec() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// An id neither noted nor [given] out in this pass (without storage there
+  /// are no notes). If ever all are taken, that of the longest past: at most
+  /// [maxAhead] of them are still ahead.
+  static int _freeId(Set<int> given) {
+    final armed = _armed()..sort((a, b) => a.epoch.compareTo(b.epoch));
+    final taken = {...given, for (final a in armed) a.id};
+    for (var i = 0; i < NotificationService.maxWakeAheadSlots; i++) {
+      final id = NotificationService.idWakeAheadBase + i;
+      if (!taken.contains(id)) return id;
+    }
+    return armed.first.id;
+  }
 
   /// When the settings' test alarm rings: long enough to lock the phone.
   static DateTime testTime() =>
@@ -376,19 +390,20 @@ class WakeBackup {
     int off(_Armed a) =>
         a.epoch == epochSec ? -1 : (a.epoch - firedSec).abs();
     _Armed? hit;
-    for (final a in [_due(), _upcoming()].nonNulls) {
+    for (final a in _armed()) {
       if (off(a) > 2 * 3600) continue;
       if (hit == null || off(a) < off(hit)) hit = a;
     }
     if (hit != null) await _callOff(hit, n);
   }
 
-  /// Cancel the phone alarm whose band alarm time has passed — the guard
+  /// Cancel the phone alarms whose band alarm time has passed — the guard
   /// decided the user is awake.
   static Future<void> cancelDueUpcoming(NotificationService n) async {
-    final due = _due(), next = _upcoming();
-    if (due != null) await _callOff(due, n);
-    if (next != null && next.epoch <= _nowSec()) await _callOff(next, n);
+    final now = _nowSec();
+    for (final a in _armed()) {
+      if (a.epoch <= now) await _callOff(a, n);
+    }
   }
 
   /// The user is up for the alarm armed at [epochSec]: [reconcile] leaves its
@@ -409,70 +424,61 @@ class WakeBackup {
   /// Cancel the phone alarm for [epochSec], if one is noted.
   static Future<void> cancelUpcomingOf(
       int? epochSec, NotificationService n) async {
-    for (final a in [_due(), _upcoming()].nonNulls) {
+    for (final a in _armed()) {
       if (a.epoch == epochSec) await _callOff(a, n);
     }
   }
 
-  /// Make the upcoming phone alarm match the next alarm [alarmEpochSec] set in
-  /// the app (null = none) and the chosen delay. Idempotent; cheap when nothing
-  /// changed. Calls must not overlap (AppState queues them): one that switches
-  /// the alarm off while another is still arming it would find nothing to
-  /// cancel.
+  /// Make the phone alarms ahead match the next alarms [alarmEpochs] set in the
+  /// app and the chosen delay. Idempotent; cheap when nothing changed. Calls
+  /// must not overlap (AppState queues them): one that switches an alarm off
+  /// while another is still arming it would find nothing to cancel.
   static Future<void> reconcile(
-    int? alarmEpochSec, {
+    List<int> alarmEpochs, {
     NotificationService? notifications,
     void Function(String)? log,
   }) async {
     final n = notifications ?? NotificationService.instance;
-    final backup = WakeSettings.backupMin;
+    final delay = WakeSettings.backupMin;
     final nowSec = _nowSec();
-    final want = wakeBackupWanted(
+    final want = wakeBackupsWanted(
       enabled: WakeSettings.enabled,
-      backupMin: backup,
-      alarmEpochSec: alarmEpochSec,
+      backupMin: delay,
+      alarmEpochs: alarmEpochs,
       nowSec: nowSec,
       awakeEpochSec: _awakeEpoch,
     );
-    final have = _upcoming();
-    if (want == have?.epoch &&
-        (have == null || (_setHere && have.delayMin == backup))) {
-      return;
+    for (final a in _armed()) {
+      // One whose time has come is about to ring or ringing. It stays, until
+      // the user stops it or the guard sees them up.
+      if (a.epoch <= nowSec || want.contains(a.epoch)) continue;
+      // Still ahead: it belongs to an alarm that moved or was cleared.
+      await _callOff(a, n);
+      log?.call('[wake] phone alarm for ${a.epoch} cancelled');
     }
-    if (have != null && have.epoch != want) {
-      if (have.epoch > nowSec) {
-        // Still ahead: it belongs to an alarm that moved or was cleared.
-        await _callOff(have, n);
-        log?.call('[wake] upcoming phone alarm for ${have.epoch} cancelled');
-      } else {
-        // Its time has come: it is about to ring or ringing. It stays, until
-        // the user stops it or the guard sees them up.
-        _setDue(have);
-        _setUpcoming(null);
+    final given = <int>{};
+    for (final epoch in want) {
+      final have = _armed().where((a) => a.epoch == epoch).firstOrNull;
+      if (have?.delayMin == delay && _setHere.contains(have)) continue;
+      // The same alarm again (new delay, new process) replaces itself.
+      final id = have?.id ?? _freeId(given);
+      given.add(id);
+      final a = (epoch: epoch, id: id, delayMin: delay);
+      final at = DateTime.fromMillisecondsSinceEpoch(epoch * 1000)
+          .add(Duration(minutes: delay));
+      final ok = await n.scheduleWakeBackup(
+        id: id,
+        at: at,
+        title: title,
+        body: body,
+        stopLabel: stopLabel,
+      );
+      if (ok) {
+        _save([..._armed().where((x) => x.id != id), a]);
+        _setHere.add(a);
       }
+      log?.call('[wake] phone alarm ${ok ? 'armed' : 'NOT armed'} for $at');
     }
-    if (want == null) return;
-    // The same alarm again (new delay, new process) replaces itself; any other
-    // keeps clear of the id that may be ringing.
-    final id = have?.epoch == want
-        ? have!.id
-        : (_due() ?? have)?.id == NotificationService.idWakeUpcomingA
-            ? NotificationService.idWakeUpcomingB
-            : NotificationService.idWakeUpcomingA;
-    final at = DateTime.fromMillisecondsSinceEpoch(want * 1000)
-        .add(Duration(minutes: backup));
-    final ok = await n.scheduleWakeBackup(
-      id: id,
-      at: at,
-      title: title,
-      body: body,
-      stopLabel: stopLabel,
-    );
-    if (ok) {
-      _setUpcoming((epoch: want, id: id, delayMin: backup));
-      _setHere = true;
-    }
-    log?.call('[wake] phone alarm ${ok ? 'armed' : 'NOT armed'} for $at');
   }
 }
 
@@ -481,20 +487,20 @@ class WakeBackup {
 /// rings. Stored as "epoch:id:delayMin".
 typedef _Armed = ({int epoch, int id, int delayMin});
 
-/// The alarm (epoch seconds) whose phone alarm should be armed ahead, or null
-/// for none: the guard is on with a phone alarm, the alarm is still to come,
-/// and the user has not already been seen awake for it — after a smart wake
-/// early buzz they are up before its time, and it must not ring then.
+/// The alarms (epoch seconds) whose phone alarm should be armed ahead: the
+/// guard is on with a phone alarm, the alarm is still to come, and the user has
+/// not already been seen awake for it — after a smart wake early buzz they are
+/// up before its time, and it must not ring then.
 @visibleForTesting
-int? wakeBackupWanted({
+List<int> wakeBackupsWanted({
   required bool enabled,
   required int backupMin,
-  required int? alarmEpochSec,
+  required List<int> alarmEpochs,
   required int nowSec,
   int awakeEpochSec = 0,
-}) {
-  if (!enabled || backupMin <= 0 || alarmEpochSec == null) return null;
-  if (alarmEpochSec <= nowSec) return null;
-  if (alarmEpochSec == awakeEpochSec) return null;
-  return alarmEpochSec;
-}
+}) =>
+    [
+      if (enabled && backupMin > 0)
+        for (final e in alarmEpochs)
+          if (e > nowSec && e != awakeEpochSec) e,
+    ];

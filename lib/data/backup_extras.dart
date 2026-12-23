@@ -79,10 +79,9 @@ const Map<String, String> kPrefsNotBackedUp = {
       'the night this phone is in now',
   'plus_wake_awake_epoch': 'names one alarm armed on the old band that the '
       'wearer was already up for; the restored schedule arms its own',
-  'plus_wake_upcoming': 'names the phone alarm set in the old phone\'s clock; '
-      'restored, the new phone would take it as set and never set its own',
-  'plus_wake_due': 'names the phone alarm that was due or ringing on the old '
-      'phone; there is nothing to call off on the new one',
+  'plus_wake_upcoming': 'names the phone alarms set in the old phone\'s '
+      'clock; restored, the new phone would take them as set and never set its '
+      'own',
   'plus_alarm_skip_epoch': 'names one alarm on the old band that was passed '
       'over after an early wake; the restored schedule arms its own',
   'hue_room': 'names a room on the bridge linked to this phone; link the '

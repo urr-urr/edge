@@ -80,10 +80,13 @@ void main() {
         id: 'daily', hour: t.hour, minute: t.minute, weekdaysMask: kAlarmEveryDayMask);
   }
 
-  DateTime rings(AlarmItem a, {int after = 0}) =>
-      nextAlarmHit([a], DateTime.now().add(Duration(days: after)))!
-          .at
-          .add(const Duration(minutes: 2));
+  /// When the phone rings for [a]: on its next days, two minutes after it.
+  List<DateTime> rings(AlarmItem a, {int after = 0}) => [
+        for (var i = 0; i < WakeBackup.maxAhead; i++)
+          nextAlarmHit([a], DateTime.now().add(Duration(days: after + i)))!
+              .at
+              .add(const Duration(minutes: 2)),
+      ];
 
   /// What the app does after every change (its listener and slow timer).
   Future<void> settle() async {
@@ -96,7 +99,20 @@ void main() {
     expect(await app.saveAlarm(a), isFalse, reason: 'the band has not got it');
     expect(app.alarmEpoch, isNull);
     await settle();
-    expect(phone.set.values, [rings(a)]);
+    expect(phone.set.values, rings(a));
+  });
+
+  test('two alarms five minutes apart: the phone rings for both', () async {
+    // Nothing runs on a sleeping phone between them, so both are set ahead.
+    final first = daily(3);
+    final t = DateTime(2026, 1, 1, first.hour, first.minute)
+        .add(const Duration(minutes: 5));
+    final second = AlarmItem(
+        id: 'second', hour: t.hour, minute: t.minute, weekdaysMask: kAlarmEveryDayMask);
+    await app.saveAlarm(first);
+    await app.saveAlarm(second);
+    await settle();
+    expect(phone.set.values, containsAll([rings(first).first, rings(second).first]));
   });
 
   test('moved: the phone rings at the new time only', () async {
@@ -109,7 +125,7 @@ void main() {
     final earlier = daily(5);
     await app.saveAlarm(earlier);
     await settle();
-    expect(phone.set.values, [rings(earlier)]);
+    expect(phone.set.values.toSet(), rings(earlier).toSet());
   });
 
   test('switched off, or deleted: the phone keeps quiet', () async {
@@ -118,14 +134,14 @@ void main() {
         nextAlarmHit([a], DateTime.now())!.at.millisecondsSinceEpoch ~/ 1000;
     await app.saveAlarm(a);
     await settle();
-    expect(phone.set, hasLength(1));
+    expect(phone.set, isNotEmpty);
     await app.toggleAlarm('daily', false);
     await settle();
     expect(phone.set, isEmpty);
 
     await app.toggleAlarm('daily', true);
     await settle();
-    expect(phone.set, hasLength(1));
+    expect(phone.set, isNotEmpty);
     await app.deleteAlarm('daily');
     await settle();
     expect(phone.set, isEmpty);
@@ -140,7 +156,7 @@ void main() {
       app.wakeSettingsChanged();
     }
     await pumpEventQueue();
-    expect(phone.set.values, [rings(a)]);
+    expect(phone.set.values.toSet(), rings(a).toSet());
   });
 
   test('up before an alarm that was then passed over: the next day counts',
@@ -151,7 +167,7 @@ void main() {
         nextAlarmHit([a], DateTime.now())!.at.millisecondsSinceEpoch ~/ 1000;
     Prefs.setInt(AlarmSkip.kSkippedEpoch, today);
     await settle();
-    expect(phone.set.values, [rings(a, after: 1)]);
+    expect(phone.set.values, rings(a, after: 1));
   });
 
   test('alarms not read yet: the phone alarm already set stays', () async {
