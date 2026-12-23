@@ -28,7 +28,6 @@ import '../../l10n/date_text.dart';
 import '../../l10n/decimal_text.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../../state/vitals_only.dart';
-import '../plus_text.dart';
 import '../screens/home_screen.dart' show asOfText, repoOf;
 import '../screens/metric_detail.dart' show dayNavRow, detailScaffold;
 import '../ui2.dart';

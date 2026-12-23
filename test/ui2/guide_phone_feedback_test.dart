@@ -53,12 +53,14 @@ void main() { TestWidgetsFlutterBinding.ensureInitialized(); setUpAll(() async {
     await _start(t, 'heart-rate-zones', key); final o = _overlay(t); final ring = t.getRect(find.ancestor(of: find.text('STRAIN'), matching: find.byType(Surface)).last);
     expect(look(o, ring), 'lit', reason: 'the target\'s own card');
     final review = t.getRect(find.ancestor(of: find.text('Detected activities'), matching: find.byType(Surface)).last); expect(look(o, review), 'dim'); });
-  // WHY: main's window-edit Surface is the target card; Stages is a later Section. They must use the same card-window rule as the other screens.
+  // WHY: main's window-edit Surface is the target card; the night's timeline (fork) and Stages are later Sections. They must use the same card-window rule as the other screens.
   // # catches: dimming the edit action, nested dims or leaving the next section lit.
-  testWidgets('fix-sleep-times step 1 on Sleep: window card lit and Stages dimmed', (t) async { final key = GlobalKey();
+  testWidgets('fix-sleep-times step 1 on Sleep: window card lit and the next card dimmed', (t) async { final key = GlobalKey();
     await _start(t, 'fix-sleep-times', key); final o = _overlay(t); final targetText = find.text('Set the times myself');
     expect(targetText, findsOneWidget, reason: 'the window edit action is built'); final ownFinder = find.ancestor(of: targetText, matching: find.byType(Surface));
     expect(ownFinder, findsWidgets, reason: 'main renders the edit action inside its window Surface');
     final own = t.getRect(ownFinder.last); expect(look(o, own), 'lit'); for (final title in ['Not sleep']) {
       expect(_over(o, t.getRect(find.text(title).first).deflate(1)), isEmpty, reason: '$title is in the target\'s card'); }
-    final next = t.getRect(find.ancestor(of: find.text('Stages'), matching: find.byType(Section)).first); expect(look(o, next), 'dim'); }); }
+    // Fork: the night's timeline sits between the two, so it is the next card and Stages the one after.
+    Rect section(String title) => t.getRect(find.ancestor(of: find.text(title), matching: find.byType(Section)).first);
+    expect(look(o, section('How the night went')), 'dim'); expect(look(o, section('Stages')), 'placeholder'); }); }

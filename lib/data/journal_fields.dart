@@ -62,8 +62,9 @@ class JournalMetricValue {
 }
 
 /// Fork: bumped when a field of the user's own is added, retired, brought back
-/// or removed, so the check-in on Today (kept alive behind the other tabs)
-/// re-reads its habits instead of asking for one that is gone.
+/// or removed, and when a day's values are written. The check-in on Today and
+/// Wellness are both kept alive behind the other tabs and show the same ticks,
+/// so each re-reads what the other, the journal or the coach changed.
 final ValueNotifier<int> journalFieldsRevision = ValueNotifier<int>(0);
 
 /// Fork: one stretch a habit was retired, `[from, back)` as day labels. [back]

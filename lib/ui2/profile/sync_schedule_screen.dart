@@ -10,7 +10,6 @@ import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/prefs.dart';
 import '../../sync/bedtime_marks.dart';
 import '../../sync/sync_schedule.dart';
-import '../plus_text.dart';
 import '../screens/metric_detail.dart' show detailScaffold;
 import '../ui2.dart';
 import 'profile.dart' show SetRow, settingsGroup;
@@ -72,11 +71,11 @@ class _SyncScheduleScreenState extends State<SyncScheduleScreen> {
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
-    final app = c.watch<AppState>();
+    c.watch<AppState>(); // the armed alarm
     final interval = SyncSchedule.intervalMin;
     final pause = SyncSchedule.nightPause;
     final window = SyncSchedule.currentPause();
-    final alarm = app.alarmEpoch;
+    final next = SyncSchedule.nextPause();
 
     return detailScaffold(c, tr(c, 'Sync schedule', 'Sync-Zeitplan'), [
       Text(
@@ -203,19 +202,19 @@ class _SyncScheduleScreenState extends State<SyncScheduleScreen> {
           window != null
               ? tr(c, 'Paused now, until ${formatClockOf(window.end)}.',
                   'Gerade pausiert, bis ${formatClockOf(window.end)}.')
-              : alarm == null
+              : next.byAlarm
                   ? tr(
                       c,
-                      'No alarm is set, so tonight the pause ends at '
-                          '${_clock(SyncSchedule.pauseUntilMin)}.',
-                      'Kein Wecker gestellt – heute Nacht endet die Pause um '
-                          '${_clock(SyncSchedule.pauseUntilMin)}.')
+                      'The next pause ends at ${formatClockOf(next.end)}, '
+                          '${SyncSchedule.pauseLeadMin} min before your alarm.',
+                      'Die nächste Pause endet um ${formatClockOf(next.end)}, '
+                          '${SyncSchedule.pauseLeadMin} min vor deinem Wecker.')
                   : tr(
                       c,
-                      'Tonight the pause ends ${SyncSchedule.pauseLeadMin} min '
-                          'before your alarm.',
-                      'Heute Nacht endet die Pause ${SyncSchedule.pauseLeadMin} '
-                          'min vor deinem Wecker.'),
+                      'No alarm is set for the coming night, so the pause ends '
+                          'at ${formatClockOf(next.end)}.',
+                      'Für die kommende Nacht ist kein Wecker gestellt – die '
+                          'Pause endet um ${formatClockOf(next.end)}.'),
           style: F.cap.copyWith(color: p.ink3),
         ),
       ],
@@ -226,8 +225,7 @@ class _SyncScheduleScreenState extends State<SyncScheduleScreen> {
         color: C.indigo,
         soft: true,
         onTap: () async {
-          final at = DateTime.now().add(const Duration(minutes: 1));
-          await BedtimeMarks.add(at);
+          final at = await BedtimeMarks.goingToBed();
           if (!c.mounted) return;
           setState(() {});
           ScaffoldMessenger.of(c).showSnackBar(SnackBar(

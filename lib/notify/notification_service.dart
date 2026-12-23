@@ -788,13 +788,7 @@ class NotificationService {
     }
   }
 
-  /// Ids of the currently PENDING (armed, not yet fired) OS notifications.
-  /// A one-shot that already fired is no longer in this list — that is the
-  /// only way Dart can tell "armed" from "delivered" for a scheduled slot.
-  /// NULL means the query FAILED: an unknown pending state must not be read
-  /// as "not pending" (which would suppress a briefing for the day) nor as
-  /// "delivered".
-  /// Ids of notifications currently SHOWN (Android only; null on failure or
+  /// Fork: ids of notifications currently SHOWN (Android only; null on failure or
   /// elsewhere). The wake guard uses it to see that the phone alarm rang and
   /// was dismissed from the lock screen, where no Dart callback runs.
   Future<Set<int>?> activeIds() async {
@@ -809,6 +803,12 @@ class NotificationService {
     }
   }
 
+  /// Ids of the currently PENDING (armed, not yet fired) OS notifications.
+  /// A one-shot that already fired is no longer in this list — that is the
+  /// only way Dart can tell "armed" from "delivered" for a scheduled slot.
+  /// NULL means the query FAILED: an unknown pending state must not be read
+  /// as "not pending" (which would suppress a briefing for the day) nor as
+  /// "delivered".
   Future<Set<int>?> pendingIds() async {
     try {
       final reqs = await _plugin.pendingNotificationRequests();

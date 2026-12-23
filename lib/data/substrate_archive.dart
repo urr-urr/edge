@@ -161,10 +161,6 @@ abstract final class SubstrateArchive {
     'updated_at',
   ];
 
-  /// Fork: a READ that hit a transient lock ("database is locked",
-  /// SQLITE_BUSY) is tried again a few times with a growing pause before the
-  /// error is let through. Reads only — retrying a write is not this helper's
-  /// business.
   /// Fork: the key [restoreRows]' `preloaded` map uses for one bucket.
   static String bucketKey(String deviceId, int day) => '$deviceId/$day';
 
@@ -176,6 +172,10 @@ abstract final class SubstrateArchive {
         msg.contains('SQLITE_LOCKED');
   }
 
+  /// Fork: a READ that hit a transient lock ("database is locked",
+  /// SQLITE_BUSY) is tried again a few times with a growing pause before the
+  /// error is let through. Reads only — retrying a write is not this helper's
+  /// business.
   static Future<T> _readRetryingBusy<T>(Future<T> Function() read) async {
     for (var attempt = 0;; attempt++) {
       try {

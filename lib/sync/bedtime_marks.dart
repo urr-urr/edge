@@ -100,6 +100,14 @@ class BedtimeMarks {
     await refresh();
   }
 
+  /// The app's own "I am going to bed": in bed a minute from now, as the tile
+  /// has it. Returns the moment marked.
+  static Future<DateTime> goingToBed() async {
+    final at = DateTime.now().add(const Duration(minutes: 1));
+    await add(at);
+    return at;
+  }
+
   static Future<void> remove(DateTime at) async {
     if (!_supported) return;
     try {

@@ -228,6 +228,13 @@ const _notComponents = {
   // sleep window through AppState and the database.
   // sleep_live_tap_widget_test.dart pumps it against a test store.
   'SleepLiveTap',
+  // Edge+ (fork). Whole screens, and cards that read the database, the
+  // settings or the native timers themselves, so a gallery case would draw an
+  // empty one. test/plus_screens_layout_test.dart fills each of them and runs
+  // the same two sweeps: overflow at every text scale, and the 44 pt floor.
+  'NightTimelineCard', 'NightEditScreen', 'DayCheckIn', 'ActionEffectsScreen',
+  'BandTimersScreen', 'BandTimerRuns', 'BandTimerHomeSection', 'RoutineEditor',
+  'WakeGuardSettings', 'SyncScheduleScreen', 'RelayNightSettings',
   // profile routes
   'ProfileHome', 'ProfileHomeView', 'MoreSettings', 'MoreSettingsView',
   'NotificationSettings', 'NotificationSettingsView', 'EditProfile',

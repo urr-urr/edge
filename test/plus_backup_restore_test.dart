@@ -228,6 +228,22 @@ void main() {
         await LocalDb.importFromDbFile(backup);
         expect((await NightLog.forDay(_day))?.toJson(), _night.toJson());
       });
+
+      test('stamped as an entry in an older version\'s backup do not either',
+          () async {
+        await replayTaps();
+        final backup = await LocalDb.exportCopy();
+        await _inBackup(
+            backup,
+            (db) => db.update('plus_night_log', {
+                  'updated_at': DateTime.now().millisecondsSinceEpoch + 60000,
+                }));
+
+        await env.wipe();
+        await NightLog.save(_day, _night);
+        await LocalDb.importFromDbFile(backup);
+        expect((await NightLog.forDay(_day))?.toJson(), _night.toJson());
+      });
     });
 
     test('are kept, and announced, when a later part of the restore fails',

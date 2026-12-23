@@ -14463,6 +14463,10 @@ class LocalDb {
                   // A newer local correction has already answered this window.
                   if (local.isNotEmpty) continue;
                 }
+                // Fork: never newer than a night the user entered here.
+                if (t == NightLog.table && NightLog.onlyTaps(row)) {
+                  row['updated_at'] = 0;
+                }
                 if (edited != null) {
                   final key = editKey(row);
                   final mine = localEdits[key];
@@ -16367,6 +16371,7 @@ class LocalDb {
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
+    journalFieldsRevision.value++; // Fork: the other screens showing the day.
   }
 
   /// One day's numeric fields, or an empty map when nothing was recorded.

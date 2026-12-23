@@ -62,9 +62,9 @@ class PhonePedometer {
   })  : _stepReader = stepReader,
         _fallbackReader = fallbackReader;
 
-  /// Asked only for an hour the sensor answers [intervalNotCovered] and
-  /// nothing is banked for. Null from it keeps the hour uncovered. Fork:
-  /// Health Connect's steps from other apps (see health_connect_steps.dart).
+  /// Asked only for an hour the sensor answers [intervalNotCovered]. Null from
+  /// it keeps the hour as it is. Fork: Health Connect's steps from other apps
+  /// (see health_connect_steps.dart).
   final StepIntervalReader? _fallbackReader;
 
   /// How long to wait for a flush to complete. The native side gives up first,
@@ -357,25 +357,27 @@ class PhonePedometer {
           banked ??= await LocalDb.phoneCoverageForDay(dayId);
           final fromSec = from.millisecondsSinceEpoch ~/ 1000;
           final toSec = to.millisecondsSinceEpoch ~/ 1000;
-          var carried = false;
+          final kept = windows.length, before = total;
           for (final w in banked) {
             if (w.startTs < fromSec || w.startTs >= toSec) continue;
             windows.add(w);
-            carried = true;
             if (w.steps > 0) total += w.steps;
           }
           // FORK: an hour the counter never saw (before phone steps were
           // switched on, or lost across a reboot) can still be known to Health
-          // Connect, written there by something else on the phone. Only when
-          // nothing is banked for it; null keeps it uncovered.
-          final fallback = _fallbackReader;
-          if (!carried && fallback != null) {
-            final hc = await fallback(from, capped);
-            if (hc != null && hc >= 0) {
-              anyRead = true;
+          // Connect, written there by something else on the phone. Asked again
+          // when the hour already holds something: that may be an answer from
+          // the middle of the hour, or the counter's own part before a reboot.
+          // Both are the same hour, so the larger one stands and they are never
+          // added; no answer leaves the hour as it is.
+          final hc = await _fallbackReader?.call(from, capped);
+          if (hc != null && hc > 0) {
+            anyRead = true;
+            if (hc > total - before) {
+              windows.removeRange(kept, windows.length);
               windows.add((startTs: fromSec,
                   endTs: capped.millisecondsSinceEpoch ~/ 1000, steps: hc));
-              total += hc;
+              total = before + hc;
             }
           }
           continue;

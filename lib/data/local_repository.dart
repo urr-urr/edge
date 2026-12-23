@@ -16,6 +16,7 @@ import '../models/activity_suggestion.dart';
 import '../compute/manual_session.dart' show SessionSpan;
 import '../gps/route_models.dart';
 import 'journal_fields.dart';
+import 'wake_day_steps.dart' show WakeStepsDay;
 
 /// The single source of truth for "no step goal configured yet" (8k/day is
 /// the commonly-cited optimal benefit/cost ratio for step count). Both the
@@ -122,6 +123,11 @@ abstract class LocalRepository {
   /// `coach.strain_target` has: `{value, low, high, …}`. Null when that day
   /// had no recovery to base one on.
   Future<Map<String, dynamic>?> getStrainTarget(String day) async => null;
+
+  /// Fork: [day]'s steps counted from waking up to waking up. Null where the
+  /// calendar day's count, [published], stands (see wake_day_steps.dart).
+  Future<WakeStepsDay?> getWakeDaySteps(String day, {num? published}) async =>
+      null;
 
   /// Minutes asleep on each of up to [n] nights strictly before [day], oldest
   /// first: what Vitals only averages the night against. Empty when nothing

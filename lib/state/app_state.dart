@@ -1371,6 +1371,22 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   static Duration phoneStepsReadTimeout = const Duration(seconds: 90);
 
+  /// Fork: ask for Health Connect step access (user gesture) and walk the
+  /// last [days] days, filling hours the phone counter never covered. Hours
+  /// an older version filled with every app added up are put right first. Null
+  /// when access was not granted; otherwise the days that were read.
+  Future<int?> backfillStepsFromHealthConnect({int days = 30}) async {
+    if (!phoneStepsEnabled) return null;
+    if (!await HealthConnectSteps.hasPermission() &&
+        !await HealthConnectSteps.requestPermission()) {
+      return null;
+    }
+    await HealthConnectSteps.repairSummedHours();
+    final read = await syncPhoneSteps(days: days);
+    unawaited(_reanalyzeForOverride());
+    return read;
+  }
+
   /// Pull the last [days] days of phone step counts into `live_coverage`.
   ///
   /// Share overlapping reads so a slower, older sensor walk cannot overwrite a
@@ -1379,20 +1395,6 @@ class AppState extends ChangeNotifier {
   /// retired (it can no longer bank rows or touch state) and frees the slot.
   /// Queue derivation after the rows land: screens read
   /// day_result/metric_series, not phoneStepsToday. Best-effort; never throws.
-  /// Fork: ask for Health Connect step access (user gesture) and walk the
-  /// last [days] days, filling hours the phone counter never covered. Null
-  /// when access was not granted; otherwise the days that were read.
-  Future<int?> backfillStepsFromHealthConnect({int days = 30}) async {
-    if (!phoneStepsEnabled) return null;
-    if (!await HealthConnectSteps.hasPermission() &&
-        !await HealthConnectSteps.requestPermission()) {
-      return null;
-    }
-    final read = await syncPhoneSteps(days: days);
-    unawaited(_reanalyzeForOverride());
-    return read;
-  }
-
   Future<int> syncPhoneSteps({
     int days = PhonePedometer.routineSyncDays,
   }) async {

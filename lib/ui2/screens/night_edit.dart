@@ -16,7 +16,6 @@ import '../../notify/relay_night.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../../sync/bedtime_marks.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'home_screen.dart' show clockOfTs, hm;
 import 'night_timeline.dart';
@@ -115,13 +114,15 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
   @override
   void didUpdateWidget(covariant NightTimelineCard old) {
     super.didUpdateWidget(old);
-    if (old.day != widget.day) _load();
+    if (old.day == widget.day) return;
+    _record = null; // the other night's, and the editor would save it here
+    _load();
   }
 
   Future<void> _load() async {
     final d = widget.day;
     final r = d == null ? null : await NightLog.forDay(d);
-    if (mounted) setState(() => _record = r);
+    if (mounted && d == widget.day) setState(() => _record = r);
   }
 
   bool get _mine => _record != null && _record!.edited;
@@ -391,6 +392,11 @@ class _NightEditScreenState extends State<NightEditScreen> {
         edited: true,
       );
 
+  /// Whether [r] sets the night's window: it names both ends. Either will do:
+  /// asleep stands in for in bed, awake for got up.
+  static bool _spans(NightRecord r) =>
+      (r.inBed ?? r.asleep) != null && r.nightEnd != null;
+
   Future<void> _save() async {
     final problem = nightRecordProblem(_draft);
     if (problem != null) {
@@ -413,7 +419,6 @@ class _NightEditScreenState extends State<NightEditScreen> {
       return;
     }
     final draft = _draft;
-    // Either end will do: asleep stands in for in bed, awake for got up.
     final start = draft.inBed ?? draft.asleep;
     final end = draft.nightEnd;
     if (end != null && start == null && !widget.hasWindow) {
@@ -449,6 +454,15 @@ class _NightEditScreenState extends State<NightEditScreen> {
         } catch (_) {
           // The night's raw data may be gone; the awakenings still count on
           // the night as it was staged.
+        }
+      } else if (widget.hasRecord && _spans(widget.initial)) {
+        try {
+          // An end was taken back. The window saved with it goes too, or the
+          // night would still end there, with nothing on screen saying so.
+          await app.clearSleepOverride(widget.day);
+          windowSet = true;
+        } catch (_) {
+          // As above.
         }
       }
       if (!windowSet) await app.reanalyzeNight(widget.day);

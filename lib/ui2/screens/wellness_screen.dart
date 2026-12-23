@@ -35,7 +35,6 @@ import '../../state/app_state.dart';
 import '../../state/vitals_only.dart';
 import '../../state/prefs.dart';
 import '../../stress/breath_phases.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'action_effects.dart';
 import 'calm_breathing.dart';
@@ -201,7 +200,14 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     if (t >= 0 && t < _tabs.length) _tab = t;
     WellnessScreen.tabRequest.addListener(_onTabRequest);
     VitalsOnlyMode.instance.addListener(_onNoScores);
+    journalFieldsRevision.addListener(_onJournal);
     _load();
+  }
+
+  /// Fork: a tick set on Today's check-in card, in the journal or by the coach.
+  /// A write of this screen's own re-reads by itself.
+  void _onJournal() {
+    if (mounted && !_writingField) _load();
   }
 
   /// Settings › Vitals only flipped: show or hide the score sections now.
@@ -219,6 +225,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   @override
   void dispose() {
     _boundary?.cancel();
+    journalFieldsRevision.removeListener(_onJournal);
     WellnessScreen.tabRequest.removeListener(_onTabRequest);
     VitalsOnlyMode.instance.removeListener(_onNoScores);
     super.dispose();

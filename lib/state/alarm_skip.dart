@@ -38,6 +38,16 @@ class AlarmSkip {
     final v = Prefs.getInt(kSkippedEpoch, 0);
     return v > 0 ? v : null;
   }
+
+  /// The alarm passed over, while that is this morning's news.
+  static DateTime? get recentlySkipped {
+    final e = skippedEpoch;
+    if (e == null) return null;
+    final at = DateTime.fromMillisecondsSinceEpoch(e * 1000);
+    return DateTime.now().difference(at) > const Duration(hours: 16)
+        ? null
+        : at;
+  }
 }
 
 /// Whether the band alarm armed for [epochSec] may be passed over now that

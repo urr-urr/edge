@@ -40,7 +40,7 @@ import 'session_load.dart';
 import 'package:openstrap_analytics/onehz.dart' as ana;
 
 import 'day_label.dart';
-import 'wake_day_steps.dart' show WakeDaySteps;
+import 'wake_day_steps.dart' show WakeDaySteps, WakeStepsDay;
 import 'db.dart';
 import 'json_fallback.dart' show crossdayInputFirstDateOf;
 import 'night_log.dart' show NightLog, firstAsleepTs;
@@ -1611,6 +1611,10 @@ class LocalRepositoryImpl extends LocalRepository {
   }
 
   @override
+  Future<WakeStepsDay?> getWakeDaySteps(String day, {num? published}) =>
+      WakeDaySteps.read(day, published: published);
+
+  @override
   Future<Map<String, dynamic>> getDaySteps(String date) async {
     var r = await LocalDb.resolvedStepsForDay(date);
     // THE EXACT DAY, never `_bundleForDate`'s latest-complete fallback: the
@@ -1675,7 +1679,7 @@ class LocalRepositoryImpl extends LocalRepository {
     // Fork: the wake day's spans and total, not the calendar day's.
     final wake = st?['source'] == 'wearable'
         ? null
-        : await WakeDaySteps.read(date, published: dayTotal);
+        : await getWakeDaySteps(date, published: dayTotal);
     if (wake != null) {
       r = wake.steps;
       sessions = r.spans.isEmpty

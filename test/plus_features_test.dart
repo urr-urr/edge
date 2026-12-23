@@ -84,6 +84,32 @@ void main() {
     });
   });
 
+  group('the next pause, as the settings say it', () {
+    tearDown(() => SyncSchedule.nextAlarm = null);
+    // Friday noon; by default the pause runs 23:00-06:00 and 90 min of lead.
+    final friday = DateTime(2026, 12, 4, 12);
+
+    test('tonight\'s alarm ends it', () {
+      SyncSchedule.nextAlarm = () => DateTime(2026, 12, 5, 7);
+      final n = SyncSchedule.nextPause(friday);
+      expect(n.start, DateTime(2026, 12, 4, 23));
+      expect(n.end, DateTime(2026, 12, 5, 5, 30));
+      expect(n.byAlarm, isTrue);
+    });
+    test('Monday\'s alarm does not, on a Friday', () {
+      SyncSchedule.nextAlarm = () => DateTime(2026, 12, 7, 7);
+      final n = SyncSchedule.nextPause(friday);
+      expect(n.end, DateTime(2026, 12, 5, 6));
+      expect(n.byAlarm, isFalse);
+    });
+    test('without an alarm, and after this one has begun', () {
+      final n = SyncSchedule.nextPause(DateTime(2026, 12, 4, 23, 30));
+      expect(n.start, DateTime(2026, 12, 5, 23));
+      expect(n.end, DateTime(2026, 12, 6, 6));
+      expect(n.byAlarm, isFalse);
+    });
+  });
+
   group('BackfillPolicy with the sync schedule', () {
     test('defaults behave exactly like upstream', () {
       expect(

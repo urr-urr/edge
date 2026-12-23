@@ -35,7 +35,6 @@ import '../profile/profile.dart' show ProfileAvatar;
 import '../ui2.dart';
 import 'home_screen.dart';
 import 'investigate.dart';
-import '../plus_text.dart';
 import 'night_edit.dart';
 import 'metric_detail.dart';
 import 'naps.dart';

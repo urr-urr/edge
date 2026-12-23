@@ -99,7 +99,7 @@ void main() {
 
   test("Home's tile, the breakdown and the trend say the same", () async {
     final (m, since) = await wakeDayStepsOr(
-        d1, Metric.parse({'value': 5000, 'tier': 'HIGH', 'confidence': 1}));
+        repo, d1, Metric.parse({'value': 5000, 'tier': 'HIGH', 'confidence': 1}));
     expect(m.value, 6500);
     expect(since, isNull, reason: 'that day is over');
 

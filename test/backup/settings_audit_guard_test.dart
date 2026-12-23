@@ -73,11 +73,22 @@ const _mustTravel = {
   'health_weight_maybe_landed:d1', 'health_weight_trimmed:d1',
   // Heart rate broadcast mirror; the strap's reading wins on connect.
   'band.hr_broadcast.AA:BB',
+  // Edge+: every switch, hour and strength the user set.
+  'plus_relay_night_quiet', 'plus_relay_until_min', 'plus_relay_dnd_exceptions',
+  'plus_smart_wake_need', 'plus_smart_wake_skip', 'plus_steps_wake_day',
+  'plus_sync_interval_min', 'plus_sync_on_open', 'plus_sync_night_pause',
+  'plus_sync_pause_from_min', 'plus_sync_pause_lead_min',
+  'plus_sync_pause_until_min', 'plus_timer_quick_strength',
+  'plus_wake_guard', 'plus_wake_hr', 'plus_wake_backup_min',
+  'plus_wake_hold_s', 'plus_wake_max_min', 'plus_wake_rebuzz_s',
   'future.setting',
 };
 
 const _mustStay = {
   'plus_relay_morning_ms', 'plus_wake_awake_epoch', 'plus_alarm_skip_epoch',
+  // The phone alarm set in this phone's clock. Restored, it claimed one that
+  // was never set there, so the first morning had no phone alarm.
+  'plus_wake_upcoming',
   'device_alerts.low_armed', 'hr_alert.last_fired_ms',
   'install_device_id', 'paired_remote_id', 'paired_serial', 'paired_generation',
   'paired_worn_on', 'ble.ask_add_pending',
@@ -154,6 +165,33 @@ const _indirectKeys = <String, List<String>>{
     'health_weight_maybe_landed:d1'],
   'lib/health/health_weight_export.dart:healthWeightTrimmedKey(id)': [
     'health_weight_trimmed:d1'],
+  // Edge+
+  'lib/state/app_state.dart:AlarmSkip.kSkippedEpoch': ['plus_alarm_skip_epoch'],
+  'lib/ui2/profile/band_notifications.dart:key': [
+    'plus_sync_pause_from_min', 'plus_relay_until_min'],
+  'lib/ui2/profile/band_notifications.dart:PhoneDnd.kExceptions': [
+    'plus_relay_dnd_exceptions'],
+  'lib/ui2/profile/band_notifications.dart:RelayNight.kEnabled': [
+    'plus_relay_night_quiet'],
+  'lib/ui2/profile/settings.dart:WakeDaySteps.kEnabled': ['plus_steps_wake_day'],
+  'lib/ui2/profile/sync_schedule_screen.dart:key': [
+    'plus_sync_pause_from_min', 'plus_sync_pause_until_min'],
+  'lib/ui2/profile/sync_schedule_screen.dart:SyncSchedule.kIntervalMin': [
+    'plus_sync_interval_min'],
+  'lib/ui2/profile/sync_schedule_screen.dart:SyncSchedule.kSyncOnOpen': [
+    'plus_sync_on_open'],
+  'lib/ui2/profile/sync_schedule_screen.dart:SyncSchedule.kNightPause': [
+    'plus_sync_night_pause'],
+  'lib/ui2/profile/sync_schedule_screen.dart:SyncSchedule.kPauseLeadMin': [
+    'plus_sync_pause_lead_min'],
+  'lib/ui2/profile/wake_settings.dart:WakeSettings.kEnabled': ['plus_wake_guard'],
+  'lib/ui2/profile/wake_settings.dart:WakeSettings.kHr': ['plus_wake_hr'],
+  'lib/ui2/profile/wake_settings.dart:WakeSettings.kBackupMin': [
+    'plus_wake_backup_min'],
+  'lib/ui2/profile/wake_settings.dart:SmartWakeNeed.kEnabled': [
+    'plus_smart_wake_need'],
+  'lib/ui2/profile/wake_settings.dart:AlarmSkip.kEnabled': [
+    'plus_smart_wake_skip'],
 };
 
 Map<String, String> _constants(String text) => {

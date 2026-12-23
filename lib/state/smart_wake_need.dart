@@ -116,6 +116,10 @@ class SmartWakeNeedCheck {
 
   bool get allows => smartWakeNeedAllows(gate);
 
+  /// Still about the last night, not an older one.
+  bool get isRecent =>
+      DateTime.now().difference(at) <= const Duration(hours: 12);
+
   @override
   String toString() => 'gate=${gate.name} need=${needMin?.round()}min '
       'slept=${sleptSec == null ? null : sleptSec! ~/ 60}min';

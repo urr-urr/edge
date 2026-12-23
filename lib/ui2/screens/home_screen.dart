@@ -80,7 +80,6 @@ import '../profile/wearable_numbers.dart'
 import '../ui2.dart';
 import '../guides/help_entry.dart';
 import 'ai_briefing.dart' show AiBriefingScreen;
-import '../plus_text.dart';
 import 'coach.dart';
 import 'day_check_in.dart';
 import 'band_timers.dart' show BandTimerHomeSection;
@@ -411,22 +410,12 @@ bool derivingOf(BuildContext c) {
 /// an absent value, so this must never be replaced by `map['value'] as num`.
 Metric metricOf(Object? raw) => Metric.parse(raw);
 
-/// WHICH SENSOR counted the steps, in the two words a card has room for — or
-/// null when nothing counted (and on days derived before the ladder existed,
-/// whose envelopes name no sensor).
-///
-/// Read off `inputs_used`, which names the sensor rather than the table the
-/// count was stored in. The strap's 100 Hz pedometer and its on-chip counter
-/// are BOTH "Strap" here: they are genuinely different measurements, but that
-/// difference is a density-3 fact and it is spelled out on Nerd stats. What
-/// this must never blur is strap versus phone — a card that lets the phone's
-/// count read as the wrist's, or the other way round, defeats the whole point
-/// of resolving the day per window.
 /// Fork: the step figure for [day] counted from waking up to the next
 /// wake-up (see `wake_day_steps.dart`), or [calendar] unchanged when the
 /// setting is off, the day was counted by a whole-day counter, or nothing was
 /// counted in spans. `since` is the wake-up, while that day is still running.
-Future<(Metric, int?)> wakeDayStepsOr(String? day, Metric calendar) async {
+Future<(Metric, int?)> wakeDayStepsOr(
+    LocalRepository repo, String? day, Metric calendar) async {
   if (day == null || !WakeDaySteps.enabled) return (calendar, null);
   final used = calendar.inputsUsed;
   if (used.contains('band_step_counter') ||
@@ -434,7 +423,7 @@ Future<(Metric, int?)> wakeDayStepsOr(String? day, Metric calendar) async {
     return (calendar, null);
   }
   try {
-    final w = await WakeDaySteps.read(day, published: calendar.value);
+    final w = await repo.getWakeDaySteps(day, published: calendar.value);
     if (w == null) return (calendar, null);
     final r = w.steps;
     return (Metric(
@@ -455,6 +444,17 @@ Future<(Metric, int?)> wakeDayStepsOr(String? day, Metric calendar) async {
   }
 }
 
+/// WHICH SENSOR counted the steps, in the two words a card has room for — or
+/// null when nothing counted (and on days derived before the ladder existed,
+/// whose envelopes name no sensor).
+///
+/// Read off `inputs_used`, which names the sensor rather than the table the
+/// count was stored in. The strap's 100 Hz pedometer and its on-chip counter
+/// are BOTH "Strap" here: they are genuinely different measurements, but that
+/// difference is a density-3 fact and it is spelled out on Nerd stats. What
+/// this must never blur is strap versus phone — a card that lets the phone's
+/// count read as the wrist's, or the other way round, defeats the whole point
+/// of resolving the day per window.
 String? stepSensorLabel(Metric m, [AppLocalizations? l]) {
   final used = m.inputsUsed;
   final strap = used.contains('band_pedometer_100hz') ||
@@ -2295,7 +2295,7 @@ class HomeData {
     // default, and never measures an old night against today's need.
     final need = metricOf(sleep['need_min']);
     final (steps, stepsSince) =
-        await wakeDayStepsOr(date, metricOf(strain['steps']));
+        await wakeDayStepsOr(repo, date, metricOf(strain['steps']));
     final avg = await _sleepAverageOf(repo, date);
     return HomeData(
       name: profile['name']?.toString(),
@@ -2424,6 +2424,7 @@ class HomeData {
             (today['status'] as Map?)?['today_day']?.toString());
 
     final (steps, stepsSince) = await wakeDayStepsOr(
+        repo,
         (today['status'] as Map?)?['today_day']?.toString(),
         metricOf(d('steps')));
 

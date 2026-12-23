@@ -12,7 +12,6 @@ import '../../state/app_state.dart';
 import '../../state/band_timers.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/prefs.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'journal_compose.dart' show OsTextField;
 import 'metric_detail.dart' show detailScaffold;
@@ -37,9 +36,7 @@ void _snack(BuildContext c, String text) {
 /// What the snack bar says after a start: when the band will buzz, and that
 /// it will not when it is not connected then.
 String _startedLine(BuildContext c, List<int> steps) {
-  final now = DateTime.now();
-  final times =
-      steps.map((s) => formatClockOf(now.add(Duration(seconds: s)))).join(', ');
+  final times = momentsOf(steps, DateTime.now()).map(formatClockOf).join(', ');
   final connected = c.read<AppState>().isConnected;
   final line = tr(c, 'The band buzzes at $times.', 'Das Band vibriert um $times.');
   if (connected) return line;
@@ -307,12 +304,16 @@ class _StrengthChoice extends StatelessWidget {
   @override
   Widget build(BuildContext c) => Wrap(spacing: S.x2, runSpacing: S.x2, children: [
         for (final s in BuzzStrength.values)
-          Pressable(
-            onTap: () => onChanged(s),
-            child: Pill(
-              strengthLabel(c, s),
-              value == s ? C.orange : C.n400,
-              icon: value == s ? LucideIcons.check : null,
+          Semantics(
+            selected: value == s,
+            inMutuallyExclusiveGroup: true,
+            child: Pressable(
+              onTap: () => onChanged(s),
+              child: Pill(
+                strengthLabel(c, s),
+                value == s ? C.orange : C.n400,
+                icon: value == s ? LucideIcons.check : null,
+              ),
             ),
           ),
       ]);
@@ -420,12 +421,12 @@ class _BandTimerRunsState extends State<BandTimerRuns> {
       _tick = null;
       return;
     }
-    _tick ??= Timer.periodic(const Duration(seconds: 1), (_) {
+    _tick ??= Timer.periodic(kCountdownTick, (_) {
       if (!mounted) return;
       // A moment that passed is consumed natively; read it back once it
       // should be.
       final now = DateTime.now();
-      if (BandTimers.runs.any((r) => now.isAfter(r.next.add(const Duration(seconds: 3))))) {
+      if (BandTimers.runs.any((r) => r.isOverdue(now))) {
         unawaited(BandTimers.refresh());
       }
       setState(() {});
@@ -777,12 +778,18 @@ class _RoutineEditorState extends State<RoutineEditor> {
         const SizedBox(height: S.x2),
         Wrap(spacing: S.x2, runSpacing: S.x2, children: [
           for (final s in <int?>[null, 1, 2, 3])
-            Pressable(
-              onTap: () => setState(() => _slot = s),
-              child: Pill(
-                s == null ? tr(c, 'None', 'Keine') : tr(c, 'Tile $s', 'Kachel $s'),
-                _slot == s ? C.orange : C.n400,
-                icon: _slot == s ? LucideIcons.check : null,
+            Semantics(
+              selected: _slot == s,
+              inMutuallyExclusiveGroup: true,
+              child: Pressable(
+                onTap: () => setState(() => _slot = s),
+                child: Pill(
+                  s == null
+                      ? tr(c, 'None', 'Keine')
+                      : tr(c, 'Tile $s', 'Kachel $s'),
+                  _slot == s ? C.orange : C.n400,
+                  icon: _slot == s ? LucideIcons.check : null,
+                ),
               ),
             ),
         ]),

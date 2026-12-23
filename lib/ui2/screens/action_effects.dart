@@ -8,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../data/action_effects.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'metric_detail.dart' show detailScaffold;
 
@@ -175,9 +174,10 @@ class _ActionEffectsScreenState extends State<ActionEffectsScreen> {
 
 String _counts(BuildContext c, EffectAction a) {
   final w = a.withDays.length, wo = a.withoutDays.length;
+  final days = w == 1 ? tr(c, 'day', 'Tag') : tr(c, 'days', 'Tage');
   final n = a.threshold != null
-      ? tr(c, '$w days above · $wo below', '$w Tage darüber · $wo darunter')
-      : tr(c, '$w days with · $wo without', '$w Tage mit · $wo ohne');
+      ? tr(c, '$w $days above · $wo below', '$w $days darüber · $wo darunter')
+      : tr(c, '$w $days with · $wo without', '$w $days mit · $wo ohne');
   return a.retired ? '$n · ${tr(c, 'retired', 'beendet')}' : n;
 }
 
@@ -226,7 +226,6 @@ class _ActionCard extends StatelessWidget {
                   child: Text(
                     outcomeLabel(c, o.outcome),
                     style: F.cap.copyWith(color: p.ink),
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 if (o.sameDay case final same?)
@@ -375,11 +374,13 @@ class _Cell extends StatelessWidget {
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
-    final d = cell.delta;
-    if (cell.evidence == EffectEvidence.tooFew || d == null) {
+    final delta = cell.delta;
+    if (cell.evidence == EffectEvidence.tooFew || delta == null) {
       return Text('–',
           textAlign: TextAlign.right, style: F.cap.copyWith(color: p.ink3));
     }
+    // As shown: a third of a minute is "±0 min", not "+0 min".
+    final d = double.parse(delta.toStringAsFixed(outcome.decimals));
     final good = outcome.higherBetter == null || d == 0
         ? null
         : (d > 0) == outcome.higherBetter;

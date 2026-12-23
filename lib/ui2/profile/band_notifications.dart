@@ -34,7 +34,6 @@ import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/prefs.dart';
 import '../../sync/sync_schedule.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'profile.dart' show SetRow, settingsGroup;
 

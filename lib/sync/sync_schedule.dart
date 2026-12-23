@@ -48,22 +48,24 @@ class SyncSchedule {
   /// The next armed alarm, supplied by AppState (null when none is armed).
   static DateTime? Function()? nextAlarm;
 
+  static DateTime? _armed() {
+    try {
+      return nextAlarm?.call();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// True when the night pause holds right now.
   static bool quietNow([DateTime? now]) {
     if (!nightPause) return false;
     final t = now ?? DateTime.now();
-    DateTime? alarm;
-    try {
-      alarm = nextAlarm?.call();
-    } catch (_) {
-      alarm = null;
-    }
     return nightPauseActive(
       now: t,
       fromMin: pauseFromMin,
       untilMin: pauseUntilMin,
       leadMin: pauseLeadMin,
-      nextAlarm: alarm,
+      nextAlarm: _armed(),
       bedtime: BedtimeMarks.latestBefore(t),
     );
   }
@@ -73,24 +75,47 @@ class SyncSchedule {
   static ({DateTime start, DateTime end})? currentPause([DateTime? now]) {
     if (!nightPause) return null;
     final t = now ?? DateTime.now();
-    DateTime? alarm;
-    try {
-      alarm = nextAlarm?.call();
-    } catch (_) {
-      alarm = null;
-    }
     final w = nightPauseWindow(
       now: t,
       fromMin: pauseFromMin,
       untilMin: pauseUntilMin,
       leadMin: pauseLeadMin,
-      nextAlarm: alarm,
+      nextAlarm: _armed(),
       bedtime: BedtimeMarks.latestBefore(t),
     );
     if (t.isBefore(w.start) || !t.isBefore(w.end)) return null;
     return w;
   }
+
+  /// The next pause still to begin, and whether the alarm is what ends it: the
+  /// one armed next can be days away (a weekend), and then it does not.
+  static ({DateTime start, DateTime end, bool byAlarm}) nextPause(
+      [DateTime? now]) {
+    final t = now ?? DateTime.now();
+    var start = _atMinute(t, pauseFromMin);
+    if (!start.isAfter(t)) {
+      start = _atMinute(DateTime(t.year, t.month, t.day + 1), pauseFromMin);
+    }
+    final alarm = _armed();
+    final w = nightPauseWindow(
+      now: start,
+      fromMin: pauseFromMin,
+      untilMin: pauseUntilMin,
+      leadMin: pauseLeadMin,
+      nextAlarm: alarm,
+    );
+    return (
+      start: w.start,
+      end: w.end,
+      byAlarm: alarm != null && _endsPause(alarm, w.start),
+    );
+  }
 }
+
+/// Whether [alarm] is the one for the night that starts at [start].
+bool _endsPause(DateTime alarm, DateTime start) =>
+    alarm.isAfter(start) &&
+    alarm.difference(start) <= const Duration(hours: 16);
 
 DateTime _atMinute(DateTime day, int minuteOfDay) =>
     DateTime(day.year, day.month, day.day, minuteOfDay ~/ 60, minuteOfDay % 60);
@@ -135,9 +160,7 @@ DateTime _atMinute(DateTime day, int minuteOfDay) =>
     }
   }
   DateTime end;
-  if (nextAlarm != null &&
-      nextAlarm.isAfter(start) &&
-      nextAlarm.difference(start) <= const Duration(hours: 16)) {
+  if (nextAlarm != null && _endsPause(nextAlarm, start)) {
     end = nextAlarm.subtract(Duration(minutes: leadMin));
   } else {
     end = _atMinute(start, untilMin);

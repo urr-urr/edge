@@ -14,7 +14,6 @@ import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/prefs.dart';
 import '../../state/smart_wake_need.dart';
 import '../../state/wake_guard.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'profile.dart' show SetRow, settingsGroup;
 
@@ -180,7 +179,7 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
             soft: true,
             onTap: () async {
               final ok = await NotificationService.instance.scheduleWakeBackup(
-                at: DateTime.now().add(const Duration(seconds: 10)),
+                at: WakeBackup.testTime(),
                 title: WakeBackup.title,
                 body: WakeBackup.body,
                 stopLabel: WakeBackup.stopLabel,
@@ -269,10 +268,8 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
 
   /// The alarm passed over after an early wake, while that is recent.
   String? _skipStatus(BuildContext c) {
-    final e = AlarmSkip.skippedEpoch;
-    if (e == null) return null;
-    final at = DateTime.fromMillisecondsSinceEpoch(e * 1000);
-    if (DateTime.now().difference(at) > const Duration(hours: 16)) return null;
+    final at = AlarmSkip.recentlySkipped;
+    if (at == null) return null;
     final hm = formatClockOf(at);
     return tr(c, 'Skipped: the alarm at $hm — you were already up.',
         'Ausgelassen: der Wecker um $hm – du warst schon wach.');
@@ -280,17 +277,13 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
 
   /// The last live decision, when it was made in the last 12 hours.
   String? _needStatus(BuildContext c, SmartWakeNeedCheck? last) {
-    if (last == null ||
-        DateTime.now().difference(last.at) > const Duration(hours: 12)) {
-      return null;
-    }
+    if (last == null || !last.isRecent) return null;
     String hm(num min) {
       final m = min.round();
       return '${m ~/ 60}:${(m % 60).toString().padLeft(2, '0')} h';
     }
 
-    final at =
-        '${last.at.hour.toString().padLeft(2, '0')}:${last.at.minute.toString().padLeft(2, '0')}';
+    final at = formatClockOf(last.at);
     final slept = last.sleptSec == null ? null : hm(last.sleptSec! / 60);
     final need = last.needMin == null ? null : hm(last.needMin!);
     return switch (last.gate) {

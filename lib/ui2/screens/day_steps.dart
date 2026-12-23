@@ -36,7 +36,6 @@ import '../../data/day_label.dart';
 import '../../data/local_repository.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../activity/catalogue.dart' show activityByName;
-import '../plus_text.dart';
 import '../profile/devices.dart' show bandLabelFor;
 import '../ui2.dart';
 import 'home_screen.dart' show clockOfTs, prettyDay, repoOf, thousands;

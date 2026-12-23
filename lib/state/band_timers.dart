@@ -111,6 +111,11 @@ class TimerRun {
   DateTime get next => remaining.first;
   DateTime get end => remaining.last;
 
+  /// The next moment has passed, and the native side has had time to take it
+  /// off the list: worth reading the state again.
+  bool isOverdue(DateTime now) =>
+      now.isAfter(next.add(const Duration(seconds: 3)));
+
   static TimerRun? fromMap(Object? raw) {
     if (raw is! Map) return null;
     final at = <DateTime>[
@@ -134,6 +139,13 @@ class TimerRun {
     );
   }
 }
+
+/// The clock times a run started at [from] buzzes at.
+List<DateTime> momentsOf(List<int> steps, DateTime from) =>
+    [for (final s in steps) from.add(Duration(seconds: s))];
+
+/// How often a running countdown is redrawn.
+const Duration kCountdownTick = Duration(seconds: 1);
 
 /// The longest a routine may run: a day.
 const int kMaxStepSec = 24 * 3600;

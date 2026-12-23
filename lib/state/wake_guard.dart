@@ -327,6 +327,10 @@ class WakeBackup {
 
   static int _nowSec() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
+  /// When the settings' test alarm rings: long enough to lock the phone.
+  static DateTime testTime() =>
+      DateTime.now().add(const Duration(seconds: 10));
+
   /// The band alarm for [epochSec] fired (at [firedAt]): drop its pre-armed
   /// phone alarm, which the guard replaces with one timed from the real fire.
   /// Smart wake fires up to an hour early, so a missing or mismatched epoch is

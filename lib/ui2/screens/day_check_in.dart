@@ -16,13 +16,17 @@ import 'package:provider/provider.dart';
 
 import '../../data/day_label.dart';
 import '../../data/journal_fields.dart';
+import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../../state/prefs.dart';
-import '../plus_text.dart';
 import '../ui2.dart';
 import 'home_screen.dart' show prettyDay;
 import 'journal_compose.dart';
 import 'wellness_screen.dart';
+
+/// The wall clock the card goes by; tests move it.
+@visibleForTesting
+DateTime Function() debugCheckInClock = DateTime.now;
 
 class DayCheckIn extends StatefulWidget {
   /// The day Home is showing, or null for today. A past day is edited as that
@@ -35,48 +39,102 @@ class DayCheckIn extends StatefulWidget {
   State<DayCheckIn> createState() => _DayCheckInState();
 }
 
-class _DayCheckInState extends State<DayCheckIn> {
-  /// The label being edited. Recomputed whenever Home's day changes.
-  late String _target = _initialTarget();
+class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
+  /// The day whose ticks are on screen. [_dayNow] is the day they should be
+  /// of; build moves the card there when the two part.
+  late String _target = _dayNow();
+
+  /// The chip the user tapped, and the check-in day it was tapped on.
+  ({String day, String on})? _picked;
 
   bool _loading = true;
+
+  /// [_target] could not be read, so none of its ticks are known. A failed
+  /// refresh is not that: what is on screen stays.
+  bool _failed = false;
   bool _writing = false;
   Map<String, JournalMetricValue> _values = const {};
   List<JournalFieldSpec> _habits = const [];
 
-  /// Home's "today" is a moving target: null means whatever today is when the
-  /// card is built, and before the rollover hour that is the check-in day of
+  /// The day a check-in made now is about: before the rollover hour that is
   /// yesterday.
-  String _initialTarget() =>
-      widget.day ?? checkInDayLabel(null, Prefs.logDayRollover);
+  String get _checkInDay =>
+      widget.day ?? checkInDayLabel(debugCheckInClock(), Prefs.logDayRollover);
 
-  bool get _onToday => widget.day == null || widget.day == todayLabel();
+  bool get _onToday =>
+      widget.day == null || widget.day == todayLabel(debugCheckInClock());
+
+  /// The day this card is about right now. Read on every use, never kept: Home
+  /// holds the card alive, so one opened at 01:00 on yesterday is still there
+  /// at 08:00, when yesterday is no longer the default. A picked chip counts
+  /// until the check-in day turns, or until midnight took it off both chips.
+  String _dayNow() {
+    final on = _checkInDay;
+    final p = _picked;
+    if (!_onToday || p == null || p.on != on) return on;
+    final today = todayLabel(debugCheckInClock());
+    return p.day == today || p.day == dayLabelBefore(today, 1) ? p.day : on;
+  }
 
   @override
   void initState() {
     super.initState();
-    journalFieldsRevision.addListener(_onFieldsChanged);
+    journalFieldsRevision.addListener(reload);
     unawaited(_load());
   }
 
   @override
   void dispose() {
-    journalFieldsRevision.removeListener(_onFieldsChanged);
+    _turn?.cancel();
+    journalFieldsRevision.removeListener(reload);
     super.dispose();
   }
 
-  /// A habit was added, retired or removed on another screen.
-  void _onFieldsChanged() {
+  /// A habit or a tick changed on another screen, or a restore brought the
+  /// whole journal.
+  @override
+  void reload() {
     if (mounted) unawaited(_load());
   }
 
   @override
   void didUpdateWidget(covariant DayCheckIn old) {
     super.didUpdateWidget(old);
-    if (old.day != widget.day) {
-      _target = _initialTarget();
-      unawaited(_load());
+    if (old.day != widget.day) _picked = null;
+  }
+
+  Timer? _turn;
+  int _turnFor = -1;
+
+  /// Rebuild when the next of the two turns has passed: midnight, which moves
+  /// the chips, and the rollover, which moves the day.
+  void _armTurn(int rolloverMin) {
+    _turn?.cancel();
+    final now = debugCheckInClock();
+    DateTime next(int min) {
+      final at = DateTime(now.year, now.month, now.day, 0, min);
+      return at.isAfter(now)
+          ? at
+          : DateTime(now.year, now.month, now.day + 1, 0, min);
     }
+
+    final midnight = next(0), rollover = next(rolloverMin);
+    final at = midnight.isBefore(rollover) ? midnight : rollover;
+    _turn = Timer(at.difference(now), () {
+      _turnFor = -1; // build arms the one after
+      if (mounted) setState(() {});
+    });
+  }
+
+  /// Put the ticks of [day] on screen.
+  void _show(String day) {
+    if (day == _target) return;
+    setState(() {
+      _target = day;
+      _loading = true;
+      _failed = false;
+    });
+    unawaited(_load());
   }
 
   Future<void> _load() async {
@@ -85,11 +143,12 @@ class _DayCheckInState extends State<DayCheckIn> {
       if (mounted) setState(() => _loading = false);
       return;
     }
+    final t = beginRead(#checkIn);
     final day = _target;
     try {
       final values = await repo.getJournalMetrics(day);
       final specs = await repo.getJournalFields();
-      if (!mounted || day != _target) return;
+      if (!stillNewest(#checkIn, t)) return;
       setState(() {
         _values = {...values};
         // A habit is a custom field with a ceiling of one — the same rule the
@@ -101,9 +160,15 @@ class _DayCheckInState extends State<DayCheckIn> {
             if (s.custom && s.max == 1 && s.askedOn(day)) s,
         ];
         _loading = false;
+        _failed = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (stillNewest(#checkIn, t)) {
+        setState(() {
+          _failed = _failed || _loading;
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -111,7 +176,17 @@ class _DayCheckInState extends State<DayCheckIn> {
     final app = context.read<AppState>();
     final repo = app.repo;
     if (repo == null || _writing) return;
-    final day = _target;
+    final day = _dayNow();
+    if (day != _target) {
+      // What was tapped is a tick of a day this card has left. Toggling it
+      // would take back yesterday's, not set today's.
+      _show(day);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(AppLocalizations.of(context)?.wellnessDayChanged ??
+              'The day changed while this was open. Reloaded; apply your '
+                  'edit again.')));
+      return;
+    }
     setState(() => _writing = true);
     try {
       // Read-modify-write of the whole day goes through the serialised editor
@@ -131,19 +206,28 @@ class _DayCheckInState extends State<DayCheckIn> {
   }
 
   void _pick(String day) {
-    if (day == _target) return;
-    setState(() {
-      _target = day;
-      _loading = true;
-    });
-    unawaited(_load());
+    _picked = (day: day, on: _checkInDay);
+    _show(day);
   }
 
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
-    final today = todayLabel();
+    final l = AppLocalizations.of(c);
+    // Rebuilds when the rollover setting moves.
+    final rollover = c.select<AppState, int>((_) => Prefs.logDayRollover);
+    if (rollover != _turnFor) {
+      _turnFor = rollover;
+      _armTurn(rollover);
+    }
+    final today = todayLabel(debugCheckInClock());
     final yesterday = dayLabelBefore(today, 1) ?? today;
+    final day = _dayNow();
+    if (day != _target) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _show(_dayNow());
+      });
+    }
 
     return Surface(
       child: Column(
@@ -153,22 +237,36 @@ class _DayCheckInState extends State<DayCheckIn> {
             _DaySwitch(
               left: tr(c, 'Yesterday', 'Gestern'),
               right: tr(c, 'Today', 'Heute'),
-              rightSelected: _target == today,
+              rightSelected: day == today,
               onLeft: () => _pick(yesterday),
               onRight: () => _pick(today),
             )
           else
             Text(
-              prettyDay(_target),
+              prettyDay(day, l),
               style: F.cap.copyWith(color: p.ink3),
             ),
           const SizedBox(height: S.x3),
-          if (_loading)
+          if (_loading || day != _target)
             const Padding(
               padding: EdgeInsets.all(S.x4),
               child: Center(child: CircularProgressIndicator()),
             )
-          else ...[
+          else if (_failed) ...[
+            Text(
+              l?.wellnessLoadFailedTitle ?? 'This could not be read',
+              style: F.body.copyWith(color: p.ink),
+            ),
+            const SizedBox(height: S.x3),
+            _LinkButton(
+              icon: LucideIcons.refreshCw,
+              label: l?.homeTryAgain ?? 'Try again',
+              onTap: () {
+                setState(() => _loading = true);
+                unawaited(_load());
+              },
+            ),
+          ] else ...[
             MoodPicker(
               value: _values['mood']?.value.round(),
               onChanged: (v) => _set('mood', v?.toDouble()),
@@ -248,22 +346,28 @@ class _DaySwitch extends StatelessWidget {
   Widget build(BuildContext c) {
     final p = P.of(c);
     Widget seg(String t, bool on, VoidCallback tap) => Expanded(
-          child: Pressable(
-            semanticLabel: t,
-            onTap: tap,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              padding: const EdgeInsets.symmetric(vertical: S.x2),
-              decoration: BoxDecoration(
-                color: on ? p.fill(C.domMind) : Colors.transparent,
-                borderRadius: R.rSm,
-              ),
-              child: Text(
-                t,
-                textAlign: TextAlign.center,
-                style: F.cap.copyWith(
-                  color: on ? p.inkOnFill : p.ink2,
-                  fontWeight: FontWeight.w600,
+          child: Semantics(
+            selected: on,
+            inMutuallyExclusiveGroup: true,
+            child: Pressable(
+              semanticLabel: t,
+              onTap: tap,
+              child: AnimatedContainer(
+                duration: motion(c, Motion.fast),
+                // The whole half: Pressable sizes itself to its child.
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: S.x2),
+                decoration: BoxDecoration(
+                  color: on ? p.fill(C.domMind) : Colors.transparent,
+                  borderRadius: R.rSm,
+                ),
+                child: Text(
+                  t,
+                  textAlign: TextAlign.center,
+                  style: F.cap.copyWith(
+                    color: on ? p.inkOnFill : p.ink2,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -290,29 +394,32 @@ class _HabitRow extends StatelessWidget {
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
-    return Pressable(
-      semanticLabel: label,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: S.x3),
-        child: Row(children: [
-          Expanded(
-            child: Text(label, style: F.body.copyWith(color: p.ink)),
-          ),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: on ? p.fill(C.green) : p.card2,
-              border: on ? null : Border.all(color: p.line, width: 1.6),
+    return Semantics(
+      checked: on,
+      child: Pressable(
+        semanticLabel: label,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: S.x3),
+          child: Row(children: [
+            Expanded(
+              child: Text(label, style: F.body.copyWith(color: p.ink)),
             ),
-            child: on
-                ? Icon(LucideIcons.check, size: 15, color: p.inkOnFill)
-                : const SizedBox.shrink(),
-          ),
-        ]),
+            AnimatedContainer(
+              duration: motion(c, Motion.fast),
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: on ? p.fill(C.green) : p.card2,
+                border: on ? null : Border.all(color: p.line, width: 1.6),
+              ),
+              child: on
+                  ? Icon(LucideIcons.check, size: 15, color: p.inkOnFill)
+                  : const SizedBox.shrink(),
+            ),
+          ]),
+        ),
       ),
     );
   }

@@ -56,7 +56,6 @@ import 'gallery.dart';
 import 'gestures.dart';
 import 'health_store.dart';
 import '../../data/wake_day_steps.dart';
-import '../plus_text.dart';
 import 'sync_schedule_screen.dart';
 import '../../state/band_timers.dart' show BandTimers;
 import '../screens/band_timers.dart' show openBandTimers;

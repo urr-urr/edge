@@ -193,6 +193,12 @@ class NightLog {
 
   static const String table = 'plus_night_log';
 
+  /// Whether a stored row holds tile taps and nothing the user entered: the
+  /// rows [createNightLogTable] stamps 0. A backup from up to plus.15 still
+  /// carries them stamped as an entry.
+  static bool onlyTaps(Map<String, Object?> row) =>
+      '${row['json']}'.contains('"edited":false');
+
   /// Bumped on every write, a restore's included, so screens re-read.
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
