@@ -60,7 +60,10 @@ Future<void> _day(String day, int from, int to,
       'series': {
         'hr_curve': _line(from - 60, to, 60, (t) => 50 + t ~/ 600 % 7),
         'hrv_day': hrv ?? _line(from, to, 61, (t) => 40 + t ~/ 600 % 9),
-        'resp_day': _line(from, to, 301, (t) => 13 + t ~/ 900 % 3),
+        // As on a real band: the day before ends 264 s short of midnight and
+        // the next one begins 339 s after it, a column of the chart apart.
+        'resp_day': _line(
+            from + (night ? 38 : 50), to, 301, (t) => 13 + t ~/ 900 % 3),
         'skin_temp_day': _temp(from, to, zero),
       },
     }),
