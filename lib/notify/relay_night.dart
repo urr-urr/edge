@@ -24,7 +24,6 @@ class RelayNight {
 
   static const String kEnabled = 'plus_relay_night_quiet';
   static const String kUntilMin = 'plus_relay_until_min';
-  static const String _kMorningMs = 'plus_relay_morning_ms';
 
   static bool get enabled => Prefs.getBool(kEnabled, true);
 
@@ -35,10 +34,8 @@ class RelayNight {
   /// When it ends on a morning with no alarm.
   static int get untilMin => Prefs.getInt(kUntilMin, 9 * 60);
 
-  static DateTime? get morningAt {
-    final ms = Prefs.getInt(_kMorningMs, 0);
-    return ms == 0 ? null : DateTime.fromMillisecondsSinceEpoch(ms);
-  }
+  /// Shared with the night sync pause, like the start.
+  static DateTime? get morningAt => SyncSchedule.morningAt;
 
   /// The alarm fired, or the user said they are up, at [at]. Only ever moves
   /// forward: an old fire replayed from the band's flash changes nothing.
@@ -47,8 +44,8 @@ class RelayNight {
     // for a band clock running slightly ahead of the phone's.
     if (at.isAfter(DateTime.now().add(const Duration(minutes: 5)))) return;
     final ms = at.millisecondsSinceEpoch;
-    if (ms <= Prefs.getInt(_kMorningMs, 0)) return;
-    Prefs.setInt(_kMorningMs, ms);
+    if (ms <= Prefs.getInt(SyncSchedule.kMorningMs, 0)) return;
+    Prefs.setInt(SyncSchedule.kMorningMs, ms);
   }
 
   /// True while the relay must stay quiet.
@@ -77,8 +74,8 @@ class RelayNight {
   }
 }
 
-/// Pure decision. [morningAt] only counts when it lies in the current night:
-/// yesterday's alarm does not open tonight.
+/// Pure decision: the night sync pause's, but until the alarm itself, not a
+/// lead before it.
 @visibleForTesting
 bool relayNightQuiet({
   required DateTime now,
@@ -87,15 +84,13 @@ bool relayNightQuiet({
   DateTime? nextAlarm,
   DateTime? bedtime,
   DateTime? morningAt,
-}) {
-  final w = nightPauseWindow(
-    now: now,
-    fromMin: fromMin,
-    untilMin: untilMin,
-    leadMin: 0, // until the alarm itself, not a lead before it
-    nextAlarm: nextAlarm,
-    bedtime: bedtime,
-  );
-  if (now.isBefore(w.start) || !now.isBefore(w.end)) return false;
-  return morningAt == null || morningAt.isBefore(w.start);
-}
+}) =>
+    nightPauseActive(
+      now: now,
+      fromMin: fromMin,
+      untilMin: untilMin,
+      leadMin: 0,
+      nextAlarm: nextAlarm,
+      bedtime: bedtime,
+      morningAt: morningAt,
+    );

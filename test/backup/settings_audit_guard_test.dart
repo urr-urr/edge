@@ -186,6 +186,8 @@ const _indirectKeys = <String, List<String>>{
     'plus_sync_pause_from_min', 'plus_relay_until_min'],
   'lib/ui2/profile/band_notifications.dart:PhoneDnd.kExceptions': [
     'plus_relay_dnd_exceptions'],
+  'lib/notify/relay_night.dart:SyncSchedule.kMorningMs': [
+    'plus_relay_morning_ms'],
   'lib/ui2/profile/band_notifications.dart:RelayNight.kEnabled': [
     'plus_relay_night_quiet'],
   'lib/ui2/profile/settings.dart:WakeDaySteps.kEnabled': ['plus_steps_wake_day'],

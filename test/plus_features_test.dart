@@ -5,11 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/wake_day_steps.dart';
 import 'package:openstrap_edge/health/health_connect_steps.dart';
+import 'package:openstrap_edge/notify/relay_night.dart';
+import 'package:openstrap_edge/state/prefs.dart';
 import 'package:openstrap_edge/state/wake_guard.dart';
 import 'package:openstrap_edge/sync/bedtime_marks.dart';
 import 'package:openstrap_edge/sync/sync_policy.dart';
 import 'package:openstrap_edge/sync/sync_schedule.dart';
 import 'package:openstrap_edge/ui2/screens/night_timeline.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 int sec(DateTime d) => d.millisecondsSinceEpoch ~/ 1000;
 
@@ -32,7 +35,8 @@ void main() {
     const from = 23 * 60, until = 6 * 60, lead = 90;
     final alarm = DateTime(2026, 12, 1, 6, 30);
 
-    bool quiet(DateTime now, {DateTime? alarmAt, DateTime? bed}) =>
+    bool quiet(DateTime now,
+            {DateTime? alarmAt, DateTime? bed, DateTime? morning}) =>
         nightPauseActive(
           now: now,
           fromMin: from,
@@ -40,6 +44,7 @@ void main() {
           leadMin: lead,
           nextAlarm: alarmAt,
           bedtime: bed,
+          morningAt: morning,
         );
 
     test('quiet between the clock start and lead-before-alarm', () {
@@ -78,6 +83,37 @@ void main() {
           isFalse);
     });
 
+    test('up already: an alarm at noon does not bring it back', () {
+      final noon = DateTime(2026, 12, 1, 12), eight = DateTime(2026, 12, 1, 8);
+      expect(quiet(eight, alarmAt: noon, morning: alarm), isFalse);
+      // The morning before says nothing about this night.
+      expect(
+          quiet(DateTime(2026, 12, 1, 3),
+              alarmAt: alarm, morning: DateTime(2026, 11, 30, 6, 30)),
+          isTrue);
+    });
+
+    test('the same with what the app has stored', () async {
+      SharedPreferences.setMockInitialValues({SyncSchedule.kNightPause: true});
+      await Prefs.reload();
+      addTearDown(() async {
+        SyncSchedule.nextAlarm = null;
+        SharedPreferences.setMockInitialValues({});
+        await Prefs.reload();
+      });
+      final t = DateTime.now();
+      DateTime at(int h) => DateTime(t.year, t.month, t.day - 2, h);
+      SyncSchedule.nextAlarm = () => at(12);
+      expect(SyncSchedule.quietNow(at(8)), isTrue, reason: 'nobody is up yet');
+      expect(SyncSchedule.currentPause(at(8))?.end,
+          at(12).subtract(const Duration(minutes: lead)));
+      // The alarm at seven went off.
+      RelayNight.noteMorning(at(7));
+      expect(SyncSchedule.quietNow(at(8)), isFalse);
+      expect(SyncSchedule.currentPause(at(8)), isNull);
+      expect(SyncSchedule.quietNow(at(23)), isTrue, reason: 'the next night');
+    });
+
     test('an alarm inside the lead means no pause, not a negative one', () {
       final early = DateTime(2026, 11, 30, 23, 30);
       expect(quiet(DateTime(2026, 11, 30, 23, 10), alarmAt: early), isFalse);
@@ -85,7 +121,7 @@ void main() {
   });
 
   group('the next pause, as the settings say it', () {
-    tearDown(() => SyncSchedule.nextAlarm = null);
+    tearDown(() => SyncSchedule.nextAlarm = SyncSchedule.alarmAfter = null);
     // Friday noon; by default the pause runs 23:00-06:00 and 90 min of lead.
     final friday = DateTime(2026, 12, 4, 12);
 
@@ -101,6 +137,16 @@ void main() {
       final n = SyncSchedule.nextPause(friday);
       expect(n.end, DateTime(2026, 12, 5, 6));
       expect(n.byAlarm, isFalse);
+    });
+    test('one still due today does not hide tonight\'s', () {
+      // The band holds the next one only; the rest is in the app.
+      final set = [DateTime(2026, 12, 4, 14), DateTime(2026, 12, 5, 7)];
+      SyncSchedule.nextAlarm = () => set.first;
+      SyncSchedule.alarmAfter =
+          (t) => set.where((a) => a.isAfter(t)).firstOrNull;
+      final n = SyncSchedule.nextPause(friday);
+      expect(n.end, DateTime(2026, 12, 5, 5, 30));
+      expect(n.byAlarm, isTrue);
     });
     test('without an alarm, and after this one has begun', () {
       final n = SyncSchedule.nextPause(DateTime(2026, 12, 4, 23, 30));

@@ -11,11 +11,11 @@
 //   * whether opening the app pulls straight away;
 //   * a night pause: from a clock time (or from the "going to bed" tile,
 //     whichever comes first) until a lead time before the next alarm, or a
-//     fixed morning time when no alarm is set.
+//     fixed morning time when no alarm is set. Once an alarm went off, or you
+//     said you are up, the night is over: another alarm at noon does not bring
+//     the pause back.
 //
 // A manual sync (pull to refresh, the Sync button) always runs.
-
-import 'package:flutter/foundation.dart';
 
 import '../state/prefs.dart';
 import 'bedtime_marks.dart';
@@ -29,6 +29,9 @@ class SyncSchedule {
   static const String kPauseFromMin = 'plus_sync_pause_from_min';
   static const String kPauseLeadMin = 'plus_sync_pause_lead_min';
   static const String kPauseUntilMin = 'plus_sync_pause_until_min';
+
+  /// Written by RelayNight.noteMorning.
+  static const String kMorningMs = 'plus_relay_morning_ms';
 
   /// Upstream's own periodic floor. Choosing it changes nothing.
   static const int defaultIntervalMin = 15;
@@ -48,12 +51,31 @@ class SyncSchedule {
   /// The next armed alarm, supplied by AppState (null when none is armed).
   static DateTime? Function()? nextAlarm;
 
+  /// The first alarm set in the app after a given time, supplied by AppState.
+  /// The band holds only the next one, which may still be due today.
+  static DateTime? Function(DateTime after)? alarmAfter;
+
   static DateTime? _armed() {
     try {
       return nextAlarm?.call();
     } catch (_) {
       return null;
     }
+  }
+
+  static DateTime? _alarmAfter(DateTime t) {
+    try {
+      return alarmAfter?.call(t);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// When a night was last over: an alarm went off, or the user said they are
+  /// up.
+  static DateTime? get morningAt {
+    final ms = Prefs.getInt(kMorningMs, 0);
+    return ms == 0 ? null : DateTime.fromMillisecondsSinceEpoch(ms);
   }
 
   /// True when the night pause holds right now.
@@ -67,15 +89,16 @@ class SyncSchedule {
       leadMin: pauseLeadMin,
       nextAlarm: _armed(),
       bedtime: BedtimeMarks.latestBefore(t),
+      morningAt: morningAt,
     );
   }
 
   /// The pause window containing [now], or null. Exposed for the settings
   /// screen, which says until when it holds.
   static ({DateTime start, DateTime end})? currentPause([DateTime? now]) {
-    if (!nightPause) return null;
     final t = now ?? DateTime.now();
-    final w = nightPauseWindow(
+    if (!quietNow(t)) return null;
+    return nightPauseWindow(
       now: t,
       fromMin: pauseFromMin,
       untilMin: pauseUntilMin,
@@ -83,12 +106,10 @@ class SyncSchedule {
       nextAlarm: _armed(),
       bedtime: BedtimeMarks.latestBefore(t),
     );
-    if (t.isBefore(w.start) || !t.isBefore(w.end)) return null;
-    return w;
   }
 
-  /// The next pause still to begin, and whether the alarm is what ends it: the
-  /// one armed next can be days away (a weekend), and then it does not.
+  /// The next pause still to begin, and whether an alarm is what ends it: the
+  /// next one can be days away (a weekend), and then it does not.
   static ({DateTime start, DateTime end, bool byAlarm}) nextPause(
       [DateTime? now]) {
     final t = now ?? DateTime.now();
@@ -96,7 +117,7 @@ class SyncSchedule {
     if (!start.isAfter(t)) {
       start = _atMinute(DateTime(t.year, t.month, t.day + 1), pauseFromMin);
     }
-    final alarm = _armed();
+    final alarm = _alarmAfter(start) ?? _armed();
     final w = nightPauseWindow(
       now: start,
       fromMin: pauseFromMin,
@@ -172,7 +193,8 @@ DateTime _atMinute(DateTime day, int minuteOfDay) =>
   return (start: start, end: end);
 }
 
-@visibleForTesting
+/// Whether [now] is in that window and the night not over yet: [morningAt]
+/// counts when it lies in this night, yesterday's does not end tonight.
 bool nightPauseActive({
   required DateTime now,
   required int fromMin,
@@ -180,6 +202,7 @@ bool nightPauseActive({
   required int leadMin,
   DateTime? nextAlarm,
   DateTime? bedtime,
+  DateTime? morningAt,
 }) {
   final w = nightPauseWindow(
     now: now,
@@ -189,5 +212,6 @@ bool nightPauseActive({
     nextAlarm: nextAlarm,
     bedtime: bedtime,
   );
-  return !now.isBefore(w.start) && now.isBefore(w.end);
+  if (now.isBefore(w.start) || !now.isBefore(w.end)) return false;
+  return morningAt == null || morningAt.isBefore(w.start);
 }

@@ -4571,6 +4571,7 @@ class AppState extends ChangeNotifier {
       final e = alarmEpoch;
       return e == null ? null : DateTime.fromMillisecondsSinceEpoch(e * 1000);
     };
+    SyncSchedule.alarmAfter = (t) => nextAlarmHit(_alarms, t)?.at;
     // Live taps on the "Awake in the night" tile land in the night's record;
     // marks found at start-up (tapped while nothing was running) also
     // re-derive a night that was already analysed without them.
