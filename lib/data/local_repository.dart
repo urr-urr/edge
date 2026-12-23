@@ -164,6 +164,13 @@ abstract class LocalRepository {
       throw UnimplementedError('re-layer: getDaySleep');
   Future<Map<String, dynamic>> getDayTimeline(String date) =>
       throw UnimplementedError('re-layer: getDayTimeline');
+
+  /// Fork: [getDayTimeline] for the night that ended on [date], its signals
+  /// reaching back to [from] (epoch seconds, when the night began) where that
+  /// was the evening before: a day's curves start at midnight.
+  Future<Map<String, dynamic>> getNightTimeline(String date, {num? from}) =>
+      getDayTimeline(date);
+
   Future<Map<String, dynamic>> getDayStress(String date) =>
       throw UnimplementedError('re-layer: getDayStress');
   Future<Map<String, dynamic>> getDayHeart(String date) =>

@@ -416,7 +416,8 @@ class SleepData {
       } on UnimplementedError {
         // A repository without per-device nights: ours only.
       }
-      timeline = await repo.getDayTimeline(day);
+      timeline = await repo.getNightTimeline(day,
+          from: night['onset_ts'] as num?);
     } catch (_) {
       if (onSectionFailed == null) rethrow;
       signalsFailed = true;
@@ -2726,6 +2727,36 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
 
   // ── OVERNIGHT SIGNALS ─────────────────────────────────────────────────────
 
+  /// Fork: [columns] of a lane with the cut at [midnight] closed.
+  ///
+  /// A night over midnight is read from two days (evening_before.dart), and a
+  /// day's breathing line has its first value five minutes in. So up to ten
+  /// minutes lie between the last value of one day and the first of the next
+  /// though nothing is missing: the line is drawn across. Any longer pause
+  /// there is a real one and stays open, as everywhere else.
+  static List<double?> _acrossMidnight(List<double?> columns,
+      List<(int, double)> lane, (int, int) span, int? midnight) {
+    if (midnight == null || midnight <= span.$1 || midnight >= span.$2) {
+      return columns;
+    }
+    int? before, after;
+    for (final (t, _) in lane) {
+      if (t < span.$1 || t > span.$2) continue;
+      if (t < midnight) before = t;
+      if (t >= midnight) after ??= t;
+    }
+    if (before == null || after == null || after - before > 660) {
+      return columns;
+    }
+    int at(int t) => (_fracIn(t, span)! * (columns.length - 1)).round();
+    final from = at(before), to = at(after);
+    for (var i = from + 1; i < to; i++) {
+      columns[i] ??= columns[from]! +
+          (columns[to]! - columns[from]!) * (i - from) / (to - from);
+    }
+    return columns;
+  }
+
   Widget _overnight(BuildContext c, P p, SleepData d) {
     final loc = AppLocalizations.of(c);
     /// One lane as `(timestamp, value)`. The timestamp is the point — the
@@ -2845,10 +2876,11 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
         sum[i] += x;
         cnt[i]++;
       }
-      return [
+      return _acrossMidnight([
         for (var i = 0; i < cols; i++)
           cnt[i] == 0 ? null : sum[i] / cnt[i],
-      ];
+      ], v, (t0, t1), (d.timeline['day_start'] as num?)?.toInt(),
+      );
     }
 
     final series = <List<double?>>[], colors = <Color>[];

@@ -37,6 +37,8 @@ report problems with Edge+ here, not upstream.
   scored as soon as the band's record reaches that time, instead of "Sleeping…" for another hour.
 - **Quick Settings tiles.** "Going to bed" and "Awake in the night" record it as it happens.
 - **Did you go to bed at your usual time?** Next to the time you fell asleep, on the Sleep tab.
+- **The whole night in the charts.** Heart rate, HRV, breathing and skin temperature start when
+  your night does, not at midnight.
 - **Breathing rate and temperature on more nights.** Rough stretches no longer cost the whole
   night its breathing rate, and when a value is missing the app says why.
 

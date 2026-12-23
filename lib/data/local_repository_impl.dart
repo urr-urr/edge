@@ -41,6 +41,7 @@ import 'session_load.dart';
 import 'package:openstrap_analytics/onehz.dart' as ana;
 
 import 'day_label.dart';
+import 'evening_before.dart' show EveningBefore;
 import 'wake_day_steps.dart' show WakeDaySteps, WakeStepsDay;
 import 'db.dart';
 import 'json_fallback.dart' show crossdayInputFirstDateOf;
@@ -2267,6 +2268,12 @@ class LocalRepositoryImpl extends LocalRepository {
       'events': events,
     };
   }
+
+  @override
+  Future<Map<String, dynamic>> getNightTimeline(String date,
+          {num? from}) async =>
+      EveningBefore.join(await getDayTimeline(date),
+          from: from?.round(), bundleOf: _bundle);
 
   /// Local midnight (epoch sec) of a 'YYYY-MM-DD' date string.
   int _localMidnightSec(String ymd) => localDayStartSec(ymd) ?? 0;
