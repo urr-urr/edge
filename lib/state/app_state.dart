@@ -2778,15 +2778,27 @@ class AppState extends ChangeNotifier {
 
   Timer? _backToSleepTimer;
 
+  /// Fork: the alarm (epoch seconds) the running watch was started for.
+  int? _backToSleepFor;
+
+  @visibleForTesting
+  int? get debugBackToSleepFor =>
+      _backToSleepTimer == null ? null : _backToSleepFor;
+
   /// Watches the heart rate after the alarm fired. In memory only: a process
   /// killed inside the half hour just skips the check.
-  void _startBackToSleep(DateTime firedAt) {
+  void _startBackToSleep(DateTime firedAt, int? epoch) {
     // Fork: a smart-wake early buzz already started the watch at the real
     // wake-up; the band's fallback fire at the set time must not restart it
-    // with the baseline of someone who is up by then.
-    if (_backToSleepTimer != null && backToSleepEnabled) return;
+    // with the baseline of someone who is up by then. Another alarm does.
+    if (_backToSleepTimer != null &&
+        backToSleepEnabled &&
+        (epoch == null || epoch == _backToSleepFor)) {
+      return;
+    }
     _stopBackToSleep();
     if (!backToSleepEnabled) return;
+    _backToSleepFor = epoch;
     final watch = BackToSleepWatch(firedAt: firedAt);
     // The half hour after an alarm is the one stretch where the HR stream must
     // stay on with the app closed, so hold it for exactly that long.
@@ -7868,7 +7880,7 @@ class AppState extends ChangeNotifier {
       // Fork: the early buzz is the wake-up, so the guard starts here; the
       // band's fallback fire at the set time is then ignored once you are up.
       unawaited(_wakeGuard.start(DateTime.now(), firedEpochSec: epoch));
-      _startBackToSleep(DateTime.now());
+      _startBackToSleep(DateTime.now(), epoch);
     } catch (e) {
       _log('[smart-wake] check failed (fallback alarm is unaffected): $e');
     }
@@ -8505,7 +8517,7 @@ class AppState extends ChangeNotifier {
         // Upstream's "back to sleep" watch (off by default). With the fork's
         // wake guard on as well, it only buzzes once the guard has stopped —
         // see [_startBackToSleep].
-        _startBackToSleep(_alarmFiredAt!);
+        _startBackToSleep(_alarmFiredAt!, _savedAlarm ?? device.alarmEpoch);
         // A one-shot alarm is SPENT the moment it fires. This used to only log
         // + notify, so `alarmEpoch` kept returning the past epoch across
         // relaunches (_init reloads `alarm_epoch`) and Profile's "Smart alarm"

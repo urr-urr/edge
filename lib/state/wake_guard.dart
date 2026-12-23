@@ -125,10 +125,10 @@ class WakeGuard {
   bool _phoneAlarmSeen = false;
   bool _ticking = false;
 
-  /// When the user was last seen awake (pulse, Stop, "I am awake"). A second
-  /// fire the same morning — smart wake buzzes early and the band's own alarm
-  /// still goes at the set time as its fallback — must not start it all over.
+  /// When the user was last seen awake (pulse, Stop, "I am awake").
   DateTime? _awakeAt;
+
+  /// How long that answers for a fire that does not say which alarm it was.
   static const Duration _awakeHolds = Duration(minutes: 90);
 
   /// The armed alarm (epoch seconds) this run belongs to. After a smart-wake
@@ -138,23 +138,42 @@ class WakeGuard {
 
   bool get active => _timer != null;
 
-  /// The strap alarm fired at [firedAt]. Starts the guard (a second call while
-  /// running is ignored) and moves the phone alarm to [backupMin] after the
-  /// real fire time.
+  /// Whether the user is up for the alarm that fired, so that it must not start
+  /// all over: seen awake for this very one (smart wake buzzes early, and the
+  /// band's own alarm still goes at the set time as its fallback; kept on disk,
+  /// the app may have been restarted in between), or at all since its time (its
+  /// phone alarm was stopped before the band got to report it).
+  ///
+  /// Up before its time says nothing: another alarm the same morning is there
+  /// for falling asleep again after the last one.
+  bool _upFor(int? epochSec, DateTime now) {
+    if (WakeBackup.awakeFor(epochSec)) return true;
+    final awake = _awakeAt;
+    if (awake == null) return false;
+    return epochSec == null
+        ? now.difference(awake) < _awakeHolds
+        : awake.millisecondsSinceEpoch ~/ 1000 >= epochSec;
+  }
+
+  /// The strap alarm fired at [firedAt]. Starts the guard and moves the phone
+  /// alarm to [backupMin] after the real fire time. While the guard runs, the
+  /// same alarm once more is ignored.
   Future<void> start(DateTime firedAt, {int? firedEpochSec}) async {
     if (!WakeSettings.enabled) return;
-    if (active) return;
     final now = _now();
-    final awake = _awakeAt;
-    // Up for this very alarm (kept on disk: the app may have been restarted
-    // between a smart-wake early buzz and the band's fallback at the set time).
-    final upForIt = WakeBackup.awakeFor(firedEpochSec);
-    if (upForIt || (awake != null && now.difference(awake) < _awakeHolds)) {
-      // Already up this morning: drop the pre-armed phone alarm for this
-      // fire too, and leave the band's buzz at that.
+    if (active) {
+      // Another alarm while the band still buzzes for the last one: it goes on
+      // for this one, for its full time. Its phone alarm is set ahead already.
+      if (firedEpochSec != null && firedEpochSec != _epoch) {
+        _epoch = firedEpochSec;
+        _startedAt = now;
+      }
+      return;
+    }
+    if (_upFor(firedEpochSec, now)) {
+      // Drop its phone alarm too, and leave the band's buzz at that.
       await WakeBackup.cancelUpcomingFor(firedEpochSec, firedAt, _notify);
-      log('[wake] fire ignored — awake since '
-          '${awake ?? 'earlier for this alarm'}');
+      log('[wake] fire ignored — already up for it');
       return;
     }
     _startedAt = now;
@@ -220,6 +239,10 @@ class WakeGuard {
       }
     }
   }
+
+  /// One look of the timer, for tests with a clock of their own.
+  @visibleForTesting
+  Future<void> debugTick() => _onTick();
 
   Future<void> _onTick() async {
     if (_ticking || !active) return;
@@ -379,22 +402,19 @@ class WakeBackup {
   static DateTime testTime() =>
       DateTime.now().add(const Duration(seconds: 10));
 
-  /// The band alarm for [epochSec] fired (at [firedAt]): drop its pre-armed
-  /// phone alarm, which the guard replaces with one timed from the real fire.
-  /// Smart wake fires up to an hour early, so a missing or mismatched epoch is
-  /// matched by time instead. Only that one goes: with a second alarm the same
-  /// morning, the one still to come keeps its phone alarm.
+  /// The band alarm for [epochSec] fired: drop its pre-armed phone alarm, which
+  /// the guard replaces with one timed from the real fire. Without [epochSec]
+  /// it is the alarm whose time [firedAt] is, give or take half a minute.
+  ///
+  /// Only that one goes, and none if it is gone already: it may be reported
+  /// twice, and another alarm the same morning keeps its own. Alarms are set to
+  /// the minute, so half a minute never reaches the next one.
   static Future<void> cancelUpcomingFor(
       int? epochSec, DateTime firedAt, NotificationService n) async {
-    final firedSec = firedAt.millisecondsSinceEpoch ~/ 1000;
-    int off(_Armed a) =>
-        a.epoch == epochSec ? -1 : (a.epoch - firedSec).abs();
-    _Armed? hit;
+    final at = epochSec ?? firedAt.millisecondsSinceEpoch ~/ 1000;
     for (final a in _armed()) {
-      if (off(a) > 2 * 3600) continue;
-      if (hit == null || off(a) < off(hit)) hit = a;
+      if ((a.epoch - at).abs() < 30) await _callOff(a, n);
     }
-    if (hit != null) await _callOff(hit, n);
   }
 
   /// Cancel the phone alarms whose band alarm time has passed — the guard

@@ -47,11 +47,18 @@ class _FakeNotify implements NotificationService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-WakeGuard _guard(_FakeNotify n) => WakeGuard(
+WakeGuard _guard(
+  _FakeNotify n, {
+  DateTime Function()? clock,
+  void Function(int)? onAwakeFor,
+}) =>
+    WakeGuard(
       buzz: () async => true,
       liveHr: () => null,
       onActiveChanged: (_) {},
       log: (_) {},
+      onAwakeFor: onAwakeFor,
+      clock: clock,
       notifications: n,
     );
 
@@ -161,14 +168,7 @@ void main() {
       () async {
     final n = _FakeNotify();
     final seen = <int>[];
-    final guard = WakeGuard(
-      buzz: () async => true,
-      liveHr: () => null,
-      onActiveChanged: (_) {},
-      log: (_) {},
-      onAwakeFor: seen.add,
-      notifications: n,
-    );
+    final guard = _guard(n, onAwakeFor: seen.add);
     final now = DateTime.now();
     final epoch = _sec(now.add(const Duration(minutes: 20)));
     await guard.start(now, firedEpochSec: epoch);
@@ -224,7 +224,13 @@ void main() {
 
     test('a buzz without its alarm time takes the nearest one', () async {
       final (:n, :due, :next) = await morning();
-      await WakeBackup.cancelUpcomingFor(null, DateTime.now(), n);
+      DateTime at(int sec) => DateTime.fromMillisecondsSinceEpoch(sec * 1000);
+      // The band's clock is a few seconds off.
+      await WakeBackup.cancelUpcomingFor(null, at(due + 9), n);
+      expect(n.scheduled.keys, [b]);
+      // Told once more: the next alarm is not meant.
+      await WakeBackup.cancelUpcomingFor(null, at(due + 9), n);
+      await WakeBackup.cancelUpcomingFor(due, at(due), n);
       expect(n.scheduled.keys, [b]);
     });
 
@@ -361,6 +367,101 @@ void main() {
       await WakeBackup.reconcile([t], notifications: n);
       expect(n.scheduled, {2902: rings(t)});
       await WakeBackup.reconcile(const [], notifications: n);
+      expect(n.scheduled, isEmpty);
+    });
+  });
+
+  // The second is there for falling asleep again after the first. Being up for
+  // the first used to answer for every alarm of the next ninety minutes: the
+  // band buzzed once, nothing followed, and the phone alarm was called off.
+  group('a second alarm twenty minutes later', () {
+    late _FakeNotify n;
+    late int first, second;
+    late DateTime now;
+    late List<int> upFor;
+    late WakeGuard guard;
+    DateTime at(int sec) => DateTime.fromMillisecondsSinceEpoch(sec * 1000);
+
+    setUp(() async {
+      n = _FakeNotify();
+      second = _sec(DateTime.now()) + 600;
+      first = second - 1200;
+      now = at(first);
+      upFor = [];
+      guard = _guard(n, clock: () => now, onAwakeFor: upFor.add);
+      await WakeBackup.reconcile([second], notifications: n);
+    });
+    // Its timer must not outlive the test.
+    tearDown(() => guard.stop('test over', awake: false));
+
+    final backup = NotificationService.idWakeBackup;
+    DateTime rings(int epoch) => at(epoch + 120);
+
+    test('up for the first: the second wakes in full', () async {
+      await guard.start(now, firedEpochSec: first);
+      now = at(first + 180);
+      await guard.stop('stopped from the phone alarm');
+      expect(n.scheduled.values, [rings(second)]);
+
+      now = at(second);
+      await guard.start(now, firedEpochSec: second);
+      expect(guard.active, isTrue);
+      expect(n.scheduled, {backup: rings(second)});
+    });
+
+    test('so does smart wake, early for the second', () async {
+      await guard.start(now, firedEpochSec: first);
+      now = at(first + 60);
+      await guard.stop('awake');
+      now = at(second - 600);
+      await guard.start(now, firedEpochSec: second);
+      expect(guard.active, isTrue);
+      expect(n.scheduled, {backup: rings(second - 600)});
+      // Up now: nothing more at its set time.
+      now = at(second - 540);
+      await guard.stop('awake');
+      now = at(second);
+      await guard.start(now, firedEpochSec: second);
+      expect(guard.active, isFalse);
+      expect(n.scheduled, isEmpty);
+      expect(upFor, [first, second]);
+    });
+
+    test('the first reported late, already stopped on the phone: over', () async {
+      // The band was out of reach at its time.
+      now = at(first + 180);
+      await guard.stop('stopped from the phone alarm');
+      now = at(first + 300);
+      await guard.start(at(first), firedEpochSec: first);
+      expect(guard.active, isFalse);
+      // The same from a band that no longer knows which alarm it was.
+      await guard.start(at(first), firedEpochSec: null);
+      expect(guard.active, isFalse);
+      expect(n.scheduled.values, [rings(second)]);
+    });
+
+    test('the band still buzzes for the first: full time for the second too',
+        () async {
+      await guard.start(now, firedEpochSec: first);
+      now = at(second - 60);
+      await guard.start(now, firedEpochSec: second);
+      // The first one's twenty minutes are over, the second one's are not.
+      now = at(second + 60);
+      await guard.debugTick();
+      expect(guard.active, isTrue);
+      now = at(second + 1140);
+      await guard.debugTick();
+      expect(guard.active, isFalse);
+      expect(n.scheduled.values, contains(rings(second)),
+          reason: 'giving up is not being awake');
+    });
+
+    test('up while the band buzzes for both: up for the second', () async {
+      await guard.start(now, firedEpochSec: first);
+      now = at(second - 600);
+      await guard.start(now, firedEpochSec: second);
+      await guard.stop('awake');
+      expect(upFor, [second]);
       expect(n.scheduled, isEmpty);
     });
   });

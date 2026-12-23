@@ -391,7 +391,8 @@ class NotificationService {
     if (isWakeId(r.id)) {
       if (r.actionId == wakeStopAction) {
         try {
-          onWakeStopped?.call();
+          // Trying the alarm out says nothing about being up.
+          if (r.id != idWakeTest) onWakeStopped?.call();
         } catch (_) {}
         unawaited(cancel(r.id!));
         return;

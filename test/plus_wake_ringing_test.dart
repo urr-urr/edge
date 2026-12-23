@@ -112,6 +112,13 @@ void main() {
       expect((stopped, opened), (1, 0));
     });
 
+    test('that of the test alarm says nothing about being up', () async {
+      await report(NotificationService.idWakeTest,
+          action: NotificationService.wakeStopAction);
+      expect(cancelled, [NotificationService.idWakeTest]);
+      expect((stopped, opened), (0, 0));
+    });
+
     test('any other notification still opens its page', () async {
       final routes = <String>[];
       final sub = NotificationService.instance.taps.listen(routes.add);

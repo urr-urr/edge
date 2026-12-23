@@ -6,6 +6,8 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/notify/notification_center.dart';
+import 'package:openstrap_edge/notify/notification_event.dart';
 import 'package:openstrap_edge/notify/notification_service.dart';
 import 'package:openstrap_edge/state/alarm_schedule.dart';
 import 'package:openstrap_edge/state/alarm_skip.dart';
@@ -178,5 +180,49 @@ void main() {
     await settle();
     expect(phone.cancelled, isEmpty);
     expect(phone.set, isEmpty);
+  });
+
+  group('in reach, the band plays two alarms one after the other', () {
+    final sink = NotificationCenter.instance.presentSink;
+    setUp(() => NotificationCenter.instance.presentSink =
+        (NotificationEvent e, {bool allowPermissionPrompt = true}) async =>
+            true);
+    tearDown(() => NotificationCenter.instance.presentSink = sink);
+
+    /// The band reports that its alarm for [fromNow] seconds from now went
+    /// off. Returns the alarm's time.
+    Future<int> fires(int fromNow) async {
+      final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000 + fromNow;
+      app.device.alarmEpoch = epoch;
+      app.debugHandleAlarmEvent(57, tsSec: epoch);
+      await pumpEventQueue();
+      return epoch;
+    }
+
+    test('up for the first: the second wakes in full all the same', () async {
+      await fires(-60);
+      expect(app.wakeGuardActive, isTrue);
+      await app.stopWakeGuard();
+      expect(app.wakeGuardActive, isFalse);
+      expect(phone.set, isEmpty);
+
+      // Its clock is two seconds ahead of the phone's.
+      final second = await fires(2);
+      expect(app.wakeGuardActive, isTrue);
+      expect(phone.set.values,
+          [DateTime.fromMillisecondsSinceEpoch((second + 120) * 1000)]);
+    });
+
+    test('"Buzz again when my pulse drops" watches over the later one',
+        () async {
+      await app.setBackToSleepEnabled(true);
+      final first = await fires(-60);
+      expect(app.debugBackToSleepFor, first);
+      final second = await fires(2);
+      expect(app.debugBackToSleepFor, second);
+      // Reported once more, when the band no longer knows which one it was.
+      app.debugHandleAlarmEvent(57);
+      expect(app.debugBackToSleepFor, second);
+    });
   });
 }
