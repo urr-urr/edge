@@ -268,7 +268,7 @@ void main() {
     final payload = (jsonDecode(utf8.decode(state.sublist(32))) as Map)
         .cast<String, Object?>();
     expect(payload['v'], nightCheckpointFormat,
-        reason: 'RSA v3 and closed-bin states require the new format');
+        reason: 'RSA v4 and closed-bin states require the new format');
     expect(payload['night'], isNotNull, reason: 'fixture supplies a settled RR night');
     expect(payload['cardio'], isNotNull);
     // Inspect the actual worker-emitted inner checkpoint. In #99 capped
@@ -277,7 +277,7 @@ void main() {
     final tag = night['tag'] as Map;
     final corrector = (night['corrector'] as Map).cast<String, dynamic>();
     expect(corrector['version'], 2);
-    expect((night['rsa'] as Map)['version'], 3);
+    expect((night['rsa'] as Map)['version'], 4);
     expect((night['rsa_bins'] as Map)['v'], 2);
     expect(corrector['type'], 'RrCorrector');
     expect(corrector['maxArtifactRun'], 32);

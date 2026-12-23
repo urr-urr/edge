@@ -6,7 +6,7 @@ publish_to: 'none'
 # Watch App" targets in ios/Runner.xcodeproj/project.pbxproj — they aren't wired
 # to FLUTTER_BUILD_NAME/FLUTTER_BUILD_NUMBER. See guides/IOS_INSTALLATION.md
 # "Version Numbers".
-version: 0.13.0-plus.17+100
+version: 0.13.0-plus.18+101
 
 environment:
   sdk: ^3.11.4
@@ -561,7 +561,13 @@ dependencies:
       # (#122), the low-hr rmssd second look (#114), and the vo2max standing
       # figure, fitness age and running-pace-only estimate (#124-#126), which
       # were pinned alone at 7541a54 until the sleep changes shipped with them.
-      ref: e3836c21cf677ec6610123b387a362be41088505
+      #
+      # Fork: analytics main @ 856a1f2 (12 Dec 2026), for kAlgoVersion 148 of
+      # the fork: the measured settle band for the WHOOP 4.0's temperature
+      # (#123), a breathing rate for nights with a low sleeping heart rate
+      # (#127), and the faster Lomb-Scargle both read (#115, #128). A merge
+      # with OpenStrap/edge takes the newer pin of the two.
+      ref: 856a1f2e18a5f6df6ef6260b0cb824a947bec9e9
 
   # BLE — flutter_blue_plus is the maintained cross-platform GATT client.
   flutter_blue_plus: ^1.36.8

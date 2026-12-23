@@ -3,6 +3,7 @@
 // can reach, and every tap target clears 44 pt. Filled the way they are in use,
 // in both languages — German is the longer one.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ import 'package:openstrap_edge/state/alarm_skip.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/state/band_timers.dart';
 import 'package:openstrap_edge/state/clock_format.dart' show formatClockOf;
+import 'package:openstrap_edge/state/night_queue.dart';
 import 'package:openstrap_edge/state/prefs.dart';
 import 'package:openstrap_edge/state/smart_wake_need.dart';
 import 'package:openstrap_edge/state/wake_guard.dart';
@@ -33,6 +35,7 @@ import 'package:openstrap_edge/ui2/screens/action_effects.dart';
 import 'package:openstrap_edge/ui2/screens/band_timers.dart';
 import 'package:openstrap_edge/ui2/screens/day_check_in.dart';
 import 'package:openstrap_edge/ui2/screens/night_edit.dart';
+import 'package:openstrap_edge/ui2/screens/stress_explained.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
@@ -43,12 +46,26 @@ import 'support/bundled_fonts.dart';
 
 /// Woken a moment ago, so the alarm screen shows all it has.
 class _App extends AppState {
-  _App() : super.forTesting();
+  _App() : super.forTesting() {
+    nights
+      ..add(_notAnalysed)
+      ..add(_beingAnalysed);
+  }
   @override
   bool get wakeGuardActive => true;
+
+  late final _queue = NightQueue(
+      analyse: (day) =>
+          day == _notAnalysed ? Future.value(false) : Completer<bool>().future,
+      log: (_) {});
+  @override
+  NightQueue get nights => _queue;
 }
 
 const _night = '2026-12-17';
+
+/// Saved nights without an analysis: it failed, or is still to come.
+const _notAnalysed = '2026-12-18', _beingAnalysed = '2026-12-19';
 int _at(int h, int m, [int d = 17]) =>
     DateTime(2026, 12, d, h, m).millisecondsSinceEpoch ~/ 1000;
 
@@ -209,7 +226,7 @@ void main() {
   final asleep = formatClockOf(DateTime(2026, 12, 16, 23, 20));
   // Each with something of its own to show, so an empty one does not pass.
   const habit = 'Zehn Minuten Meditation vor dem Schlafengehen';
-  final screens = <String, (Widget Function(), String)>{
+  final screens = <String, (Widget Function(), Pattern)>{
     'timers': (() => const BandTimersScreen(), 'Wäsche'),
     'timers on Today': (() => card(const BandTimerHomeSection()), 'Wäsche'),
     'a routine': (
@@ -232,9 +249,21 @@ void main() {
       habit
     ),
     'night': (() => card(NightTimelineCard(_hypnogram, day: _night)), asleep),
+    'night being analysed': (
+      () => card(NightTimelineCard(_hypnogram, day: _beingAnalysed)),
+      RegExp('in the background|im Hintergrund')
+    ),
+    'night not analysed': (
+      () => card(NightTimelineCard(_hypnogram, day: _notAnalysed)),
+      RegExp('Try again|Erneut versuchen')
+    ),
     'night editor': (
       () => NightEditScreen(day: _night, initial: _entry, hasRecord: true),
       asleep
+    ),
+    'stress explained': (
+      () => card(const StressExplained()),
+      RegExp('What this number means|Was die Zahl bedeutet')
     ),
   };
 

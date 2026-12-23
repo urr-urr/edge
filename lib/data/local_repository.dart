@@ -89,7 +89,8 @@ abstract class LocalRepository {
   ///
   /// Fork: `asleep_ts: int?` is when the night was fallen asleep (the user's
   /// own entry, else the first staged sleep); `onset_ts` is only where the
-  /// window starts, which is the bedtime on a night the user set.
+  /// window starts, which is the bedtime on a night the user set. `bed_ts:
+  /// int?` is when the user went to bed, null on a night they never said.
   ///
   /// [before] keeps only days strictly earlier than that 'YYYY-MM-DD' label.
   Future<List<Map<String, dynamic>>> sleepWindows(

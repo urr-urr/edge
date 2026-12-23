@@ -15,14 +15,16 @@
 // actually there gets the last word.
 //
 // AN EDIT IS A RECOMPUTE, NOT A REDRAW. Nap minutes are subtracted from sleep
-// need and sleep debt, so every write here forces the day to derive again —
-// the same machinery a sleep-window correction uses, and the engine
-// force-includes nap-edit days even when they are finalized.
+// need and sleep debt, so every write here queues the day for a review: the
+// day's own naps are rewritten at once, what is summed from them follows when
+// no other analysis is running.
 //
 // WHAT IS DELIBERATELY NOT HERE: no stages. A 30-minute nap holds no complete
 // cycle, the stager says nothing about one, and a logged nap is a REPORT, not
 // an estimate — it gets no confidence, because dressing it in the detector's
 // scale would imply it was inferred.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -124,12 +126,9 @@ class _NapsScreenState extends State<NapsScreen> {
     _load();
   }
 
-  /// False when a read threw — a busy or locked database is enough. [_edit]
-  /// needs that answer: comparing against a list that was never re-read would
-  /// call a stale screen the engine's verdict.
-  Future<bool> _load() async {
+  Future<void> _load() async {
     final repo = repoOf(context);
-    if (repo == null) return true;
+    if (repo == null) return;
     final token = ++_loadToken;
     try {
       final d = await NapsData.load(repo, want: _day);
@@ -139,10 +138,8 @@ class _NapsScreenState extends State<NapsScreen> {
           _loadFailed = false;
         });
       }
-      return true;
     } catch (_) {
       if (mounted && token == _loadToken) setState(() => _loadFailed = true);
-      return false;
     }
   }
 
@@ -163,46 +160,45 @@ class _NapsScreenState extends State<NapsScreen> {
     _load();
   }
 
-  /// Write, force the day to derive again, then reload from what the engine
-  /// produced — never from what this screen assumed. The re-derive catches its
-  /// own throw and returns early when another one is already running, so an
-  /// edit that changed nothing on disk is indistinguishable from one that
-  /// worked unless the screen checks, which is what the comparison below is.
-  Future<void> _edit(Future<void> Function() write) async {
+  /// Write, put the edit into the stored day, then reload from what that
+  /// produced — never from what this screen assumed. Fork: sleep need, debt
+  /// and trends follow on their own. Waiting for them here kept every button
+  /// on this screen dead for up to 90 s while another analysis was running.
+  Future<void> _edit(String day, Future<void> Function() write) async {
     if (_busy) return;
-    // Read BEFORE the first await: the re-derive is the second half of every
+    // Read BEFORE the first await: the review is the second half of every
     // edit, and reaching back through `context` for it after the write has
     // already suspended is exactly the disposed-widget case.
     final app = context.read<AppState>();
+    final l = AppLocalizations.of(context);
     setState(() {
       _busy = true;
       _failed = null;
     });
-    final before = _d?.naps.map((n) => n['start']).toList();
     String? failed;
+    var stored = false;
     try {
       await write();
-      await app.reanalyzeForNapEdit();
+      stored = true;
+      await LocalDb.applyPendingActivityReviews(day: day);
     } catch (e) {
-      failed = '$e';
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-    final reloaded = mounted && await _load();
-    if (!mounted) return;
-    final after = _d?.naps.map((n) => n['start']).toList();
-    // A reload that threw left `_d` as the pre-edit list, so before == after
-    // says nothing about the edit; the read-failed card covers that case.
-    if (failed != null || (reloaded && '$before' == '$after')) {
-      final l = AppLocalizations.of(context);
-      setState(() => _failed = failed ??
-          l?.napsNotReanalysed ??
+      failed = !stored
+          ? '$e'
+          : l?.napsNotReanalysed ??
               'The day was not re-analysed — another analysis was already '
-                  'running. Your edit is saved and will apply next time.');
+                  'running. Your edit is saved and will apply next time.';
     }
+    if (stored) unawaited(app.refreshActivityReviews());
+    if (mounted) await _load();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _failed = failed;
+    });
   }
 
-  Future<void> _remove(String day, Map<String, dynamic> nap) => _edit(() async {
+  Future<void> _remove(String day, Map<String, dynamic> nap) =>
+      _edit(day, () async {
         // DB edit + Health delete in one critical section, so a concurrently
         // running per-day export cannot write this nap back after the delete.
         await HealthNapExporter.shared.synchronized(() async {
@@ -226,7 +222,7 @@ class _NapsScreenState extends State<NapsScreen> {
         });
       });
 
-  Future<void> _restore(String day, int start) => _edit(() async {
+  Future<void> _restore(String day, int start) => _edit(day, () async {
         await HealthNapExporter.shared.synchronized(() async {
           await LocalDb.deleteNapEdit(day, start);
           // "Put it back" restores the row as 'confirmed' — re-export it.
@@ -292,7 +288,7 @@ class _NapsScreenState extends State<NapsScreen> {
       return;
     }
     if (!mounted) return;
-    await _edit(() async {
+    await _edit(day, () async {
       await HealthNapExporter.shared.synchronized(() async {
         await LocalDb.putNapEdit(
             dayId: day, startTs: s, endTs: e, source: 'manual');

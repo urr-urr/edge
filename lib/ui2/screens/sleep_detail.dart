@@ -23,12 +23,14 @@ import 'package:provider/provider.dart';
 import '../../compute/vendor_sleep.dart' show vendorStagesReported;
 import '../../data/day_label.dart';
 import '../../data/local_repository.dart';
+import '../../data/night_log.dart' show NightLog;
 import '../../l10n/app_localizations.dart';
 import '../../l10n/decimal_text.dart';
 import '../../state/app_state.dart';
 import '../../state/locale_controller.dart';
 import '../../state/prefs.dart';
 import '../../state/vitals_only.dart';
+import '../../sync/bedtime_marks.dart';
 import '../../models/metric.dart';
 import '../profile/devices.dart' show DeviceFilter;
 import '../profile/profile.dart' show ProfileAvatar;
@@ -243,6 +245,9 @@ class SleepData {
   final List<double> tstHistory, deepHistory, effHistory;
   final List<int> onsetHistory;
 
+  /// Fork: when you went to BED on the nights before, where you said so.
+  final List<int> bedHistory;
+
   /// The shape of last night, as the pipeline published it to `metric_series`.
   /// Not recomputed here: `_sleepRuns` in `onehz_pipeline.dart` owns where a run
   /// ends, and a second definition on this screen is how the hypnogram and the
@@ -267,6 +272,7 @@ class SleepData {
     this.deepHistory = const [],
     this.effHistory = const [],
     this.onsetHistory = const [],
+    this.bedHistory = const [],
     this.unobservedMin,
     this.awakenings,
     this.longestSleepMin,
@@ -426,6 +432,10 @@ class SleepData {
       for (final w in wins.reversed)
         if (w['asleep_ts'] ?? w['onset_ts'] case final num t) t.round(),
     ];
+    final beds = <int>[
+      for (final w in wins.reversed)
+        if (w['bed_ts'] case final num t) t.round(),
+    ];
 
     return SleepData(
       day: day,
@@ -441,6 +451,7 @@ class SleepData {
       deepHistory: deep,
       effHistory: eff,
       onsetHistory: onsets,
+      bedHistory: beds,
       unobservedMin: unobserved,
       awakenings: wakeups,
       longestSleepMin: longest,
@@ -624,8 +635,13 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
       _loading = false;
       return;
     }
+    _said.addListener(_load);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
+
+  /// Fork: an entry saved or a tile tapped moves what "Against your usual"
+  /// says about going to bed and falling asleep, with or without a re-analysis.
+  final _said = Listenable.merge([NightLog.revision, BedtimeMarks.revision]);
 
   /// Settings › Vitals only flipped: reword the duration row now.
   void _onNoScores() {
@@ -635,6 +651,7 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
   @override
   void dispose() {
     VitalsOnlyMode.instance.removeListener(_onNoScores);
+    _said.removeListener(_load);
     super.dispose();
   }
 
@@ -2268,20 +2285,44 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
     // yourself the window starts when you went to BED, and this row asks when
     // you fell asleep.
     final onset = ((n['asleep_ts'] ?? n['onset_ts']) as num?)?.round();
+    _Compare timing(String label, int at, List<int> before) => _Compare(
+          label: label,
+          value: clockOfTs(at),
+          tonight: 0,
+          history: [for (final o in before) _relMinutes(o, at)],
+          color: C.purple,
+          low: l?.sleepDetailEarlierThanUsual ?? 'earlier than usual',
+          high: l?.sleepDetailLaterThanUsual ?? 'later than usual',
+          fmt: (v) => clockOfTs(at + (v * 60).round()),
+          dfmt: (v) => hm(v),
+        );
+    // Fork: and when you went to bed, which only you can say. Without it the
+    // row says how to have it next time, not the band's guess.
+    final bed = (n['bed_ts'] as num?)?.round();
+    final askBed = tr(c, 'Did you go to bed at your usual time?',
+        'Bist du zur üblichen Zeit ins Bett gegangen?');
+    if (bed != null) {
+      rows.add(timing(askBed, bed, d.bedHistory));
+    } else if (onset != null) {
+      rows.add(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(askBed, style: F.body.copyWith(color: p.ink)),
+        const SizedBox(height: S.x1),
+        Text(
+            tr(
+                c,
+                'No bedtime for this night. Tap the "Going to bed" tile in the '
+                    'evening, or enter it above under "How the night went".',
+                'Für diese Nacht fehlt die Zeit. Tippe abends auf die Kachel '
+                    '„Ich gehe schlafen“ oder trag sie oben unter „Ablauf der '
+                    'Nacht“ ein.'),
+            style: F.over.copyWith(color: p.ink3, height: 1.5)),
+      ]));
+    }
     if (onset != null && d.onsetHistory.isNotEmpty) {
-      final rel = [for (final o in d.onsetHistory) _relMinutes(o, onset)];
-      rows.add(_Compare(
-        label: l?.sleepDetailAskOnTime ??
-            'Did you fall asleep at your usual time?',
-        value: clockOfTs(onset),
-        tonight: 0,
-        history: rel,
-        color: C.purple,
-        low: l?.sleepDetailEarlierThanUsual ?? 'earlier than usual',
-        high: l?.sleepDetailLaterThanUsual ?? 'later than usual',
-        fmt: (v) => clockOfTs(onset + (v * 60).round()),
-        dfmt: (v) => hm(v),
-      ));
+      rows.add(timing(
+          l?.sleepDetailAskOnTime ?? 'Did you fall asleep at your usual time?',
+          onset,
+          d.onsetHistory));
     }
 
     final have = [

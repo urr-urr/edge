@@ -20,6 +20,8 @@ class BedtimeMarks {
   /// nudge when the engine is alive.
   static List<DateTime> _marks = const [];
   static List<DateTime> get marks => _marks;
+  @visibleForTesting
+  static set debugMarks(List<DateTime> v) => _marks = v;
 
   /// Bumped whenever the marks change, so a screen showing the night can
   /// re-read without polling.

@@ -43,6 +43,7 @@ import 'cycle_screen.dart';
 import 'home_screen.dart'
     show
         envValue,
+        go,
         hm,
         metricOf,
         staleInsightsCard,
@@ -51,7 +52,7 @@ import 'home_screen.dart'
         weekdayShortName;
 import 'journal_compose.dart';
 import 'start_card.dart';
-import 'metric_detail.dart' show DayNav, detailScaffold;
+import 'metric_detail.dart' show DayNav, MetricDetail, detailScaffold;
 
 class WellnessScreen extends StatefulWidget {
   /// Only the sleep plan (need, debt, bedtime, what charged and drained you),
@@ -655,6 +656,9 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                       'Stress is read from beat timing while you were resting '
                           'overnight, and last night produced no reading.',
                   icon: LucideIcons.activity,
+                  fix: tr(c, 'What stress means here',
+                      'Was Stress hier bedeutet'),
+                  onFix: () => go(c, const MetricDetail('stress')),
                 )
               : SignalCard(
                   LucideIcons.activity,
@@ -663,6 +667,10 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                   score.round().toString(),
                   unit: '/100',
                   sub: (level ?? '').toUpperCase(),
+                  // Fork: to its history and to what the number means.
+                  onTap: () => go(c, const MetricDetail('stress')),
+                  trailing: Icon(LucideIcons.chevronRight,
+                      size: 18, color: P.of(c).ink3),
                 ),
         ),
       ],

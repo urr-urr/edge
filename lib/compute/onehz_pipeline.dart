@@ -26,6 +26,7 @@ import 'dart:typed_data';
 
 import 'package:openstrap_analytics/onehz.dart';
 
+import 'clear_breathing.dart';
 // Pure value helper only — no DB, no IO, no Flutter binding — so importing it
 // does not compromise this file's isolate safety. It is here so the sex
 // normalisation has ONE definition across the pipeline and the coordinator
@@ -78,13 +79,19 @@ String needInputNote(String name, {num? have, num? need}) =>
 /// Why skin-temp z is absent. [nightHasTemp] is true when tonight's temperature
 /// was recorded, false when it was not, null when that cannot be told.
 ///
-/// A thin baseline is a baseline shortage. With enough baseline nights the
-/// reason is about tonight: no temperature at all (a gen4 night with @68 but no
-/// @72 candidate) is a missing INPUT; a recorded night that still has no z, or
-/// one we cannot read, is honestly unattributed, never a "need more nights".
-String skinTempAbsentNote({required int have, required bool? nightHasTemp}) {
-  if (have < 3) return 'need_baseline:have=$have,need=3';
+/// Tonight comes first (fork): no temperature at all (a gen4 night with @68 but
+/// no @72 candidate) is a missing INPUT, and [settledFrac] under the floor is a
+/// night the sensor spent partly off the skin. More nights help with neither,
+/// so "need 3 more nights" over them never came true. After that a thin
+/// baseline is a baseline shortage, and a recorded night that still has no z,
+/// or one we cannot read, is honestly unattributed.
+String skinTempAbsentNote(
+    {required int have, required bool? nightHasTemp, double? settledFrac}) {
   if (nightHasTemp == false) return needInputNote('skin_temp');
+  if (settledFrac != null && settledFrac < kMinSettledFraction) {
+    return needInputNote('settled_skin_temp');
+  }
+  if (have < 3) return 'need_baseline:have=$have,need=3';
   return kUnknownAbsenceNote;
 }
 
@@ -979,7 +986,7 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
   final stress = baevskyStressIndex(nn, nnTimesMs: nnTimes);
 
   // ── RESPIRATION (sleep-windowed) ───────────────────────────────────────────
-  final resp = nn.length >= 30
+  final wholeNightResp = nn.length >= 30
       ? nightMemo('rsa', artifactFraction, () {
           if (orderedStreams != null) return orderedStreams.nightResp(artifactFraction);
           streamDiagnostics?.observeBatch('rsa', nn.length);
@@ -990,6 +997,13 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
           inputs_used: const ['rr_cleaned'],
           note: needInputNote('nn_beats', have: nn.length, need: 30),
         );
+  // Fork: rough stretches must not hide the clean ones. Asked only on a night
+  // the estimator above withheld; its own reason stays when this has none.
+  final resp = wholeNightResp.present || nn.length < 30
+      ? wholeNightResp
+      : nightMemo('rsa_clear', artifactFraction, () =>
+              clearBreathing(nn, nnTimes, artifactFraction: artifactFraction)) ??
+          wholeNightResp;
   final cvhr = nn.length >= 60
       ? nightMemo('cvhr', artifactFraction, () {
           if (orderedStreams != null) return orderedStreams.nightCvhr(artifactFraction);
@@ -1115,8 +1129,8 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
   // night's samples), and `tempValid` has no parallel timestamp series, so 0
   // is passed rather than a fabricated clock.
   // gen4's 40-count band was measured on u16@68, not on the u16@72 candidate
-  // this array holds now, so gen4 is handed over under a family with no band:
-  // no settled fraction or mean until one is measured on @72 nights.
+  // this array holds now, so gen4 is handed over as `gen4_u16_72`, whose own
+  // band (20 counts) was measured on real @72 nights (analytics#123).
   final settledTemp = nightlySkinTemp(
     [for (final v in tempValid) AdcSample(0, v)],
     deviceFamily: d.deviceFamily == 'gen4' ? 'gen4_u16_72' : d.deviceFamily,

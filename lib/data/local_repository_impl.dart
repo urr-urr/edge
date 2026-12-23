@@ -85,7 +85,10 @@ class LocalRepositoryImpl extends LocalRepository {
   @override
   Future<void> discardActivity(ActivitySuggestion suggestion) async {
     await ActivityStore(await LocalDb.instance).discard(suggestion);
-    await onActivitiesChanged?.call();
+    // Fork: not awaited, here and below. The review waits up to 90 s for a
+    // running analysis, and the cards stayed locked for that long; the list
+    // they are drawn from is already right.
+    unawaited(onActivitiesChanged?.call());
   }
 
   @override
@@ -117,7 +120,7 @@ class LocalRepositoryImpl extends LocalRepository {
         );
       });
     }
-    await onActivitiesChanged?.call();
+    unawaited(onActivitiesChanged?.call());
   }
 
   // ── helpers ────────────────────────────────────────────────────────────────
@@ -983,6 +986,7 @@ class LocalRepositoryImpl extends LocalRepository {
           null => null,
           final f => f > 0,
         },
+        settledFrac: _scalar(b, 'skin_temp_settled_frac')?.toDouble(),
       ),
       'dev_c': ?_scalar(b, 'skin_temp_dev_c'),
     };
@@ -1009,7 +1013,7 @@ class LocalRepositoryImpl extends LocalRepository {
       'resting_hr': _scalar(b, 'rhr')?.round(),
       'recovery': _scalar(b, 'readiness'),
       'avg_hr': _avgHr(hrCurve),
-      'max_hr': _maxHr(hrCurve),
+      'max_hr': _sub(b, 'hr_stats')?['max'] ?? _maxHr(hrCurve),
       'hrv': {
         if (rmssd != null) 'rmssd': rmssd.round(),
         'sdnn': _scalar(b, 'sdnn')?.round(),
@@ -1241,6 +1245,10 @@ class LocalRepositoryImpl extends LocalRepository {
       // starts, which on a night you set yourself is when you went to bed.
       'asleep_ts': (await NightLog.asleepOn([served]))[served] ??
           firstAsleepTs(_hypnoPoints(b)),
+      // Fork: when you went to bed, null when you never said.
+      'bed_ts': (await NightLog.bedOn({
+        served: (from: sec('onset_ms')?.round(), to: sec('offset_ms')?.round()),
+      }))[served],
       'wake_ts': sec('offset_ms'),
       // 4-class stage minutes: Awake / Light / Deep / REM. Light+Deep is the
       // legacy combined "Core" (nrem_min) kept for any reader that wants it.
@@ -1996,6 +2004,31 @@ class LocalRepositoryImpl extends LocalRepository {
     };
   }
 
+  /// Fork: the second in `[from, to)` the pulse reached the day's extreme
+  /// [bpm], null once those seconds are gone. [bpm] is a median of five
+  /// readings (hr_max.dart): three of them reach it, one exactly. A burst of
+  /// spikes, which that median leaves out, has none that does.
+  Future<int?> _hrReachedAt(int bpm, int from, int to,
+      {required bool max}) async {
+    final rows = await LocalDb.withReadExecutor((db) => db.query(
+          'decoded_onehz',
+          columns: ['rec_ts', 'hr'],
+          where: 'rec_ts >= ? AND rec_ts < ? AND hr > 0 '
+              'AND hr ${max ? '>=' : '<='} ?',
+          whereArgs: [from, to, bpm],
+          orderBy: 'rec_ts',
+        ));
+    for (var i = 2; i < rows.length; i++) {
+      final three = rows.sublist(i - 2, i + 1);
+      final first = three.first['rec_ts'] as int;
+      if ((three.last['rec_ts'] as int) - first <= 4 &&
+          three.any((r) => r['hr'] == bpm)) {
+        return three[1]['rec_ts'] as int;
+      }
+    }
+    return null;
+  }
+
   @override
   Future<Map<String, dynamic>> getDayTimeline(String date) async {
     final b = await _bundleForDate(date);
@@ -2027,6 +2060,22 @@ class LocalRepositoryImpl extends LocalRepository {
     final bundleDate = (b['date'] as String?) ?? date;
     final dayStart = _localMidnightSec(bundleDate);
     final dayEnd = _localDayEndSec(bundleDate);
+
+    // Fork: highest and lowest are the ones Strain shows. The curve holds
+    // minute averages, and the best minute of a hard effort lies several beats
+    // under its highest seconds. The curve's minute stays the answer to WHEN
+    // once the seconds are pruned.
+    final hrStats = _sub(b, 'hr_stats');
+    final peak = (hrStats?['max'] as num?)?.round();
+    if (peak != null && peak != peakV?.round()) {
+      peakV = peak;
+      peakT = await _hrReachedAt(peak, dayStart, dayEnd, max: true) ?? peakT;
+    }
+    final low = (hrStats?['min'] as num?)?.round();
+    if (low != null && low != lowV?.round()) {
+      lowV = low;
+      lowT = await _hrReachedAt(low, dayStart, dayEnd, max: false) ?? lowT;
+    }
 
     // Sleep span (onset/wake) for the context band + sleep symbol.
     final sw = _sub(b, 'sleep.window.value');
@@ -2195,6 +2244,17 @@ class LocalRepositoryImpl extends LocalRepository {
         'confidence': (env?['confidence'] as num?)?.toDouble(),
         'tier': env?['tier'] as String?,
       });
+    }
+    // Fork: and when each night was gone to bed.
+    final bed = await NightLog.bedOn({
+      for (final r in out)
+        r['date'] as String: (
+          from: r['onset_ts'] as int?,
+          to: r['wake_ts'] as int?,
+        ),
+    });
+    for (final r in out) {
+      r['bed_ts'] = bed[r['date']];
     }
     return out;
   }

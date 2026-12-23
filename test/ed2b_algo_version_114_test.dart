@@ -6,9 +6,9 @@ import 'package:openstrap_edge/compute/derivation_engine.dart';
 void main() {
   // WHY: finalized days need a new version when the analytics pin changes outputs.
   test('ED-2b adoption and workout rest repin name their output changes', () {
-    expect(kAlgoVersion, 147);
+    expect(kAlgoVersion, 148);
     // #116 steadyRestingHr moves strain, so 142.
-    expect(kAnalyticsPin, 'e3836c21cf677ec6610123b387a362be41088505');
+    expect(kAnalyticsPin, '856a1f2e18a5f6df6ef6260b0cb824a947bec9e9');
     final src = File('lib/compute/derivation_engine.dart').readAsStringSync();
     final at = src.indexOf('// 121 → 122');
     expect(at, isNonNegative);

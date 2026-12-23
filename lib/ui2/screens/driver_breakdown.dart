@@ -28,6 +28,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../l10n/presentation_text.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../ui2.dart';
 import 'home_screen.dart'
@@ -398,7 +399,8 @@ class _DriverTile extends StatelessWidget {
             if (quals.isNotEmpty)
               Text(quals, style: F.over.copyWith(color: p.ink3, height: 1.4)),
             if (why != null)
-              Text(why, style: F.over.copyWith(color: p.ink3, height: 1.4)),
+              Text(presentationText(l, why),
+                  style: F.over.copyWith(color: p.ink3, height: 1.4)),
           ]),
         ),
         // No contribution number means no number — never a bare em-dash. The

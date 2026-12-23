@@ -79,7 +79,8 @@ import '../compute/inputs/measurement_inputs.dart'
         profileWithWeighing,
         profileWithoutStaleWeighing;
 import '../compute/profile.dart';
-import '../data/night_log.dart' show absorbTileMarks, userWakeFor;
+import '../data/night_log.dart'
+    show NightLog, NightRecord, absorbTileMarks, userWakeFor;
 import '../data/backup_extras.dart';
 import '../data/day_label.dart';
 import '../data/wake_day_steps.dart' show WakeDaySteps;
@@ -106,6 +107,7 @@ import 'workout_controller.dart';
 import 'smart_wake.dart';
 import 'smart_wake_need.dart';
 import 'alarm_skip.dart';
+import 'night_queue.dart';
 import 'band_timers.dart';
 import 'wake_guard.dart';
 import 'live_sleep_policy.dart';
@@ -456,9 +458,45 @@ class AppState extends ChangeNotifier {
     unawaited(WakeBackup.reconcile(e, log: _log));
   }
 
-  /// Fork: analyse one night again after its record changed (the night log
-  /// editor, or tile marks found late). Same forced path a window edit uses.
-  Future<void> reanalyzeNight(String day) => _reanalyzeForOverride(day);
+  /// Fork: nights whose record changed and that are not analysed again yet
+  /// (the night editor, or tile marks found late); see night_queue.dart.
+  late final NightQueue nights =
+      NightQueue(analyse: _reanalyzeForOverride, log: _log);
+
+  /// Fork: the night editor's save. The entry and the window it sets are on
+  /// disk when this returns; the analysis follows in the background ([nights]).
+  /// [dropWindow] gives a window set earlier back to the band when [r] no
+  /// longer has both ends.
+  ///
+  /// False when no analysis can follow, because the night's recordings are gone
+  /// from the phone: the entry is kept, and the night's figures stay.
+  Future<bool> saveNight(String day, NightRecord r,
+      {bool dropWindow = false}) async {
+    await NightLog.save(day, r);
+    final from = r.inBed ?? r.asleep, to = r.nightEnd;
+    final spans = from != null && to != null && to > from;
+    // One set on the sleep screen stays, and is what the analysis goes by.
+    final kept =
+        spans || dropWindow ? null : await LocalDb.getSleepOverride(day);
+    try {
+      await _requireSleepSubstrate(day,
+          sleepSource: spans ? 'manual' : '${kept?['source'] ?? 'auto'}',
+          onsetSec: spans ? from : kept?['onset_ts'] as int?,
+          // The band may not have handed this night over yet. The window
+          // waits for it, like one typed on the sleep screen.
+          requireSubstrate: false);
+    } on SleepCorrectionUnavailable {
+      return false;
+    }
+    if (spans) {
+      await LocalDb.putSleepOverride(
+          dayId: day, onsetTs: from, offsetTs: to, source: 'manual');
+    } else if (dropWindow) {
+      await LocalDb.deleteSleepOverride(day);
+    }
+    nights.add(day);
+    return true;
+  }
 
   /// The wake settings changed in the alarm screen.
   void wakeSettingsChanged() {
@@ -651,7 +689,10 @@ class AppState extends ChangeNotifier {
     armNextAlarmOccurrence: _armNextAlarmOccurrence,
     resetActivityReviewAttempts: () =>
         _deriveCoordinator.resetActivityReviewAttempts(),
-    refreshActivityReviews: () => refreshActivityReviews(retry: true),
+    refreshActivityReviews: () {
+      nights.resume(); // fork: nights a killed or headless process left undone
+      return refreshActivityReviews(retry: true);
+    },
   );
 
   int? get _lastRecTs => _sync.lastRecTs;
@@ -3016,6 +3057,7 @@ class AppState extends ChangeNotifier {
     unawaited(_scaleWatcher?.stop());
     _deriveCoordinator.cancelActivityReviewRetry();
     _deriveCoordinator.stopNapReviewListener();
+    nights.dispose();
     if (IosShortcutSync.foregroundSync == syncForShortcut) {
       IosShortcutSync.foregroundSync = null;
       IosShortcutSync.foregroundEngine = null;
@@ -4023,7 +4065,16 @@ class AppState extends ChangeNotifier {
   /// when the prune has cut into the asked-for window — callers check both
   /// first ([sleepCorrectable]).
   /// False when the re-derive threw: the row is stored but not applied.
+  ///
+  /// Fork: with an [editedDay], that day alone, finalized or not. The forced
+  /// pass took every open day and every night ever corrected along, minutes on
+  /// a phone for someone who corrects each night. What else the edit moves (the
+  /// evening before, the baselines after it) is found by the ordinary heavy
+  /// pass queued behind it, which skips the days nothing changed for.
   Future<bool> _reanalyzeForOverride([String? editedDay]) async {
+    // Asked before the wait below, which allows no await ahead of the pass.
+    final covered =
+        editedDay != null && (await substrateDays()).contains(editedDay);
     // run() returns 0 without queueing while ANY pass holds the derive latch
     // (a drain's light pass, the post-drain rescan, another edit), and only a
     // force pass reaches a finalized edited day. Wait our turn rather than
@@ -4044,16 +4095,17 @@ class AppState extends ChangeNotifier {
         }
         if (editedDay != null) await LocalDb.releaseFrozenHeadline(editedDay);
       } while (_derive.running);
-      await _derive.run(
-        _profile,
-        force: true,
-        editedDays: {?editedDay},
-      );
+      // A day with no recordings yet is not a failure: the row waits for the
+      // next sync.
+      var applied = true;
+      if (editedDay == null) {
+        await _derive.run(_profile, force: true);
+      } else if (covered) {
+        await _derive.runDays(_profile, {editedDay});
+        applied = _derive.lastRunFailedDays == 0;
+        _deriveScheduler.requestHeavy();
+      }
       _deriveCoordinator.resumeWantedNapReviews();
-      // Judged by the edited day's own outcome, not the pass. A day with no
-      // recordings yet is not a failure: the row waits for the next sync.
-      final applied = editedDay == null ||
-          !_derive.lastRunFailedDayIds.contains(editedDay);
       if (editedDay != null) {
         // A finalized day behind the export cursor is never re-written, so
         // the corrected (or rejected) night would never reach the health store.
@@ -4219,7 +4271,7 @@ class AppState extends ChangeNotifier {
         final changed = await absorbTileMarks(BedtimeMarks.nightMarks);
         if (live) return;
         for (final day in changed) {
-          if (await LocalDb.dayResult(day) != null) await reanalyzeNight(day);
+          if (await LocalDb.dayResult(day) != null) nights.add(day);
         }
       } catch (e) {
         _log('[night] tile marks not absorbed: $e');
@@ -4239,6 +4291,8 @@ class AppState extends ChangeNotifier {
     }
     try {
       await _initSteps();
+      // Fork: also without a band to open a session with.
+      if (!_background) nights.resume();
     } catch (e, st) {
       _log('[init] FAILED: $e');
       TelemetryService.instance.recordNonFatal(e, st, reason: 'app_init_failed');

@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../compute/derive_prepare.dart' show SleepSessionCandidate;
+import '../sync/bedtime_marks.dart';
 import 'day_label.dart';
 import 'db.dart';
 
@@ -218,28 +219,74 @@ class NightLog {
     }
   }
 
+  /// The rows of [from] for [days]. The caller's window is weeks, not years,
+  /// so one IN list holds it.
+  static Future<List<Map<String, Object?>>> _rowsOn(
+      String from, List<String> columns, Iterable<String> days) async {
+    final ids = days.toSet().toList();
+    if (ids.isEmpty) return const [];
+    final db = await LocalDb.instance;
+    return db.query(from,
+        columns: ['day_id', ...columns],
+        where: 'day_id IN (${List.filled(ids.length, '?').join(',')})',
+        whereArgs: ids);
+  }
+
+  static Future<Map<String, NightRecord>> _recordsOn(
+      Iterable<String> days) async {
+    final out = <String, NightRecord>{};
+    for (final r in await _rowsOn(table, ['json'], days)) {
+      final raw = r['json'];
+      final m = raw is String ? jsonDecode(raw) : null;
+      if (m is! Map) continue;
+      out[r['day_id'] as String] = NightRecord.fromJson(m.cast());
+    }
+    return out;
+  }
+
   /// The "fell asleep" times the user entered for [days], epoch seconds by
   /// day. A night without one is simply missing from the answer.
   static Future<Map<String, int>> asleepOn(Iterable<String> days) async {
-    final ids = days.toSet().toList();
-    if (ids.isEmpty) return const {};
-    final out = <String, int>{};
     try {
-      final db = await LocalDb.instance;
-      // The caller's window is weeks, not years, so one IN list holds it.
-      final rows = await db.query(table,
-          columns: ['day_id', 'json'],
-          where: 'day_id IN (${List.filled(ids.length, '?').join(',')})',
-          whereArgs: ids);
-      for (final r in rows) {
-        final raw = r['json'];
-        final m = raw is String ? jsonDecode(raw) : null;
-        if (m is! Map) continue;
-        final at = NightRecord.fromJson(m.cast<String, Object?>()).saidAsleep;
-        if (at != null) out[r['day_id'] as String] = at;
+      return {
+        for (final e in (await _recordsOn(days)).entries)
+          e.key: ?e.value.saidAsleep,
+      };
+    } catch (e) {
+      debugPrint('[night_log] asleep: $e');
+      return const {};
+    }
+  }
+
+  /// When the user went to BED on [nights] (their window's edges by day, epoch
+  /// seconds): their own entry, else the window they typed in ("when you got
+  /// into bed"), else the "Going to bed" tile. A night without any is missing.
+  /// The start of the band's own window is no bedtime but its guess of when
+  /// sleep began.
+  static Future<Map<String, int>> bedOn(
+      Map<String, ({int? from, int? to})> nights) async {
+    DateTime at(int sec) => DateTime.fromMillisecondsSinceEpoch(sec * 1000);
+    final out = <String, int>{};
+    for (final MapEntry(key: day, value: n) in nights.entries) {
+      if (n.from == null || n.to == null) continue;
+      final mark = BedtimeMarks.forNight(at(n.from!), at(n.to!));
+      if (mark != null) out[day] = mark.millisecondsSinceEpoch ~/ 1000;
+    }
+    try {
+      for (final r in await _rowsOn(
+          'sleep_override', ['onset_ts', 'source'], nights.keys)) {
+        if (r['source'] != 'manual') continue;
+        out[r['day_id'] as String] = r['onset_ts'] as int;
+      }
+      // The editor writes the window too, from "fell asleep" when no bedtime
+      // was given, so its entry outranks the window: also one without a time.
+      for (final e in (await _recordsOn(nights.keys)).entries) {
+        if (!e.value.edited) continue;
+        out.remove(e.key);
+        if (e.value.inBed case final int t) out[e.key] = t;
       }
     } catch (e) {
-      debugPrint('[night_log] asleep of ${ids.length} nights: $e');
+      debugPrint('[night_log] bedtimes: $e');
     }
     return out;
   }

@@ -16531,11 +16531,16 @@ class LocalDb {
     journalFieldsRevision.value++;
   }
 
-  static Future<Map<String, int>> applyPendingActivityReviews() async {
+  /// Fork: [day] applies that day's review alone. Its job stays queued until
+  /// [finishActivityReviews], so the rollup behind it still runs.
+  static Future<Map<String, int>> applyPendingActivityReviews(
+      {String? day}) async {
     final db = await instance;
     return db.transaction((tx) async {
       final pending = await tx.query(
         'activity_review_days', orderBy: 'day_id', limit: 25,
+        where: day == null ? null : 'day_id = ?',
+        whereArgs: day == null ? null : [day],
       );
       final revisions = <String, int>{};
       for (final job in pending) {

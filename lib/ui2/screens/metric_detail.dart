@@ -41,6 +41,7 @@ import '../profile/devices.dart'
         signalWinners,
         unanimousWinner;
 import 'sleep_detail.dart';
+import 'stress_explained.dart';
 
 // ═══════════════════ the vocabulary ═══════════════════
 
@@ -185,9 +186,10 @@ const _specs = <String, MetricSpec>{
         'periodic modulation breathing imposes on beat timing. The spectral '
         'peak is found in overlapping five-minute stretches of clean beats '
         '(Lomb–Scargle on native beat times) and the night\'s rate is their '
-        'median, reported only when most stretches agree. At a sleeping heart '
-        'rate near or below 48 bpm the beats are too slow to resolve normal '
-        'breathing, and the rate is withheld.',
+        'median, reported only when most stretches agree. If much of a night '
+        'is too rough for that, only the stretches with a clear breathing peak '
+        'count. A slow heart can make fast breathing look slower than it is, '
+        'so a rate that could be such a mix-up is withheld.',
     citation: 'Welch 1967 · Lomb–Scargle (Press & Rybicki 1989)',
     requires: {InputSignal.rrIntervals},
   ),
@@ -1039,6 +1041,8 @@ class _MetricDetailState extends State<MetricDetail> {
           _StepGoalGauge(
               steps: null, goal: d.stepGoal, color: spec.color, onSaved: _load),
         ],
+        // Fork: what the number means does not wait for the first number.
+        if (!_loading && widget.metricKey == 'stress') const StressExplained(),
         const SizedBox(height: S.x5),
         if (!_failed) investigateRow(c, () => go(c, Investigate(widget.metricKey))),
       ] else ...[
@@ -1067,6 +1071,7 @@ class _MetricDetailState extends State<MetricDetail> {
         if (d.movers.isNotEmpty)
           Section(l?.metricDetailWhatMovesItSection ?? 'What moves it',
               _movers(c, d.movers)),
+        if (widget.metricKey == 'stress') const StressExplained(), // Fork
         const SizedBox(height: S.x5),
         // Steps are the one metric assembled from SPANS of the day, each
         // counted by a different sensor. That breakdown is a day's worth of

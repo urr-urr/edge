@@ -2,6 +2,7 @@
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:intl/intl.dart' show NumberFormat;
+import '../models/plain_reason.dart' show plainReasonDe;
 import 'app_localizations.dart';
 import 'sweep_text.dart';
 
@@ -154,6 +155,10 @@ String localizedNotificationText(AppLocalizations? l, String text) {
 
 String localizedText(AppLocalizations? l, String text) {
   if (l == null || l.localeName == 'en') return text;
+  // Edge+ (fork): its own reasons bring their German along.
+  if (l.localeName.startsWith('de')) {
+    if (plainReasonDe(text) case final de?) return de;
+  }
   final counted = RegExp(r'^(.+) There were (\d+), and it needs (\d+)\.$',
           dotAll: true)
       .firstMatch(text);
@@ -391,7 +396,7 @@ String localizedText(AppLocalizations? l, String text) {
       l.supplementBanisterTRIMPFamilyLogCompressed553d36,
     "Bedtime" => l.supplementBedtimee3cb8b,
     "Blood oxygen" => l.supplementBloodOxygen8cd845,
-    "Breathing rate recovered from respiratory sinus arrhythmia — the periodic modulation breathing imposes on beat timing. The spectral peak is found in overlapping five-minute stretches of clean beats (Lomb–Scargle on native beat times) and the night's rate is their median, reported only when most stretches agree. At a sleeping heart rate near or below 48 bpm the beats are too slow to resolve normal breathing, and the rate is withheld." =>
+    "Breathing rate recovered from respiratory sinus arrhythmia — the periodic modulation breathing imposes on beat timing. The spectral peak is found in overlapping five-minute stretches of clean beats (Lomb–Scargle on native beat times) and the night's rate is their median, reported only when most stretches agree. If much of a night is too rough for that, only the stretches with a clear breathing peak count. A slow heart can make fast breathing look slower than it is, so a rate that could be such a mix-up is withheld." =>
       l.investigateMethodRespRate,
     "Breathing variability" => l.supplementBreathingVariability99a552,
     "Calibrating" => l.homeCalibrating,

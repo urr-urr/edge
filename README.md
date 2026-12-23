@@ -33,6 +33,9 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 - **Saying you are up ends the night.** Enter "Woke up for good" or "Got up" and recovery is
   scored as soon as the band's record reaches that time, instead of "Sleeping…" for another hour.
 - **Quick Settings tiles.** "Going to bed" and "Awake in the night" record it as it happens.
+- **Did you go to bed at your usual time?** Next to the time you fell asleep, on the Sleep tab.
+- **Breathing rate and temperature on more nights.** Rough stretches no longer cost the whole
+  night its breathing rate, and when a value is missing the app says why.
 
 **Band notifications**
 
@@ -55,6 +58,8 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
   can be brought back any time.
 - **The recommended strain on the day's curve.** The range the plan aims for, drawn behind the
   curve of that day, past days included.
+- **Stress, explained.** What the number means, how to read it, how it is worked out and what it
+  cannot say.
 - **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
   with gaps filled from Health Connect.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.

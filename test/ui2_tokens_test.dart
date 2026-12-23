@@ -235,6 +235,7 @@ const _notComponents = {
   'NightTimelineCard', 'NightEditScreen', 'DayCheckIn', 'ActionEffectsScreen',
   'BandTimersScreen', 'BandTimerRuns', 'BandTimerHomeSection', 'RoutineEditor',
   'WakeGuardSettings', 'SyncScheduleScreen', 'RelayNightSettings',
+  'StressExplained',
   // profile routes
   'ProfileHome', 'ProfileHomeView', 'MoreSettings', 'MoreSettingsView',
   'NotificationSettings', 'NotificationSettingsView', 'EditProfile',

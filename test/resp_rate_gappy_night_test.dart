@@ -5,8 +5,9 @@
 // missing a quarter of its beats "beat" at ~41 bpm and was withheld whole as an
 // alias — `scalars.resp_rate` null, the readiness resp driver and the resp
 // baseline gone, and a note blaming a heart rate the user never had. The alias
-// guard itself is real and stays: at a genuinely low heart rate the beats are
-// too slow to resolve normal breathing, and the note now says so truthfully.
+// guard itself stays, but no longer takes a whole low-heart-rate night with it
+// (analytics #127): only a peak that could be a faster rate folded down counts
+// against it. A 45 bpm night breathing at 15 br/min is well below that limit.
 
 import 'dart:math' as math;
 
@@ -68,12 +69,10 @@ void main() {
     expect(rsa['note'] as String, isNot(contains('beat rate')));
   });
 
-  test('a genuinely low heart rate is still withheld, and the note says so',
-      () {
+  test('a low heart rate night is no longer withheld', () {
     final b = _night(hrBpm: 45);
     final rsa = _m(_m(b, 'respiration'), 'rsa');
-    expect(_m(b, 'scalars')['resp_rate'], isNull);
-    expect(rsa['note'] as String, contains('alias'));
-    expect(rsa['note'] as String, contains('45'));
+    expect(_m(b, 'scalars')['resp_rate'], isNotNull, reason: '${rsa['note']}');
+    expect(_m(b, 'scalars')['resp_rate'] as num, closeTo(15, 1.0));
   });
 }

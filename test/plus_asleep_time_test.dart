@@ -1,8 +1,10 @@
 // Fork: "Did you fall asleep at your usual time?" compares when you FELL
 // ASLEEP. It used to compare where the sleep window starts, which is the same
 // thing only on a night the band found by itself: once you enter a night, the
-// window starts when you went to bed. Also pins that the clock times under the
-// hypnogram sit under its plot, not under the stage names beside it.
+// window starts when you went to bed. That time has its own row, "Did you go to
+// bed at your usual time?", and only where you said it. Also pins that the
+// clock times under the hypnogram sit under its plot, not under the stage names
+// beside it.
 
 import 'dart:convert';
 import 'dart:io';
@@ -11,16 +13,34 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/compute/derivation_engine.dart' show kAlgoVersion;
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/data/local_repository.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/data/night_log.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
+import 'package:openstrap_edge/state/app_state.dart';
+import 'package:openstrap_edge/sync/bedtime_marks.dart';
 import 'package:openstrap_edge/ui2/screens/screens.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
 import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 int _at(int day, int h, int m) =>
     DateTime(2026, 12, day, h, m).millisecondsSinceEpoch ~/ 1000;
+
+/// Nothing recorded, which is all it takes to count the screen's reads.
+class _NoNight extends LocalRepository {
+  int reads = 0;
+  @override
+  Future<Map<String, dynamic>> getToday() async {
+    reads++;
+    return const {};
+  }
+
+  @override
+  Future<List<String>> availableDays() async => const [];
+}
 
 /// A stored night: the window, and a first stretch awake before the sleep.
 Future<void> _store(String day,
@@ -136,6 +156,54 @@ void main() {
       expect([for (final r in d) r['date']], ['2026-12-15', '2026-12-14']);
     });
 
+    test('when you went to bed: your entry, a typed window, the tile',
+        () async {
+      addTearDown(() => BedtimeMarks.debugMarks = const []);
+      BedtimeMarks.debugMarks = [
+        for (final (day, h, m) in [(13, 22, 40), (14, 21, 0), (15, 21, 0), (17, 23, 5)])
+          DateTime(2026, 12, day, h, m),
+      ];
+      // The 17th: nobody said anything. The 18th: a window typed on the card
+      // above and a tap; what was typed came later. The 19th: an entry that
+      // leaves "in bed" open, with the window the editor made of it.
+      await _store('2026-12-17',
+          from: _at(16, 23, 0), asleep: _at(16, 23, 8), to: _at(17, 7, 0));
+      await _store('2026-12-18',
+          from: _at(17, 22, 50), asleep: _at(17, 23, 20), to: _at(18, 7, 0));
+      await _store('2026-12-19',
+          from: _at(18, 23, 30), asleep: _at(18, 23, 30), to: _at(19, 7, 0));
+      for (final (day, from, to) in [
+        ('2026-12-18', _at(17, 22, 50), _at(18, 7, 0)),
+        ('2026-12-19', _at(18, 23, 30), _at(19, 7, 0)),
+      ]) {
+        await LocalDb.putSleepOverride(
+            dayId: day, onsetTs: from, offsetTs: to, source: 'manual');
+      }
+      await NightLog.save('2026-12-19',
+          NightRecord(asleep: _at(18, 23, 30), up: _at(19, 7, 0), edited: true));
+
+      final beds = {
+        for (final r in await repo.sleepWindows(days: 10))
+          r['date'] as String: r['bed_ts'],
+      };
+      expect(beds['2026-12-14'], _at(13, 22, 40), reason: 'the tile');
+      expect(beds['2026-12-15'], _at(14, 22, 30), reason: 'your entry');
+      expect(beds['2026-12-16'], _at(15, 22, 0), reason: 'your entry');
+      expect(beds['2026-12-17'], isNull, reason: "the band's start is no bedtime");
+      expect(beds['2026-12-18'], _at(17, 22, 50), reason: 'the typed window');
+      expect(beds['2026-12-19'], isNull, reason: 'you left it open');
+      // "These times are right" confirms the band's window, not a bedtime.
+      await LocalDb.putSleepOverride(
+          dayId: '2026-12-17',
+          onsetTs: _at(16, 23, 0),
+          offsetTs: _at(17, 7, 0),
+          source: 'confirmed');
+      for (final e in beds.entries) {
+        expect((await repo.getDaySleepV2(e.key))['bed_ts'], e.value,
+            reason: e.key);
+      }
+    });
+
     test('a night without stages, or a phone without JSON1, has no time',
         () async {
       await LocalDb.putDayResult(
@@ -225,6 +293,60 @@ void main() {
       await pump(t,
           SleepData(day: '2026-12-15', night: night(), onsetHistory: usual));
       expect(inRow(bed), findsOneWidget);
+    });
+
+    testWidgets('and the row above it when you went to bed', (t) async {
+      final before = [for (var i = 1; i <= 20; i++) _at(14 - i, 21, 55)];
+      const ask = 'Did you go to bed at your usual time?';
+      SleepData night_({int? at, List<int> beds = const []}) => SleepData(
+            day: '2026-12-15',
+            night: {...night(asleepTs: asleep), 'bed_ts': ?at},
+            onsetHistory: [for (final b in before) b + 6000], // 23:35
+            bedHistory: beds,
+          );
+      Finder says(String s) => find.textContaining(s);
+
+      await pump(t, night_(at: bed, beds: before));
+      expect(find.text(ask), findsOneWidget);
+      expect(says('35m later than usual'), findsOneWidget); // 22:30, not 21:55
+      expect(find.textContaining(RegExp('^5m later than usual')),
+          findsOneWidget); // asleep 23:40, not 23:35
+      expect(t.getTopLeft(find.text(ask)).dy,
+          lessThan(t.getTopLeft(find.text('Did you fall asleep at your usual time?')).dy));
+
+      // Too few of your own bedtimes: the time, and no verdict on it.
+      await pump(t, night_(at: bed, beds: before.take(3).toList()));
+      expect(says('3 of 7 nights'), findsOneWidget);
+
+      // A night without one says how to have it, in place of the band's guess.
+      await pump(t, night_(beds: before), lang: 'de');
+      expect(find.text('Bist du zur üblichen Zeit ins Bett gegangen?'),
+          findsOneWidget);
+      expect(says('Tippe abends auf die Kachel „Ich gehe schlafen“'),
+          findsOneWidget);
+    });
+
+    testWidgets('an entry shows at once, without a re-analysis', (t) async {
+      SharedPreferences.setMockInitialValues({});
+      final repo = _NoNight();
+      final app = AppState.forTesting()..repo = repo;
+      addTearDown(app.dispose);
+      await t.pumpWidget(ChangeNotifierProvider<AppState>.value(
+        value: app,
+        child: MaterialApp(
+            theme: buildTheme(Brightness.light), home: const SleepDetail()),
+      ));
+      await t.pumpAndSettle();
+      final reads = repo.reads;
+      NightLog.revision.value++;
+      await t.pumpAndSettle();
+      expect(repo.reads, reads + 1);
+      BedtimeMarks.revision.value++;
+      await t.pumpAndSettle();
+      expect(repo.reads, reads + 2);
+      await t.pumpWidget(const SizedBox());
+      NightLog.revision.value++; // no listener left on a closed screen
+      expect(t.takeException(), isNull);
     });
 
     // The plot sits between the stage names and the totals; the times name

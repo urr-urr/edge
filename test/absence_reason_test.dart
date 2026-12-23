@@ -109,9 +109,24 @@ void skinTempAbsentTests() {
       expect(needMessageFromNote(n), isNull);
       expect(whyFromNote(n), contains('skin temperature'));
     });
+    // Fork: a band that records no temperature read "Need 3 more nights"
+    // forever.
+    test('no temp tonight is a missing input on a thin baseline too', () {
+      expect(skinTempAbsentNote(have: 0, nightHasTemp: false),
+          'need_input:name=skin_temp');
+    });
+    test('a night the sensor spent off the skin says so', () {
+      for (final have in [1, 9]) {
+        final n =
+            skinTempAbsentNote(have: have, nightHasTemp: true, settledFrac: .6);
+        expect(n, 'need_input:name=settled_skin_temp');
+        expect(whyFromNote(n), contains('colder than your skin'));
+      }
+      expect(
+          skinTempAbsentNote(have: 1, nightHasTemp: true, settledFrac: .9),
+          'need_baseline:have=1,need=3');
+    });
     test('thin baseline still reads as a baseline shortage', () {
-      expect(skinTempAbsentNote(have: 2, nightHasTemp: false),
-          'need_baseline:have=2,need=3');
       expect(skinTempAbsentNote(have: 1, nightHasTemp: true),
           'need_baseline:have=1,need=3');
       expect(skinTempAbsentNote(have: 1, nightHasTemp: null),

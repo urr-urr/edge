@@ -1,8 +1,8 @@
 // A night the strap spent partly warming up reads low. Readiness refuses it as
 // tonight's temp input; it must not be banked as `skin_temp_adc` either, or it
 // sits in every later night's baseline and drags the median and SD with it.
-// Run on a family with a measured settle band (the ring's, provisional); gen4's
-// band belongs to u16@68 and is not applied to the u16@72 candidate.
+// Run on a family with a settle band (the ring's, provisional), and on gen4,
+// whose u16@72 candidate has its own measured one (analytics #123).
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/compute/onehz_pipeline.dart';
@@ -73,14 +73,22 @@ void main() {
     expect(s['skin_temp_z'] as num, closeTo(0, 1e-6));
   });
 
-  test('gen4 has no settle band for the u16@72 candidate: raw mean, no fraction',
-      () {
+  test('gen4 has a measured settle band for the u16@72 candidate', () {
     final temps = [
       ...List<int>.filled(200, 500),
       ...List<int>.filled(200, 1000),
     ];
-    final s = scalars(temps, history, family: 'gen4');
-    expect(s['skin_temp_settled_frac'], isNull);
-    expect(s['skin_temp_adc'] as num, closeTo(750, 1e-6));
+    final half = scalars(temps, history, family: 'gen4');
+    expect(half['skin_temp_settled_frac'] as num, closeTo(0.5, 1e-6));
+    expect(half['skin_temp_adc'], isNull);
+    expect(half['skin_temp_z'], isNull);
+    // A settled night counts, 20 counts below its median included.
+    final clean = scalars([
+      ...List<int>.filled(40, 985),
+      ...List<int>.filled(360, 1000),
+    ], history, family: 'gen4');
+    expect(clean['skin_temp_settled_frac'], 1.0);
+    expect(clean['skin_temp_adc'] as num, closeTo(998.5, 1e-6));
+    expect(clean['skin_temp_z'], isNotNull);
   });
 }

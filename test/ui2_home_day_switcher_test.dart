@@ -372,6 +372,10 @@ void main() {
     final row = find.text('Breakdown of your day');
     await t.scrollUntilVisible(row, 300,
         scrollable: find.byType(Scrollable).first);
+    // The last jump is laid out one frame later. Until then the row still sits
+    // below the viewport and the tap misses it.
+    await t.ensureVisible(row);
+    await t.pump();
     await t.tap(row);
     await _settle(t);
     expect(t.widget<DayTimelineScreen>(find.byType(DayTimelineScreen)).day,

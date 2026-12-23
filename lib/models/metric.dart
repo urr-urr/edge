@@ -2,6 +2,8 @@
 // shape every backend metric returns (see CONFIDENCE.md §6). Parsed defensively:
 // the backend is finalized in parallel, so any field may be missing.
 
+import 'plain_reason.dart';
+
 /// Confidence/honesty tier from CONFIDENCE.md.
 enum MetricTier { authoritative, high, estimate, relative, unknown }
 
@@ -202,6 +204,7 @@ const _inputWhy = {
       'Too few half-hour stretches of clean breathing through the night to '
           'compare against each other.',
   'skin_temp': 'No skin temperature was recorded for this night.',
+  'settled_skin_temp': kUnsettledSkinTemp, // Fork
   'accel_1hz': 'No motion was recorded alongside the heart rate.',
   // NOT a wait-and-it-fills absence: an imported day has no raw behind it to
   // re-derive from, so the copy must not imply that wearing the band will
@@ -271,7 +274,7 @@ String? whyFromNote(String? note, {String unit = 'nights'}) {
   // The pipeline's own "we could not attribute this" marker. It exists so an
   // absence never has to borrow a plausible reason, so it renders as no reason.
   if (s == 'unknown_cause') return null;
-  return _machineNote.hasMatch(s) ? null : s;
+  return _machineNote.hasMatch(s) ? null : plainReason(s) ?? s;
 }
 
 /// Pull a per-metric flag map ({c, tier, label, beta}) out of a row's `flags`

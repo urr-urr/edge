@@ -15,6 +15,7 @@ import '../../data/night_log.dart';
 import '../../notify/relay_night.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
+import '../../state/night_queue.dart';
 import '../../sync/bedtime_marks.dart';
 import '../ui2.dart';
 import 'home_screen.dart' show clockOfTs, hm;
@@ -77,8 +78,8 @@ class NightTimelineCard extends StatefulWidget {
   final String? day;
   final Map<String, dynamic> night;
 
-  /// After the editor saved or reset the night and its re-analysis finished,
-  /// so the screen re-reads the night's figures.
+  /// The night was analysed again with what the user entered, so the screen
+  /// re-reads its figures.
   final Future<void> Function()? onChanged;
 
   const NightTimelineCard(this.night, {super.key, this.day, this.onChanged});
@@ -89,6 +90,10 @@ class NightTimelineCard extends StatefulWidget {
 
 class _NightTimelineCardState extends State<NightTimelineCard> {
   NightRecord? _record;
+
+  /// Nights still being analysed again, null under a golden with no app.
+  NightQueue? _nights;
+  bool _working = false;
 
   @override
   void initState() {
@@ -105,7 +110,27 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_nights != null) return;
+    try {
+      _nights = context.read<AppState>().nights..addListener(_onNights);
+    } catch (_) {
+      return;
+    }
+    _working = _nights!.working(widget.day);
+  }
+
+  void _onNights() {
+    if (!mounted) return;
+    final was = _working;
+    setState(() => _working = _nights!.working(widget.day));
+    if (was && !_working) widget.onChanged?.call();
+  }
+
+  @override
   void dispose() {
+    _nights?.removeListener(_onNights);
     NightLog.revision.removeListener(_onMarks);
     BedtimeMarks.revision.removeListener(_onMarks);
     super.dispose();
@@ -116,6 +141,7 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
     super.didUpdateWidget(old);
     if (old.day == widget.day) return;
     _record = null; // the other night's, and the editor would save it here
+    _working = _nights?.working(widget.day) ?? false;
     _load();
   }
 
@@ -164,7 +190,8 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
       }
     }
     if (!mounted) return;
-    final saved = await Navigator.of(context).push<bool>(
+    // A save moves [NightLog.revision], which re-reads the entry here.
+    final counts = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => NightEditScreen(
           day: day,
@@ -174,8 +201,14 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
         ),
       ),
     );
-    await _load();
-    if (saved == true) await widget.onChanged?.call();
+    if (counts != false || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(tr(
+            context,
+            'Saved. This night\'s recording is no longer on the phone, so its '
+                'figures stay as they are.',
+            'Gespeichert. Die Aufzeichnung dieser Nacht ist nicht mehr auf dem '
+                'Handy, ihre Werte bleiben deshalb unverändert.'))));
   }
 
   /// Whether [day] is tonight's night and no wake of it is confirmed yet.
@@ -314,6 +347,46 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
             ),
           const SizedBox(height: S.x2),
           Text(source, style: F.over.copyWith(color: p.ink3, height: 1.4)),
+          if (_working)
+            Padding(
+              padding: const EdgeInsets.only(top: S.x3),
+              child: Row(children: [
+                const SizedBox.square(
+                    dimension: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: S.x3),
+                Expanded(
+                  child: Text(
+                    tr(
+                        c,
+                        'The night is being re-analysed in the background; '
+                            'its figures update by themselves.',
+                        'Die Nacht wird im Hintergrund neu ausgewertet, die '
+                            'Werte aktualisieren sich von selbst.'),
+                    style: F.cap.copyWith(color: p.ink2, height: 1.4),
+                  ),
+                ),
+              ]),
+            )
+          else if (_nights?.failed(widget.day) ?? false) ...[
+            const SizedBox(height: S.x3),
+            Text(
+              tr(
+                  c,
+                  'Your entry is saved, but the night could not be '
+                      're-analysed.',
+                  'Dein Eintrag ist gespeichert, aber die Nacht ließ sich '
+                      'nicht neu auswerten.'),
+              style: F.cap.copyWith(color: p.on(C.red), height: 1.4),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => _nights!.add(widget.day!),
+                child: Text(tr(c, 'Try again', 'Erneut versuchen')),
+              ),
+            ),
+          ],
           if (widget.day != null) ...[
             const SizedBox(height: S.x2),
             Align(
@@ -333,8 +406,9 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
   }
 }
 
-/// The editor: in bed, asleep, awakenings, awake for good, up. Saving
-/// re-analyses the night with it.
+/// The editor: in bed, asleep, awakenings, awake for good, up. It closes as
+/// soon as the entry is stored; the night is analysed again behind it. Pops
+/// false when that is no longer possible, see [AppState.saveNight].
 class NightEditScreen extends StatefulWidget {
   final String day;
   final NightRecord initial;
@@ -430,67 +504,35 @@ class _NightEditScreenState extends State<NightEditScreen> {
               '„Im Bett“ oder „Eingeschlafen“ ein.'));
       return;
     }
-    final app = context.read<AppState>();
-    setState(() => (_busy = true, _error = null));
-    try {
-      await NightLog.save(widget.day, draft);
-      final said = draft.saidAwake;
-      final tonight = widget.day == todayLabel();
-      if (said != null && tonight) {
+    final said = draft.saidAwake;
+    await _store((app) async {
+      // An end taken back takes the window saved with it along, or the night
+      // would still end there, with nothing on screen saying so.
+      final counts = await app.saveNight(widget.day, draft,
+          dropWindow: widget.hasRecord && _spans(widget.initial));
+      if (said != null && widget.day == todayLabel()) {
         RelayNight.noteMorning(
             DateTime.fromMillisecondsSinceEpoch(said * 1000));
-      }
-      var windowSet = false;
-      if (start != null && end != null) {
-        try {
-          // Restages the night inside your window and re-derives it; the
-          // record above is applied on top in that same pass.
-          await app.setSleepOverride(
-            widget.day,
-            DateTime.fromMillisecondsSinceEpoch(start * 1000),
-            DateTime.fromMillisecondsSinceEpoch(end * 1000),
-          );
-          windowSet = true;
-        } catch (_) {
-          // The night's raw data may be gone; the awakenings still count on
-          // the night as it was staged.
-        }
-      } else if (widget.hasRecord && _spans(widget.initial)) {
-        try {
-          // An end was taken back. The window saved with it goes too, or the
-          // night would still end there, with nothing on screen saying so.
-          await app.clearSleepOverride(widget.day);
-          windowSet = true;
-        } catch (_) {
-          // As above.
+        // Recovery is final once the record reaches the wake you entered. If
+        // the band has not handed that part over yet, fetch it now instead of
+        // at the next interval; the sync re-analyses today by itself.
+        if ((await LocalDb.lastDecodedRecTs() ?? 0) < said) {
+          unawaited(app.syncNow());
         }
       }
-      if (!windowSet) await app.reanalyzeNight(widget.day);
-      // Recovery is final once the record reaches the wake you entered. If
-      // the band has not handed that part over yet, fetch it now instead of
-      // at the next interval; the sync re-analyses today by itself.
-      if (said != null &&
-          tonight &&
-          (await LocalDb.lastDecodedRecTs() ?? 0) < said) {
-        unawaited(app.syncNow());
-      }
-      if (mounted) Navigator.of(context).pop(true);
-    } catch (e) {
-      if (mounted) setState(() => (_busy = false, _error = '$e'));
-    }
+      return counts;
+    });
   }
 
-  Future<void> _reset() async {
+  Future<void> _reset() => _store((app) =>
+      app.saveNight(widget.day, NightRecord.empty, dropWindow: true));
+
+  Future<void> _store(Future<bool> Function(AppState app) write) async {
     final app = context.read<AppState>();
     setState(() => (_busy = true, _error = null));
     try {
-      await NightLog.delete(widget.day);
-      try {
-        await app.clearSleepOverride(widget.day);
-      } catch (_) {
-        await app.reanalyzeNight(widget.day);
-      }
-      if (mounted) Navigator.of(context).pop(true);
+      final counts = await write(app);
+      if (mounted) Navigator.of(context).pop(counts);
     } catch (e) {
       if (mounted) setState(() => (_busy = false, _error = '$e'));
     }
@@ -600,33 +642,23 @@ class _NightEditScreenState extends State<NightEditScreen> {
               Text(_error!, style: F.cap.copyWith(color: p.on(C.red))),
             ],
             const SizedBox(height: S.x5),
-            if (_busy)
-              Column(children: [
-                const CircularProgressIndicator(),
-                const SizedBox(height: S.x2),
-                Text(
-                    tr(c, 'Re-analysing the night…',
-                        'Nacht wird neu ausgewertet…'),
-                    style: F.cap.copyWith(color: p.ink3)),
-              ])
-            else ...[
+            BigButton(
+              tr(c, 'Save and re-analyse', 'Speichern und neu auswerten'),
+              icon: LucideIcons.check,
+              color: C.indigo,
+              busy: _busy,
+              onTap: _busy ? null : _save,
+            ),
+            if (widget.hasRecord) ...[
+              const SizedBox(height: S.x3),
               BigButton(
-                tr(c, 'Save and re-analyse', 'Speichern und neu auswerten'),
-                icon: LucideIcons.check,
-                color: C.indigo,
-                onTap: _save,
+                tr(c, "Back to the band's night",
+                    'Zurück zur Band-Auswertung'),
+                icon: LucideIcons.rotateCcw,
+                color: C.red,
+                soft: true,
+                onTap: _busy ? null : _reset,
               ),
-              if (widget.hasRecord) ...[
-                const SizedBox(height: S.x3),
-                BigButton(
-                  tr(c, "Back to the band's night",
-                      'Zurück zur Band-Auswertung'),
-                  icon: LucideIcons.rotateCcw,
-                  color: C.red,
-                  soft: true,
-                  onTap: _reset,
-                ),
-              ],
             ],
           ],
         ),

@@ -5997,7 +5997,7 @@
   "@investigateMethodHrvRmssd": {
     "description": "Investigate: how the nightly HRV (RMSSD) figure is computed."
   },
-  "investigateMethodRespRate": "Breathing rate recovered from respiratory sinus arrhythmia — the periodic modulation breathing imposes on beat timing. The spectral peak is found in overlapping five-minute stretches of clean beats (Lomb–Scargle on native beat times) and the night's rate is their median, reported only when most stretches agree. At a sleeping heart rate near or below 48 bpm the beats are too slow to resolve normal breathing, and the rate is withheld.",
+  "investigateMethodRespRate": "Breathing rate recovered from respiratory sinus arrhythmia — the periodic modulation breathing imposes on beat timing. The spectral peak is found in overlapping five-minute stretches of clean beats (Lomb–Scargle on native beat times) and the night's rate is their median, reported only when most stretches agree. If much of a night is too rough for that, only the stretches with a clear breathing peak count. A slow heart can make fast breathing look slower than it is, so a rate that could be such a mix-up is withheld.",
   "@investigateMethodRespRate": {
     "description": "Investigate: how the nightly respiratory rate is computed."
   },

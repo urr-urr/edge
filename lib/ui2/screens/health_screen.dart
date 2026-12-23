@@ -1365,6 +1365,34 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
             onTap: () => go(c, const MetricDetail('wear'))),
     ];
 
+    // Fork: a reading the night did not give says why. Its row was left out, so
+    // weeks without a breathing rate or a temperature looked like something the
+    // app cannot do. Not on a day with nothing at all: the card for that is the
+    // one reason for everything.
+    StatusCard? gap(String name, Object? block, {required bool night}) =>
+        StatusCard.forMetric(
+            l?.healthNoMetric(nounInSentence(l, name)) ??
+                'No ${nounInSentence(l, name)}',
+            night
+                ? metricOf(block)
+                : const Metric(note: 'need_input:name=scored_night'));
+    final sleepWindow = v.lungs['sleep_window'];
+    final tempBlock = d.today['skin_temp'];
+    final gaps = <StatusCard>[
+      if (rows.isNotEmpty) ...[
+        if (resp == null)
+          ?gap(l?.healthRowRespRate ?? 'Respiratory rate', respBlock,
+              night: sleepWindow is Map && sleepWindow['start'] != null),
+        // The temperature is the newest night's, whatever day is open. A block
+        // without a note is a day that had no night to read.
+        if (temp == null &&
+            tempBlock is Map &&
+            (_vDay == null || _vDay == v.days.firstOrNull))
+          ?gap(l?.healthRowSkinTemp ?? 'Skin temperature', tempBlock,
+              night: tempBlock['note'] != null),
+      ],
+    ];
+
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       ...dayNavRow(_vDay ?? v.day, v.days, _goVitalsDay),
       if (rows.isEmpty)
@@ -1385,6 +1413,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
             ],
           ]),
         ),
+      for (final g in gaps) ...[const SizedBox(height: S.x3), g],
 
       // No skin-temperature caveat card here. The row's own unit already says
       // the reading is relative, and `metric_detail` carries the method for
