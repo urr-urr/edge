@@ -454,15 +454,40 @@ class AppState extends ChangeNotifier {
 
   Timer? _wakeReconcileTimer;
   int? _wakeReconciledEpoch = -1;
+  Future<void> _wakeReconciling = Future.value();
 
-  /// Re-arm the phone alarm when the band alarm changed. Called from a
+  /// Where the phone alarm is set. Tests put a recorder here.
+  @visibleForTesting
+  NotificationService wakeNotifications = NotificationService.instance;
+
+  /// Fork: the alarm (epoch seconds) the phone alarm stands behind — the next
+  /// one set in the app, past one already given up after an early wake. Not
+  /// [alarmEpoch]: that is what the band was last given, and an alarm set,
+  /// moved or switched off without a connection has not reached it.
+  @visibleForTesting
+  int? get nextSetAlarmEpoch {
+    final from =
+        alarmArmFromSkipping(_alarms, DateTime.now(), AlarmSkip.skippedEpoch);
+    final next = nextAlarmHit(_alarms, from)?.at;
+    return next == null ? null : next.millisecondsSinceEpoch ~/ 1000;
+  }
+
+  /// Re-arm the phone alarm when the next alarm changed. Called from a
   /// listener (cheap int compare) and a slow timer.
   void _reconcileWakeIfChanged({bool force = false}) {
-    final e = alarmEpoch;
+    // Before the alarms are read, or when they cannot be, an empty list says
+    // nothing: the phone alarm already set stays.
+    if (!_alarmsRead) return;
+    final e = nextSetAlarmEpoch;
     if (!force && e == _wakeReconciledEpoch) return;
     _wakeReconciledEpoch = e;
     WakeBackup.setTexts(german: LocaleController.displayLanguageCode == 'de');
-    unawaited(WakeBackup.reconcile(e, log: _log));
+    // One after the other, and none may hold up the next for good.
+    _wakeReconciling = _wakeReconciling
+        .then((_) => WakeBackup.reconcile(e,
+            notifications: wakeNotifications, log: _log))
+        .timeout(const Duration(seconds: 30))
+        .catchError((Object err) => _log('[wake] phone alarm: $err'));
   }
 
   /// Fork: nights whose record changed and that are not analysed again yet
@@ -6865,6 +6890,9 @@ class AppState extends ChangeNotifier {
   List<AlarmItem> _alarms = const [];
   List<AlarmItem> get alarms => _alarms;
 
+  /// Fork: [_alarms] was read from the database at least once.
+  bool _alarmsRead = false;
+
   /// One-time alarms still ahead (unix seconds, ascending), kept beside the
   /// weekly schedule; see [kOnceAlarmsKey].
   List<int> _onceAlarms = const [];
@@ -6896,6 +6924,7 @@ class AppState extends ChangeNotifier {
       final rows = await LocalDb.alarmScheduleRows();
       if (_resetOrDisposed(gen)) return;
       _alarms = loaded;
+      _alarmsRead = true;
       _schedule = fillDefaultAlarmSchedule(
           [for (final r in rows) AlarmScheduleEntry.fromRow(r)]);
       _onceAlarms = parseOnceAlarms(prefs.getString(kOnceAlarmsKey), now);

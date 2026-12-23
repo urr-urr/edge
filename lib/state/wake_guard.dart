@@ -16,10 +16,10 @@
 //  2. PHONE ALARM. A real alarm on the phone (alarm sound in a loop, through
 //     Do Not Disturb), registered with the OS alarm clock so it rings with no
 //     Dart running. It is armed for [WakeSettings.backupMin] minutes after the
-//     alarm time while the band alarm is set, moved to that long after the
-//     ACTUAL fire when the band fires early (smart wake), and cancelled the
-//     moment the guard sees you awake. If the phone never hears from the band
-//     at all, it rings — the safe failure.
+//     next alarm set in the APP, whether or not the band has taken that one
+//     yet; moved to that long after the ACTUAL fire when the band fires early
+//     (smart wake), and cancelled the moment the guard sees you awake. If the
+//     phone never hears from the band at all, it rings — the safe failure.
 //
 // Nothing here writes a metric; the heart rate is read, compared and dropped.
 
@@ -289,41 +289,75 @@ class WakeGuard {
 ///
 /// One upcoming phone alarm at a time, on one of two alternating ids: arming
 /// tomorrow's must never replace today's while it rings.
+///
+/// It stands behind the next alarm set in the APP, not behind the one the band
+/// was last given. An alarm saved, moved or switched off while the band is out
+/// of reach is only in the app until the next connect; going by the band, the
+/// phone kept silent for it as well, or rang at the old time.
 class WakeBackup {
   WakeBackup._();
 
-  /// "epochSec:id" of the upcoming phone alarm, or empty.
+  /// The upcoming phone alarm ([_Armed] as text), or empty.
   static const String _kUpcoming = 'plus_wake_upcoming';
+
+  /// The phone alarm whose alarm time has come — about to ring, or ringing —
+  /// once the next one has taken its place above. Whoever sees the user up
+  /// must still be able to call it off.
+  static const String _kDue = 'plus_wake_due';
 
   /// The armed alarm (epoch seconds) the user was last seen awake for, 0 for
   /// none. Its phone alarm is not armed again.
   static const String _kAwakeEpoch = 'plus_wake_awake_epoch';
 
   static String title = 'Wake up';
-  static String body = 'Your band alarm went off. Stop the alarm here.';
+  static String body = 'It is time. Stop the alarm here.';
   static String stopLabel = 'Stop';
 
   /// Localise the texts the OS will show with no Dart running.
   static void setTexts({required bool german}) {
     title = german ? 'Aufwachen' : 'Wake up';
     body = german
-        ? 'Dein Band-Wecker hat ausgelöst. Hier den Wecker beenden.'
-        : 'Your band alarm went off. Stop the alarm here.';
+        ? 'Es ist Zeit. Hier den Wecker beenden.'
+        : 'It is time. Stop the alarm here.';
     stopLabel = german ? 'Stopp' : 'Stop';
   }
 
-  static ({int epoch, int id})? _upcoming() {
-    final raw = Prefs.getString(_kUpcoming, '');
-    final parts = raw.split(':');
-    if (parts.length != 2) return null;
-    final e = int.tryParse(parts[0]);
-    final id = int.tryParse(parts[1]);
-    if (e == null || id == null) return null;
-    return (epoch: e, id: id);
+  static _Armed? _parse(String raw) {
+    final parts = raw.split(':').map(int.tryParse).toList();
+    if (parts.length < 2 || parts.contains(null)) return null;
+    // Up to plus.19 the delay was not noted: 0 has it set once more.
+    return (
+      epoch: parts[0]!,
+      id: parts[1]!,
+      delayMin: parts.length > 2 ? parts[2]! : 0,
+    );
   }
 
-  static void _setUpcoming(({int epoch, int id})? u) =>
-      Prefs.setString(_kUpcoming, u == null ? '' : '${u.epoch}:${u.id}');
+  static String _text(_Armed? a) =>
+      a == null ? '' : '${a.epoch}:${a.id}:${a.delayMin}';
+
+  static _Armed? _upcoming() => _parse(Prefs.getString(_kUpcoming, ''));
+  static void _setUpcoming(_Armed? a) => Prefs.setString(_kUpcoming, _text(a));
+
+  static _Armed? _due() => _parse(Prefs.getString(_kDue, ''));
+  static void _setDue(_Armed? a) => Prefs.setString(_kDue, _text(a));
+
+  /// Drop the note of [a], then cancel it. In that order: a re-arm for the
+  /// NEXT alarm that lands while the cancel is in flight must not be wiped out
+  /// after it.
+  static Future<void> _callOff(_Armed a, NotificationService n) async {
+    if (_due() == a) _setDue(null);
+    if (_upcoming() == a) _setUpcoming(null);
+    await n.cancel(a.id);
+  }
+
+  /// Whether this process has set the noted phone alarm itself. The note alone
+  /// is no proof: Android drops an app's alarms when it is force-stopped.
+  static bool _setHere = false;
+
+  /// As after a restart of the app.
+  @visibleForTesting
+  static void forgetProcess() => _setHere = false;
 
   static int _nowSec() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
@@ -334,27 +368,27 @@ class WakeBackup {
   /// The band alarm for [epochSec] fired (at [firedAt]): drop its pre-armed
   /// phone alarm, which the guard replaces with one timed from the real fire.
   /// Smart wake fires up to an hour early, so a missing or mismatched epoch is
-  /// matched by time instead.
+  /// matched by time instead. Only that one goes: with a second alarm the same
+  /// morning, the one still to come keeps its phone alarm.
   static Future<void> cancelUpcomingFor(
       int? epochSec, DateTime firedAt, NotificationService n) async {
-    final u = _upcoming();
-    if (u == null) return;
     final firedSec = firedAt.millisecondsSinceEpoch ~/ 1000;
-    final same = epochSec == u.epoch || (u.epoch - firedSec).abs() <= 2 * 3600;
-    if (!same) return;
-    // Forgotten before the await: a re-arm for the NEXT alarm that lands
-    // while the cancel is in flight must not be wiped out after it.
-    _setUpcoming(null);
-    await n.cancel(u.id);
+    int off(_Armed a) =>
+        a.epoch == epochSec ? -1 : (a.epoch - firedSec).abs();
+    _Armed? hit;
+    for (final a in [_due(), _upcoming()].nonNulls) {
+      if (off(a) > 2 * 3600) continue;
+      if (hit == null || off(a) < off(hit)) hit = a;
+    }
+    if (hit != null) await _callOff(hit, n);
   }
 
-  /// Cancel the upcoming phone alarm when its band alarm time has passed —
-  /// the guard decided the user is awake.
+  /// Cancel the phone alarm whose band alarm time has passed — the guard
+  /// decided the user is awake.
   static Future<void> cancelDueUpcoming(NotificationService n) async {
-    final u = _upcoming();
-    if (u == null || u.epoch > _nowSec()) return;
-    _setUpcoming(null);
-    await n.cancel(u.id);
+    final due = _due(), next = _upcoming();
+    if (due != null) await _callOff(due, n);
+    if (next != null && next.epoch <= _nowSec()) await _callOff(next, n);
   }
 
   /// The user is up for the alarm armed at [epochSec]: [reconcile] leaves its
@@ -372,17 +406,19 @@ class WakeBackup {
   static bool awakeFor(int? epochSec) =>
       epochSec != null && epochSec > 0 && epochSec == _awakeEpoch;
 
-  /// Cancel the upcoming phone alarm if it is the one for [epochSec].
+  /// Cancel the phone alarm for [epochSec], if one is noted.
   static Future<void> cancelUpcomingOf(
       int? epochSec, NotificationService n) async {
-    final u = _upcoming();
-    if (epochSec == null || u == null || u.epoch != epochSec) return;
-    _setUpcoming(null);
-    await n.cancel(u.id);
+    for (final a in [_due(), _upcoming()].nonNulls) {
+      if (a.epoch == epochSec) await _callOff(a, n);
+    }
   }
 
-  /// Make the upcoming phone alarm match the armed band alarm [alarmEpochSec]
-  /// (null = none). Idempotent; cheap when nothing changed.
+  /// Make the upcoming phone alarm match the next alarm [alarmEpochSec] set in
+  /// the app (null = none) and the chosen delay. Idempotent; cheap when nothing
+  /// changed. Calls must not overlap (AppState queues them): one that switches
+  /// the alarm off while another is still arming it would find nothing to
+  /// cancel.
   static Future<void> reconcile(
     int? alarmEpochSec, {
     NotificationService? notifications,
@@ -399,21 +435,30 @@ class WakeBackup {
       awakeEpochSec: _awakeEpoch,
     );
     final have = _upcoming();
-    if (want == have?.epoch) return;
-    if (have != null) {
-      // One whose alarm time has passed is due or ringing: it stays, and the
-      // user stops it. One still ahead belongs to an alarm that moved or was
-      // cleared, and goes.
+    if (want == have?.epoch &&
+        (have == null || (_setHere && have.delayMin == backup))) {
+      return;
+    }
+    if (have != null && have.epoch != want) {
       if (have.epoch > nowSec) {
-        await n.cancel(have.id);
+        // Still ahead: it belongs to an alarm that moved or was cleared.
+        await _callOff(have, n);
         log?.call('[wake] upcoming phone alarm for ${have.epoch} cancelled');
+      } else {
+        // Its time has come: it is about to ring or ringing. It stays, until
+        // the user stops it or the guard sees them up.
+        _setDue(have);
+        _setUpcoming(null);
       }
-      _setUpcoming(null);
     }
     if (want == null) return;
-    final id = have?.id == NotificationService.idWakeUpcomingA
-        ? NotificationService.idWakeUpcomingB
-        : NotificationService.idWakeUpcomingA;
+    // The same alarm again (new delay, new process) replaces itself; any other
+    // keeps clear of the id that may be ringing.
+    final id = have?.epoch == want
+        ? have!.id
+        : (_due() ?? have)?.id == NotificationService.idWakeUpcomingA
+            ? NotificationService.idWakeUpcomingB
+            : NotificationService.idWakeUpcomingA;
     final at = DateTime.fromMillisecondsSinceEpoch(want * 1000)
         .add(Duration(minutes: backup));
     final ok = await n.scheduleWakeBackup(
@@ -423,15 +468,23 @@ class WakeBackup {
       body: body,
       stopLabel: stopLabel,
     );
-    if (ok) _setUpcoming((epoch: want, id: id));
+    if (ok) {
+      _setUpcoming((epoch: want, id: id, delayMin: backup));
+      _setHere = true;
+    }
     log?.call('[wake] phone alarm ${ok ? 'armed' : 'NOT armed'} for $at');
   }
 }
 
-/// The band alarm (epoch seconds) whose phone alarm should be armed ahead, or
-/// null for none: the guard is on with a phone alarm, the alarm is still to
-/// come, and the user has not already been seen awake for it — after a smart
-/// wake early buzz they are up before its time, and it must not ring then.
+/// A phone alarm the OS holds: the alarm it stands behind (epoch seconds), the
+/// notification id it was scheduled under, and how long after the alarm it
+/// rings. Stored as "epoch:id:delayMin".
+typedef _Armed = ({int epoch, int id, int delayMin});
+
+/// The alarm (epoch seconds) whose phone alarm should be armed ahead, or null
+/// for none: the guard is on with a phone alarm, the alarm is still to come,
+/// and the user has not already been seen awake for it — after a smart wake
+/// early buzz they are up before its time, and it must not ring then.
 @visibleForTesting
 int? wakeBackupWanted({
   required bool enabled,

@@ -24,7 +24,8 @@ report problems with Edge+ here, not upstream.
   until your pulse stays at 90 bpm or more for 15 s. Threshold adjustable. Works with Smart Wake
   and with every alarm you set.
 - **Phone alarm as backup.** A real alarm on the phone, also in Do Not Disturb, two minutes
-  later. Cancelled as soon as you are seen awake.
+  later. Cancelled as soon as you are seen awake. It also rings for an alarm the band has not
+  received yet.
 - **Smart Wake waits for your sleep need.** It only wakes you early in the window once tonight's
   sleep has reached your learned sleep need; otherwise the band wakes you at the set time.
 
