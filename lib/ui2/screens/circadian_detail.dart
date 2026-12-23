@@ -24,8 +24,11 @@ import 'package:openstrap_analytics/onehz.dart' as ana;
 import '../../data/day_label.dart';
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
+import '../../l10n/date_text.dart';
+import '../../state/locale_controller.dart';
 import '../../models/metric.dart';
 import '../ui2.dart';
+import 'detail_load.dart';
 import 'home_screen.dart';
 import 'metric_detail.dart';
 
@@ -258,14 +261,15 @@ class CircadianData {
 /// Hours past midnight → a wall clock, in the app's one clock format.
 String _hourClock(num? h) => h == null ? '' : clock(((h % 24) * 60).round());
 
-/// `'YYYY-MM-DD'` → `'9 Aug'`. Built off [prettyDay] rather than a second month
-/// table: two dates spelled "Saturday, 9 August" do not fit one table row, and
-/// this screen's own actogram axis already prints bare dates.
-String _shortDay(Object? day) {
-  final parts = prettyDay(day?.toString()).split(', ');
-  if (parts.length < 2) return '';
-  final dm = parts.last.split(' ');
-  return dm.length < 2 ? parts.last : '${dm[0]} ${dm[1].substring(0, 3)}';
+/// `'YYYY-MM-DD'` → `'9 Aug'` in the display language. The abbreviation comes
+/// from the locale's own pattern: slicing the month name at 3 chars threw on
+/// two-character months (zh "八月").
+@visibleForTesting
+String shortDay(Object? day, [String? code]) {
+  final d = DateTime.tryParse(day?.toString() ?? '');
+  if (d == null) return '';
+  return localizedDate(d, code ?? LocaleController.displayLanguageCode,
+      pattern: 'd MMM');
 }
 
 class CircadianDetail extends StatefulWidget {
@@ -281,49 +285,32 @@ class CircadianDetail extends StatefulWidget {
   State<CircadianDetail> createState() => _CircadianDetailState();
 }
 
-class _CircadianDetailState extends State<CircadianDetail> {
-  CircadianData? _d;
-  bool _loading = true;
+class _CircadianDetailState extends DetailState<CircadianDetail, CircadianData> {
+  _CircadianDetailState() : super('circadian_detail');
 
-  /// Whether the non-parametric battery is unfolded. Off by default.
+  @override
+  CircadianData? get handed => widget.data;
+  @override
+  List<Object> get filters => [widget.advanced];
+  @override
+  Future<CircadianData> read(LocalRepository repo) =>
+      CircadianData.load(repo);
+
   bool _showStrength = false;
-
-  /// SLP-08 — whether the two rows naming the least-alike pair of nights are
-  /// unfolded. Off by default: the regularity index is one row today, and the
-  /// decomposition of it is two more that nobody asked for until they did.
   bool _showNights = false;
 
+  // One empty night column per night the last value drew, so the chart and
+  // rhythm cards mount. No night's hours are carried over.
   @override
-  void initState() {
-    super.initState();
-    if (widget.data != null) {
-      _d = widget.data;
-      _loading = false;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-  }
-
-  Future<void> _load() async {
-    final repo = repoOf(context);
-    if (repo == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    try {
-      final d = await CircadianData.load(repo);
-      if (mounted) setState(() => (_d = d, _loading = false));
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
+  CircadianData shape(CircadianData? last) => CircadianData(actogram: [
+    for (var i = 0; i < (last?.actogram.length ?? 0).clamp(1, 60); i++)
+      List<double>.filled(24, 0),
+  ]);
 
   @override
-  Widget build(BuildContext c) {
+  Widget detail(BuildContext c, CircadianData? value) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    final d = _d ?? const CircadianData();
-    final drawn = d.actogram.where((e) => e != null).length;
 
     final advanced = widget.advanced;
     return detailScaffold(
@@ -332,10 +319,20 @@ class _CircadianDetailState extends State<CircadianDetail> {
             ? (l?.advancedRhythmTitle ?? 'Sleep timing and daily rhythm')
             : (l?.circadianDetailTitle ?? 'Body clock'),
         [
-      if (_loading && _d == null) ...[
-        const SizedBox(height: S.x8),
-        const Center(child: CircularProgressIndicator()),
-      ] else if (advanced) ...[
+      if (Shown.failed(c, model.key))
+        StatusCard(
+          l?.wellnessLoadFailedTitle ?? 'This could not be read',
+          l?.homeLoadFailedBody ??
+              'The stored day failed to load. Nothing was deleted — this is a '
+                  'read that went wrong, not missing data.',
+          fix: l?.homeTryAgain ?? 'Try again',
+          icon: LucideIcons.databaseZap,
+          onFix: () => load(LoadCause.retry),
+        )
+      else detailBody(c, (d) {
+      final drawn = d.actogram.where((e) => e != null).length;
+      return [
+      if (advanced) ...[
         if (drawn == 0)
           StatusCard(
             l?.circadianDetailNoNightsTitle ?? 'No nights to plot yet',
@@ -349,7 +346,7 @@ class _CircadianDetailState extends State<CircadianDetail> {
               title: l?.circadianDetailSleepTitle ?? 'Sleep, night by night',
               // Hour of day is what the vertical axis IS. The old card replaced
               // the axis with a sentence describing it.
-              unit: 'hour of day',
+              unit: l?.circadianDetailUnitHourOfDay ?? 'hour of day',
               height: 190,
               yAxis: AxisSpec(
                   min: 0,
@@ -408,6 +405,8 @@ class _CircadianDetailState extends State<CircadianDetail> {
         ),
 
       ],
+      ];
+      }),
     ]);
   }
 
@@ -504,7 +503,7 @@ class _CircadianDetailState extends State<CircadianDetail> {
               'How today is likely to run',
           // There is no unit. Saying so is more honest than borrowing one, and
           // the frame renders it in the slot a unit would have occupied.
-          unit: 'shape only',
+          unit: l?.circadianDetailUnitShapeOnly ?? 'shape only',
           height: 96,
           xLabels: [
             _hourClock(v.startHour),
@@ -584,7 +583,7 @@ class _CircadianDetailState extends State<CircadianDetail> {
       // name the pair that agreed least and print it on the same scale.
       if (showNights)
         (l?.circadianDetailNightsLeastAlike ?? 'Nights least alike',
-            '${_shortDay(worst['prev_date'])} → ${_shortDay(worst['date'])}'),
+            '${shortDay(worst['prev_date'])} → ${shortDay(worst['date'])}'),
       if (showNights)
         (l?.circadianDetailSamePairScale ?? 'That pair, same scale',
             '${(worst['sri'] as num).round()} / 100'),

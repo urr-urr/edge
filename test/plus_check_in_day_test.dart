@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/data/habit_schedule.dart';
 import 'package:openstrap_edge/data/journal_fields.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
@@ -239,6 +240,64 @@ void main() {
     await showsTicked(t, false);
     await t.tap(find.text('Reading'));
     await storedTicks(t, {_tue, _wed, _thu});
+  });
+
+  testWidgets('a habit for certain weekdays is asked for on those',
+      (t) async {
+    JournalFieldSpec on(String label, List<int> days) => JournalFieldSpec(
+          key: customJournalFieldKey(label),
+          label: label,
+          kind: JournalFieldKind.rating,
+          unit: '',
+          max: 1,
+          step: 1,
+          weekdays: habitMaskFromDays(days),
+          custom: true,
+        );
+    await t.runAsync(() async {
+      await LocalDb.putJournalFieldDef(on('Swimming', [DateTime.wednesday]));
+      await LocalDb.putJournalFieldDef(on('Sauna', [DateTime.tuesday]));
+    });
+    now = DateTime(2026, 12, 23, 10); // a Wednesday
+    await open(t);
+    expect(find.text('Swimming'), findsOneWidget);
+    expect(find.text('Sauna'), findsNothing);
+
+    // Done on a day off, ticked on the Habits tab's strip: it is there, and
+    // the tick can be taken back.
+    await t.runAsync(() => LocalDb.putJournalMetrics(
+        _wed, {'custom_sauna': const JournalMetricValue(1)}));
+    await until(t, () async => find.text('Sauna').evaluate().isNotEmpty);
+    await settle(t);
+    await t.tap(find.text('Sauna'));
+    await until(t, () async => find.text('Sauna').evaluate().isEmpty);
+    expect(find.text('Sauna'), findsNothing);
+
+    await t.tap(find.text('Yesterday'));
+    await settle(t);
+    expect(find.text('Sauna'), findsOneWidget);
+    expect(find.text('Swimming'), findsNothing);
+    expect(find.text('Manage habits'), findsOneWidget);
+  });
+
+  testWidgets('no habit due that day is not "no habits yet"', (t) async {
+    await t.runAsync(() async {
+      await LocalDb.updateJournalFieldDef(JournalFieldSpec(
+        key: 'custom_reading',
+        label: 'Reading',
+        kind: JournalFieldKind.rating,
+        unit: '',
+        max: 1,
+        step: 1,
+        weekdays: habitMaskFromDays([DateTime.monday]),
+        custom: true,
+      ));
+    });
+    now = DateTime(2026, 12, 23, 10);
+    await open(t);
+    expect(find.text('Reading'), findsNothing);
+    expect(find.text('Manage habits'), findsOneWidget);
+    expect(find.text('Add habits'), findsNothing);
   });
 
   testWidgets('a tick set on another screen shows up', (t) async {

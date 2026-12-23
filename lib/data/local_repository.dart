@@ -62,6 +62,7 @@ abstract class LocalRepository {
       throw UnimplementedError('pendingActivities');
   Future<void> confirmActivity(ActivitySuggestion suggestion, {
     int? startTs, int? endTs, String? workoutType,
+    List<ActivitySuggestion> mergeWith = const [],
   }) => throw UnimplementedError('confirmActivity');
   Future<void> discardActivity(ActivitySuggestion suggestion) =>
       throw UnimplementedError('discardActivity');
@@ -379,6 +380,9 @@ abstract class LocalRepository {
 
   Future<void> postCustomJournalField(JournalFieldSpec spec) =>
       throw UnimplementedError('re-layer: postCustomJournalField');
+
+  Future<void> updateCustomJournalField(JournalFieldSpec spec) =>
+      throw UnimplementedError('re-layer: updateCustomJournalField');
 
   Future<void> deleteCustomJournalField(String key) =>
       throw UnimplementedError('re-layer: deleteCustomJournalField');

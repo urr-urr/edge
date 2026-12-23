@@ -271,6 +271,15 @@ class NotificationCenter {
     bool alarmExpectedTonight = false,
   }) async {
     final svc = NotificationService.instance;
+    // The habit band goes first and is armed again right after this pass
+    // (AppState.armHabitReminders), sized to what the other bands then leave
+    // under iOS's 64 pending requests. Left standing, it would sit on top of
+    // water and medication slots this pass is about to re-arm, possibly more
+    // of them than before, and the total could pass the limit in between.
+    await Future.wait([
+      for (var i = 0; i < NotificationService.maxHabitSlots; i++)
+        svc.cancel(NotificationService.idHabitsBase + i),
+    ]);
     await svc.cancel(NotificationService.idWeeklyRecap);
     // The night-check is decided fresh on every call (armedTonight is always a
     // real answer, unlike checkInDoneToday) — cancel unconditionally, then
@@ -316,9 +325,10 @@ class NotificationCenter {
     // are still real. Collapsing both into `const []` chose preserve for both,
     // so the deleted-medication case never got its cancel.
     if (!prefs.medsEnabled || medDefs != null) {
-      for (var i = 0; i < NotificationService.maxMedSlots; i++) {
-        await svc.cancel(NotificationService.idMedsBase + i);
-      }
+      await Future.wait([
+        for (var i = 0; i < NotificationService.maxMedSlots; i++)
+          svc.cancel(NotificationService.idMedsBase + i),
+      ]);
     }
     // idStillness is NOT a standing schedule and must not be cancelled with
     // them. It is a one-shot armed by live movement
@@ -334,9 +344,10 @@ class NotificationCenter {
     if (!prefs.movementEnabled) {
       await svc.cancel(NotificationService.idStillness);
     }
-    for (var i = 0; i < NotificationService.maxWaterSlots; i++) {
-      await svc.cancel(NotificationService.idWaterBase + i);
-    }
+    await Future.wait([
+      for (var i = 0; i < NotificationService.maxWaterSlots; i++)
+        svc.cancel(NotificationService.idWaterBase + i),
+    ]);
     final water = waterSlotMinutes(prefs);
     final wantWeekly = prefs.remindersEnabled && weeklyFinding != null;
     final now = DateTime.now();
@@ -410,6 +421,22 @@ class NotificationCenter {
     return t;
   }
 
+  /// The focus-timer end notification. The user started it, so no quiet-hours
+  /// or fired-key gate applies. True only when the OS registered it. Inexact
+  /// delivery: Android may hold it back in battery saving.
+  Future<bool> armFocusTimer(DateTime at) =>
+      NotificationService.instance.scheduleOnce(
+        id: NotificationService.idFocusTimer,
+        category: NotifCategory.reminders,
+        title: 'Focus timer',
+        body: 'Time is up.',
+        at: at,
+      );
+
+  /// True only when the cancel reached the plugin.
+  Future<bool> cancelFocusTimer() =>
+      NotificationService.instance.cancel(NotificationService.idFocusTimer);
+
   /// The 7pm one-shot itself. ONE-SHOT, not a daily repeat, for the same
   /// reason the check-in and med slots are: "armed for tonight" is a fact
   /// about today specifically, and a repeat would go on warning about a night
@@ -459,6 +486,43 @@ class NotificationCenter {
         route: kRouteMeds,
       );
     }
+  }
+
+  /// The habit reminders: one ONE-SHOT per slot, replacing whatever the habit
+  /// band held. Only a habit the user gave a time to ever reaches here, so the
+  /// text may name it: it is their own word for the thing they asked to be
+  /// reminded of, not a fact about their health.
+  ///
+  /// [candidates] is every reminder wanted, soonest first. How many fit is read
+  /// HERE, under the same lock the other bands are cancelled and re-armed
+  /// under, so the count is never taken mid-pass with a band cancelled; the
+  /// ones that fit are armed and RETURNED, so the strap buzz is armed from the
+  /// very same list.
+  Future<List<({String key, String label, DateTime at})>> armHabitReminders(
+      List<({String key, String label, DateTime at})> candidates) async {
+    var chosen = const <({String key, String label, DateTime at})>[];
+    await _synchronized(() async {
+      final svc = NotificationService.instance;
+      await Future.wait([
+        for (var i = 0; i < NotificationService.maxHabitSlots; i++)
+          svc.cancel(NotificationService.idHabitsBase + i),
+      ]);
+      final budget = await svc.habitSlotBudget();
+      chosen = candidates.length > budget
+          ? candidates.sublist(0, budget)
+          : candidates;
+      for (var i = 0; i < chosen.length; i++) {
+        await svc.scheduleOnce(
+          id: NotificationService.idHabitsBase + i,
+          category: NotifCategory.reminders,
+          title: 'Habit',
+          body: chosen[i].label,
+          at: chosen[i].at,
+          route: kRouteHabits,
+        );
+      }
+    });
+    return chosen;
   }
 
   /// The daily check-in, as a ONE-SHOT at [at] (see [checkInSlot]).
@@ -531,8 +595,11 @@ class NotificationCenter {
       route: kRouteBreathing,
     );
     final now = DateTime.now();
-    var at = DateTime(now.year, now.month, now.day, minuteOfDay ~/ 60, minuteOfDay % 60);
-    if (!at.isAfter(now)) at = at.add(const Duration(days: 1));
+    final h = minuteOfDay ~/ 60;
+    final m = minuteOfDay % 60;
+    var at = DateTime(now.year, now.month, now.day, h, m);
+    // Calendar day, not +24h: add(days: 1) lands an hour off across DST.
+    if (!at.isAfter(now)) at = DateTime(now.year, now.month, now.day + 1, h, m);
     // Not awaited: a bridge that is off the network sits on its timeouts, and
     // the arms after this one must not wait for it.
     unawaited(hueWindDownAt(at));
@@ -715,7 +782,9 @@ class NotificationCenter {
     for (var t = startMin;
         t < endMin && slots.length < NotificationService.maxWaterSlots;
         t += interval) {
-      slots.add(t);
+      // a same-day quiet window (e.g. 08:00-16:00) falls back to the default
+      // daytime window above, so drop slots that land inside it.
+      if (!prefs.inQuietHours(t)) slots.add(t);
     }
     return slots;
   }
@@ -853,7 +922,11 @@ class NotificationCenter {
       final day = dayLabelOf(DateTime(at.year, at.month, at.day + d));
       for (final s in slotsForDay(defs, day, d == 0 ? dosesToday : const {},
           now: at)) {
-        if (s.state != DoseState.upcoming) continue;
+        if (s.state != DoseState.upcoming || !s.remind) continue;
+        // Upcoming is minute-granular (the due minute still counts), but the
+        // one-shot is armed at HH:MM:00, which may already be seconds past.
+        final due = medSlotInstant(s);
+        if (due == null || !due.isAfter(at)) continue;
         // Two pills at 08:00 are ONE interruption. The list is in time order,
         // so an instant equal to the last kept one is the same moment — and
         // the notification names nothing anyway, so a second copy of it would

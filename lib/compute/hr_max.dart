@@ -199,9 +199,10 @@ ana.HeartRateZoneSet _manualZones(List<int> lowerBpm) {
 /// reader below and the zones-screen editor route through, so a fat-fingered
 /// negative/zero/single-digit override (still "ascending") can never be
 /// accepted on either path.
-bool validManualZoneBounds(List<int> vals) {
+bool validManualZoneBounds(List<int> vals, {bool capTop = true}) {
   if (vals.length != 5) return false;
   if (vals[0] < kHrFloorBpm) return false;
+  if (capTop && vals.last > kHrHardCeilBpm) return false;
   for (var i = 1; i < vals.length; i++) {
     if (vals[i] <= vals[i - 1]) return false;
   }
@@ -222,7 +223,9 @@ List<int>? manualZoneBoundsFromProfile(Map<String, dynamic>? profile) {
     if (v is! num) return null;
     vals.add(v.round());
   }
-  return validManualZoneBounds(vals) ? vals : null;
+  // no top cap here: an override saved before the editor capped it keeps
+  // working; only new saves are bounded.
+  return validManualZoneBounds(vals, capTop: false) ? vals : null;
 }
 
 /// Whether [source] means BOTH zone anchors were measured on this user.
@@ -298,11 +301,16 @@ int hrCeilingForAge(int? age) {
   int? bestMed;
   var bestIdx = srcIdx[half];
   for (var c = half; c < vals.length - half; c++) {
-    for (var k = 0; k < w; k++) {
-      scratch[k] = vals[c - half + k];
+    final int med;
+    if (w == 5) {
+      med = _median5(vals[c - 2], vals[c - 1], vals[c], vals[c + 1], vals[c + 2]);
+    } else {
+      for (var k = 0; k < w; k++) {
+        scratch[k] = vals[c - half + k];
+      }
+      scratch.sort();
+      med = scratch[half];
     }
-    scratch.sort();
-    final med = scratch[half];
     if (bestMed == null || (wantMax ? med > bestMed : med < bestMed)) {
       bestMed = med;
       bestIdx = srcIdx[c];
@@ -394,4 +402,16 @@ class RollingMaxHr {
     final med = sorted[_window ~/ 2];
     if (med > max) max = med;
   }
+}
+
+/// Median of five by a compare-exchange network; same value as sorting.
+int _median5(int a, int b, int c, int d, int e) {
+  int t;
+  if (a > b) { t = a; a = b; b = t; }
+  if (d > e) { t = d; d = e; e = t; }
+  if (a > d) { t = a; a = d; d = t; t = b; b = e; e = t; }
+  // a is now below b, d and e; the median is the 2nd smallest of b, c, d, e.
+  if (b > c) { t = b; b = c; c = t; }
+  final lo = b > d ? b : d, hi = c < e ? c : e;
+  return lo < hi ? lo : hi;
 }

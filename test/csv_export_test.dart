@@ -12,7 +12,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/compute/derivation_engine.dart' show kAlgoVersion;
 import 'package:openstrap_edge/data/csv_export.dart';
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/state/prefs.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -138,6 +140,29 @@ void main() {
       }
     });
 
+    test('nutrition carries iron, calcium and the note', () async {
+      final db = await LocalDb.instance;
+      await db.insert('food_entry', {
+        'date': '2026-06-02',
+        'meal': 'lunch',
+        'label': 'spinach',
+        'iron_mg': 2.7,
+        'calcium_mg': 99.0,
+        'note': 'post-run',
+        'created_at': 1,
+        'updated_at': 1,
+      });
+      final set = kCsvExportSets.firstWhere((s) => s.name == 'nutrition');
+      final rows = await db.rawQuery(set.sql);
+      expect(rows, hasLength(1));
+      for (final c in set.columns) {
+        expect(rows.first.containsKey(c), isTrue, reason: 'no $c in the row');
+      }
+      expect(rows.first['iron_mg'], 2.7);
+      expect(rows.first['calcium_mg'], 99.0);
+      expect(rows.first['note'], 'post-run');
+    });
+
     test('a daily row comes back under the declared column names', () async {
       final db = await LocalDb.instance;
       await db.insert('metric_series', {
@@ -189,8 +214,11 @@ void main() {
       expect(rows.map((r) => r['date']), ['2026-04-01', '2026-04-05']);
       final symptomOnly = rows.last;
       expect(symptomOnly['kind'], '');
-      expect(symptomOnly['note'], 'rough one');
-      expect(symptomOnly['symptoms'], '["cramps","headache"]');
+      // The symptom entry's note has its own column; `note` is the marker's.
+      expect(symptomOnly['note'], '');
+      expect(symptomOnly['symptom_note'], 'rough one');
+      expect({...symptomOnly, ...cycle.addColumns!(symptomOnly)}['symptoms'],
+          'cramps; headache');
     });
 
     test('the journal set exports tags as a list, not the JSON document',
@@ -334,6 +362,54 @@ void main() {
           reason: 'without the BOM, Excel on Windows mangles every note');
     });
 
+    test('a date range keeps only rows on those local days', () async {
+      final db = await LocalDb.instance;
+      for (final d in ['2026-03-01', '2026-03-05', '2026-03-09']) {
+        await db.insert('metric_series', {'date': d, 'key': 'rhr', 'value': 50.0});
+      }
+      final metrics = kCsvExportSets.firstWhere((s) => s.name == 'metrics');
+      final res = await exportCsvFiles([metrics],
+          now: DateTime(2026, 1, 2), from: '2026-03-02', to: '2026-03-09');
+      final text = await File(res.paths.single).readAsString();
+      expect(text, contains('2026-03-05'));
+      expect(text, contains('2026-03-09'));
+      expect(text, isNot(contains('2026-03-01')));
+      // Timestamped sets resolve their day locally, from their own units.
+      final strength = kCsvExportSets.firstWhere((s) => s.name == 'strength');
+      final breathing = kCsvExportSets.firstWhere((s) => s.name == 'breathing');
+      final noon = DateTime(2026, 3, 5, 12);
+      expect(strength.dayOf({'at_ts': noon.millisecondsSinceEpoch ~/ 1000}),
+          '2026-03-05');
+      expect(breathing.dayOf({'started_at': noon.millisecondsSinceEpoch}),
+          '2026-03-05');
+    });
+
+    test('vitals only blanks score columns and drops score metric rows',
+        () async {
+      SharedPreferences.setMockInitialValues({Prefs.vitalsOnly: true});
+      final db = await LocalDb.instance;
+      for (final k in ['readiness', 'strain', 'rhr']) {
+        await db.insert('metric_series',
+            {'date': '2026-07-05', 'key': k, 'value': 7.0},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      final r = await exportCsvFiles(
+        [for (final n in ['daily', 'metrics']) kCsvExportSets.firstWhere((s) => s.name == n)],
+        now: DateTime(2026, 2, 1),
+      );
+      final daily = await File(r.paths.firstWhere((x) => x.contains('daily'))).readAsString();
+      final metrics = await File(r.paths.firstWhere((x) => x.contains('metrics'))).readAsString();
+      expect(metrics, contains('rhr'));
+      expect(metrics, isNot(contains('readiness')));
+      expect(metrics, isNot(contains('strain')));
+      final lines = daily.split('\n');
+      final h = lines[0].replaceFirst('\uFEFF', '').split(',');
+      final row = lines.firstWhere((l) => l.startsWith('2026-07-05')).split(',');
+      expect(row[h.indexOf('readiness')], '');
+      expect(row[h.indexOf('strain')], '');
+      SharedPreferences.setMockInitialValues({});
+    });
+
     test('an export does not delete the previous run out from under a share',
         () async {
       // exportCsvFiles returns BEFORE the caller finishes handing the files to
@@ -376,6 +452,8 @@ void main() {
       final empty = await exportCsvFiles([labs], now: DateTime(2026, 9, 1));
       expect(empty.isEmpty, isTrue);
       expect(empty.hasFailures, isFalse);
+      // the run directory is still reported, so a later file can join it
+      expect(empty.dir, isNotNull);
 
       final failed = await exportCsvFiles([broken], now: DateTime(2026, 9, 2));
       expect(failed.isEmpty, isTrue);
@@ -399,6 +477,47 @@ void main() {
       expect(File(result.paths.single).existsSync(), isTrue);
       expect(File(b.paths.single).existsSync(), isTrue);
       expect(File(a.paths.single).existsSync(), isFalse);
+    });
+
+    test('an empty run does not take a kept slot from a real one', () async {
+      final db = await LocalDb.instance;
+      await db.insert(
+          'metric_series', {'date': '2026-07-01', 'key': 'rhr', 'value': 51.0},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      final daily = kCsvExportSets.firstWhere((s) => s.name == 'daily');
+      final labs = kCsvExportSets.firstWhere((s) => s.name == 'labs');
+      final a = await exportCsvFiles([daily], now: DateTime(2026, 12, 10));
+      await exportCsvFiles([labs], now: DateTime(2026, 12, 11));
+      await exportCsvFiles([daily], now: DateTime(2026, 12, 12));
+      expect(File(a.paths.single).existsSync(), isTrue);
+    });
+
+    test('a fresh empty run dir (export in flight) is not pruned', () async {
+      final daily = kCsvExportSets.firstWhere((s) => s.name == 'daily');
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final inflight = Directory(p.join(tmp.path, 'openstrap_csv', '$stamp'))
+        ..createSync(recursive: true);
+      await exportCsvFiles([daily], now: DateTime(2026, 12, 13));
+      expect(inflight.existsSync(), isTrue);
+    });
+
+    test('a fresh empty run does not push out the previous real run',
+        () async {
+      final db = await LocalDb.instance;
+      await db.insert(
+          'metric_series', {'date': '2026-07-01', 'key': 'rhr', 'value': 51.0},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      final daily = kCsvExportSets.firstWhere((s) => s.name == 'daily');
+      final labs = kCsvExportSets.firstWhere((s) => s.name == 'labs');
+      final t = DateTime.now();
+      final a = await exportCsvFiles([daily],
+          now: t.subtract(const Duration(seconds: 30)));
+      final b = await exportCsvFiles([labs],
+          now: t.subtract(const Duration(seconds: 20)));
+      expect(b.isEmpty, isTrue);
+      await exportCsvFiles([daily],
+          now: t.subtract(const Duration(seconds: 10)));
+      expect(File(a.paths.single).existsSync(), isTrue);
     });
 
     test('strength rows carry the exercise name, not just its key', () async {
@@ -427,11 +546,37 @@ void main() {
           reason: 'an unknown key has no name, so the field is empty');
     });
 
-    test('sleep stages and journal export through Dart when JSON1 is off',
+    test('medication dose is blank for skipped or untaken rows', () async {
+      final db = await LocalDb.instance;
+      await db.insert('med_def', {
+        'key': 'mx',
+        'label': 'Mx',
+        'dose_value': 10.0,
+        'dose_unit': 'mg',
+        'created_at': 1,
+      });
+      await db.insert('med_dose', {
+        'med_key': 'mx', 'date': '2026-09-01', 'slot_min': 480,
+        'taken_ts': null, 'skipped': 1, 'updated_at': 1,
+      });
+      await db.insert('med_dose', {
+        'med_key': 'mx', 'date': '2026-09-02', 'slot_min': 480,
+        'taken_ts': 1788300000, 'skipped': 0, 'updated_at': 1,
+      });
+      final med = kCsvExportSets.firstWhere((s) => s.name == 'medication');
+      final result = await exportCsvFiles([med], now: DateTime(2026, 9, 3));
+      final lines =
+          (await File(result.paths.single).readAsString()).trim().split('\n');
+      final skipped = lines.firstWhere((l) => l.startsWith('2026-09-01,Mx'));
+      final taken = lines.firstWhere((l) => l.startsWith('2026-09-02,Mx'));
+      expect(skipped, contains(',1,,mg,'), reason: 'skipped: dose is empty');
+      expect(taken, contains(',0,10,mg,'));
+    });
+
+    test('sleep stages export through Dart when JSON1 is off',
         () async {
       // LAST in the group, with the newest stamps: runs are pruned newest-first,
       // so earlier stamps would delete these files before they are read.
-      final db = await LocalDb.instance;
       await LocalDb.putDayResult(
         dayId: '2026-03-01',
         algoVersion: kAlgoVersion,
@@ -445,14 +590,8 @@ void main() {
         }),
         windowJson: '{}',
       );
-      await db.insert('journal', {
-        'date': '2026-03-01',
-        'tags_json': '["a","b"]',
-        'note': 'n',
-        'updated_at': 1,
-      });
       final real = [
-        for (final n in ['sleep', 'journal'])
+        for (final n in ['sleep'])
           kCsvExportSets.firstWhere((s) => s.name == n),
       ];
       // Same names and columns, SQL that can only fail: if the Dart path is
@@ -473,8 +612,8 @@ void main() {
         final viaDart =
             await exportCsvFiles(brokenSql, now: DateTime(2027, 1, 2));
         expect(viaDart.failed, isEmpty);
-        expect(viaDart.paths, hasLength(2));
-        for (var i = 0; i < 2; i++) {
+        expect(viaDart.paths, hasLength(1));
+        for (var i = 0; i < 1; i++) {
           expect(await File(viaDart.paths[i]).readAsBytes(),
               equals(await File(viaSql.paths[i]).readAsBytes()));
         }
@@ -482,7 +621,7 @@ void main() {
         LocalDb.debugJson1 = true;
         final broken =
             await exportCsvFiles(brokenSql, now: DateTime(2027, 1, 3));
-        expect(broken.failed, hasLength(2));
+        expect(broken.failed, hasLength(1));
       } finally {
         LocalDb.debugJson1 = null;
       }

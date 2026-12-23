@@ -203,6 +203,9 @@ const _notComponents = {
   'LiveRouteMap',
   // settings dialog, pumped by test/hr_alert_dialog_test.dart
   'HrAlertDialog',
+  // Compare two days: a pushed screen that loads two stored days through the
+  // repository, so a gallery case would need a database.
+  'CompareDays',
   // shell and routing
   'AppShell', 'Domain', 'GalleryScreen',
   // WHOOP MG ECG routes: the Heart Screener entry reads the database and
@@ -213,12 +216,28 @@ const _notComponents = {
   // phase by phase.
   'EcgEntryCard', 'EcgHomeScreen', 'EcgCaptureScreen', 'EcgDetailScreen',
   'EcgWristSheet',
+  // Cuff blood pressure: the Health-overview door and its screen read the
+  // imported readings from the database (a gallery case would need one).
+  // `CuffReadingRow` is the pure row and is in the gallery;
+  // blood_pressure_ui_test.dart pumps both with a fake loader.
+  'CuffBpEntryCard', 'BloodPressureScreen',
+  // Strength progress: two screens that read the database; their body is the
+  // gallery's 'exercise_progress', and strength_progress_test.dart pumps both.
+  'StrengthProgressScreen', 'ExerciseProgressScreen',
+  // Focus timer: a screen wired to AppState's timer and the band, reached from Wellness.
+  'FocusTimerScreen',
   // stopwatch screen: a full screen, pumped by test/stopwatch_format_test.dart
   'StopwatchScreen',
+  // Trends custom chart: a full screen that reads the database; its math is
+  // covered by test/custom_chart_math_test.dart
+  'CustomChartScreen',
+  // Voice cues settings: a Scaffold route that fetches the voice list and
+  // downloads packs; pumped by test/voice/voice_cues_screen_test.dart.
+  'VoiceCuesScreen',
   // onboarding routes
   'BootSplash', 'WelcomeScreen', 'WelcomeView', 'PairingScreen', 'PairingView',
   'ProfileSetupScreen', 'ProfileSetupView',
-  // Connected apps: a settings screen that signs in to and reads each service.
+  // Connections: a settings screen that signs in to and reads each service.
   'ConnectedApps',
   // The summary's heat and altitude line: it reads the stored route and, with
   // the weather integration on, asks the network. conditions_test.dart pumps
@@ -336,7 +355,7 @@ const _notComponents = {
   // gallery cell is too narrow for the slot table and the sheets, and the
   // sheets open over a route.
   'SlotTable', 'SlotMark', 'PairNote', 'CategoryFilterPills',
-  'TroubleConnectingCard', 'ResetStepsView', 'PairingModeSection',
+  'ResetStepsView', 'PairingModeSection',
   'PairBandView',
   'PairChoiceSheet', 'PairStepRow', 'TextLinkButton', 'ChoiceRow',
   'DeviceSlotCard',
@@ -373,9 +392,12 @@ const _notComponents = {
   // The ROWS both are built out of — `nap_row`, `nap_row_none`,
   // `nap_unjudged`, `finding_row`, `finding_row_plain` — are in the gallery.
   'NapsScreen', 'FindingsLog',
-  // a live session — a stateful screen with a clock, per archetype
+  // a live session — a stateful screen with a clock, per archetype.
+  // `IntervalOverlay` is the same: it owns a timer and reads/writes the live
+  // draft, and only runs inside a measured session — the engine behind it is
+  // pumped by interval_engine_test.dart.
   'LiveShell', 'LiveTick', 'LiveMeasured', 'LiveStrength', 'LiveSwim',
-  'LiveFlow', 'LiveMatch', 'LiveInterval',
+  'LiveFlow', 'LiveMatch', 'LiveInterval', 'IntervalOverlay',
   // the activity flow: pick → set up → do → summarise → share
   'ActivityPicker', 'ActivitySetup', 'ActivitySummary', 'ShareSheet',
   // The two write routes for a session the band did not capture as it

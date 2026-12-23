@@ -3,7 +3,8 @@
 //
 // Honesty rule (same as the rest of the app): only export what the band/our
 // pipeline measures or derives for real — sleep stages, resting HR, HRV
-// (SDNN on iOS / RMSSD on Android), respiratory rate, active energy, workouts.
+// (SDNN on iOS, plus RMSSD on iOS 27+ / RMSSD on Android), respiratory rate,
+// active energy, workouts.
 // NOT the proprietary scores (recovery/strain/readiness) or relative-only signals
 // (SpO₂ / skin-temp) — no native type, would be fabricated.
 //
@@ -31,6 +32,7 @@ import '../data/db.dart';
 import 'health_heart_rate_batch.dart';
 import 'health_nap_export.dart';
 import 'health_permission_status.dart';
+import 'health_rmssd_export.dart';
 import 'health_sleep_session.dart';
 import 'health_weight_export.dart';
 
@@ -325,11 +327,15 @@ bool shouldAttemptHealthExport({
   // (hourly buckets + minute HR) hit the health store every ~10 min around the
   // clock. Finalized days pass Duration.zero and are unaffected; forceRetry
   // and finalization (which resets the retry entry) still bypass.
-  if (lastSuccess != null && now.difference(lastSuccess) < minRewriteInterval) {
-    return false;
+  // A future stamp (clock corrected backwards) counts as elapsed.
+  if (lastSuccess != null) {
+    final since = now.difference(lastSuccess);
+    if (!since.isNegative && since < minRewriteInterval) return false;
   }
   if (attempts >= maxAttempts) return false;
-  return lastAttempt == null || now.difference(lastAttempt) >= backoff;
+  if (lastAttempt == null) return true;
+  final waited = now.difference(lastAttempt);
+  return waited.isNegative || waited >= backoff;
 }
 
 bool shouldAttemptHealthBulkExport({
@@ -525,6 +531,7 @@ class HealthExporter {
   );
   final HealthConnectHeartRateWriter _androidHeartRate;
   final HealthAuthReader _authReader;
+  final HealthKitRmssdWriter _appleRmssd;
   bool _configured = false;
 
   /// Upper bound on one plugin `delete()`. HealthKit's delete runs a sample
@@ -548,11 +555,16 @@ class HealthExporter {
   /// plugin call, so a delete that timed out can still land after a later
   /// pass wrote into its range and take those samples with it.
   final _pendingDeletes =
-      <({HealthDataType type, DateTime start, DateTime end, DateTime since})>[];
+      <({HealthDataType type, DateTime start, DateTime end, Stopwatch age})>[];
 
   // ponytail: a hung native call may never call back, so the hold is capped;
   // a delete landing after the cap can still remove a newer sample.
   static const _kPendingDeleteHold = Duration(minutes: 30);
+
+  /// Age is a monotonic [Stopwatch], so wall-clock changes in either
+  /// direction can't shorten or stretch the hold.
+  @visibleForTesting
+  static bool pendingDeleteExpired(Duration age) => age >= _kPendingDeleteHold;
 
   /// Every native delete goes through here. One that overlaps a delete of the
   /// same type still running reads as a busy store (a timeout): nothing gets
@@ -562,15 +574,13 @@ class HealthExporter {
     DateTime start,
     DateTime end,
   ) {
-    final now = DateTime.now();
-    _pendingDeletes
-        .removeWhere((d) => now.difference(d.since) >= _kPendingDeleteHold);
+    _pendingDeletes.removeWhere((d) => pendingDeleteExpired(d.age.elapsed));
     if (_pendingDeletes.any((d) =>
         d.type == type && d.start.isBefore(end) && start.isBefore(d.end))) {
       return Future.error(
           TimeoutException('an earlier ${type.name} delete is still running'));
     }
-    final entry = (type: type, start: start, end: end, since: now);
+    final entry = (type: type, start: start, end: end, age: Stopwatch()..start());
     _pendingDeletes.add(entry);
     final f = _health.delete(type: type, startTime: start, endTime: end);
     f.whenComplete(() => _pendingDeletes.remove(entry)).ignore();
@@ -595,12 +605,14 @@ class HealthExporter {
   HealthExporter({
     HealthConnectHeartRateWriter? androidHeartRate,
     HealthAuthReader? authReader,
+    @visibleForTesting HealthKitRmssdWriter? appleRmssd,
     @visibleForTesting Duration deleteTimeout = const Duration(seconds: 30),
     @visibleForTesting bool? isApple,
   }) : _isAppleOverride = isApple,
        _androidHeartRate =
            androidHeartRate ?? MethodChannelHealthConnectHeartRateWriter(),
        _authReader = authReader ?? MethodChannelHealthAuthReader(),
+       _appleRmssd = appleRmssd ?? HealthKitRmssdWriter(),
        _deleteTimeout = deleteTimeout;
 
   /// The process-wide exporter. `AppState` holds this one, and so does every
@@ -626,11 +638,18 @@ class HealthExporter {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(kHealthSyncPref) != true) return false;
-      final row = await LocalDb.session(id);
-      if (row == null) return false;
-      // Rule R6: a flag-off sensor's score is not exported either.
-      return await shared
-          .exportWorkout((await LocalDb.withoutFlagOffScores([row])).first);
+      // The row is read INSIDE the workout lock, not before queueing for it:
+      // callers fire this without awaiting it, so a retime can land while it
+      // waits. A snapshot taken before the wait would then write the old
+      // window after the retime's own delete had cleared it, leaving a stale
+      // workout beside the new one (#1174 review).
+      return await shared._workoutLock.run(() async {
+        final row = await LocalDb.session(id);
+        if (row == null) return false;
+        // Rule R6: a flag-off sensor's score is not exported either.
+        return shared._exportWorkoutLocked(
+            (await LocalDb.withoutFlagOffScores([row])).first);
+      });
     } catch (e) {
       debugPrint('[health] exportWorkoutId $id: $e');
       return false;
@@ -659,6 +678,37 @@ class HealthExporter {
     } catch (e) {
       debugPrint('[health] reexportFrom $date: $e');
     }
+  }
+
+  /// [deleteWorkoutWindow] then [write], under ONE hold of the workout lock.
+  /// Releasing the lock between the two let a queued [exportWorkoutId] read the
+  /// still-old row and write the old sample back after the delete, where
+  /// nothing would ever clear it (#1174 review). [write] runs even when the
+  /// Health sync is off or the store is unavailable, just without the lock.
+  static Future<T> retimeWorkout<T>(
+      int oldStart, int oldEnd, Future<T> Function() write) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(kHealthSyncPref) != true) return write();
+      await shared._ensureConfigured();
+      if (await shared._androidUnavailable() != null) return write();
+    } catch (e) {
+      debugPrint('[health] retimeWorkout: $e');
+      return write();
+    }
+    return shared._workoutLock.run(() async {
+      shared._storeHung = false;
+      try {
+        await shared._deleteOwnSamples(
+          HealthDataType.WORKOUT,
+          DateTime.fromMillisecondsSinceEpoch(oldStart * 1000),
+          DateTime.fromMillisecondsSinceEpoch(oldEnd * 1000),
+        );
+      } catch (e) {
+        debugPrint('[health] retimeWorkout delete: $e');
+      }
+      return write();
+    });
   }
 
   /// Clear a stale workout's OLD window before the caller writes its retimed
@@ -718,8 +768,9 @@ class HealthExporter {
     return _authReader.read(keys);
   }
 
-  /// HealthKit only stores SDNN; Health Connect stores RMSSD — write whichever
-  /// the platform supports (both are real, from cleaned RR).
+  /// The plugin's HRV type: SDNN on HealthKit, RMSSD on Health Connect (both
+  /// real, from cleaned RR). iOS 27's RMSSD type goes through
+  /// [HealthKitRmssdWriter] instead; the plugin cannot write it.
   HealthDataType get _hrvType => _apple
       ? HealthDataType.HEART_RATE_VARIABILITY_SDNN
       : HealthDataType.HEART_RATE_VARIABILITY_RMSSD;
@@ -1067,6 +1118,8 @@ class HealthExporter {
         _types,
         permissions: _types.map((_) => HealthDataAccess.WRITE).toList(),
       );
+      // The plugin has no iOS RMSSD type; the native writer asks for it.
+      if (_apple) await _appleRmssd.requestAuthorization();
       // WEIGHT is in _types: the scale path need not ask a second time.
       await (await SharedPreferences.getInstance()).setBool(
         kHealthWeightPermAskedPref,
@@ -1076,6 +1129,17 @@ class HealthExporter {
       debugPrint('[health] requestAuthorization: $e');
     }
     return HealthLinkState.ready;
+  }
+
+  /// iOS 27+: show the HealthKit sheet for the RMSSD type if the user has not
+  /// answered it yet. For users whose Health sync was on before the type
+  /// existed: [request] only runs from the toggle or Request permissions, so
+  /// nothing else would ever ask them. HealthKit cannot dismiss the sheet
+  /// without an answer, so this asks at most once. True when it asked.
+  Future<bool> requestRmssdIfUndecided() async {
+    if (!_apple || await _appleRmssd.status() != 'notDetermined') return false;
+    await _appleRmssd.requestAuthorization();
+    return true;
   }
 
   /// Send the user to the Play Store to install Health Connect (Android only).
@@ -1188,6 +1252,13 @@ class HealthExporter {
         // Apple-HealthKit concern only.
         isApplePlatform: _apple,
       );
+      if (_apple) {
+        await ensureHealthRmssdBackfill(
+          getCursor: LocalDb.getCursor,
+          setCursor: (name, value) => LocalDb.setCursor(name, value),
+          status: _appleRmssd.status,
+        );
+      }
       if (reset) {
         await LocalDb.setCursor('health_export_through', '');
         await LocalDb.setCursor(_kRetryCursor, '');
@@ -1757,6 +1828,24 @@ class HealthExporter {
       HealthDataUnit.MILLISECOND,
       mid,
     );
+    // iOS 27+: the same nightly RMSSD Health Connect gets, next to the SDNN.
+    // Replaces our sample for the day, so an absent value clears it.
+    if (_apple) {
+      final reply = await _appleRmssd.replaceReply(
+        start: dayStart,
+        end: dayEnd,
+        at: mid,
+        valueMs: healthHrvExportValue(b, apple: false),
+      );
+      if (reply == 'failed') {
+        debugPrint('[health] write RMSSD did not land');
+        success = false;
+      } else if (reply == 'notAuthorized') {
+        // Access went away after this pass read the grant: the day moves on
+        // without RMSSD, so the next grant must replay it.
+        await LocalDb.setCursor(kHealthRmssdBackfillCursor, '');
+      }
+    }
     await writeAt(
       HealthDataType.RESPIRATORY_RATE,
       sc('resp_rate'),
@@ -2021,7 +2110,11 @@ class HealthExporter {
   /// it: a delete that did not clear the window returns false without writing,
   /// because writing beside a survivor is what turns a retry into a duplicate.
   /// See [healthDeleteClearedRange] for what "did not clear" means per store.
-  Future<bool> exportWorkout(Map<String, Object?> session) async {
+  Future<bool> exportWorkout(Map<String, Object?> session) =>
+      _workoutLock.run(() => _exportWorkoutLocked(session));
+
+  /// [exportWorkout]'s body; the caller holds [_workoutLock].
+  Future<bool> _exportWorkoutLocked(Map<String, Object?> session) async {
     if ((session['status']?.toString() ?? '') == 'live') return false;
     // Same fabricated-end_ts skip as _writeOneWorkout, but checked BEFORE any
     // delete: this session's window may still hold a real, previously
@@ -2032,7 +2125,6 @@ class HealthExporter {
     final st = (session['start_ts'] as num?)?.toInt();
     final en = (session['end_ts'] as num?)?.toInt();
     if (st == null || en == null || en <= st) return false;
-    return _workoutLock.run(() async {
     _storeHung = false;
     try {
       await _ensureConfigured();
@@ -2053,7 +2145,6 @@ class HealthExporter {
       debugPrint('[health] exportWorkout: $e');
       return false;
     }
-    });
   }
 
   // `isApple`, not `Platform.isIOS`: every other platform decision in this file

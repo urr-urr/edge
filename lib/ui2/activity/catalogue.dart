@@ -459,15 +459,22 @@ class ExerciseDef {
       ? null
       : 'https://wger.de/api/v2/exerciseinfo/?uuid=$sourceId';
 
-  String labelFor(String languageCode) => languageCode == 'ru'
-      ? _russianExerciseLocalizations.exerciseCatalogueName(
-          'k${key.replaceAll(RegExp('[^A-Za-z0-9_]'), '')}',
-          label,
-        )
-      : localizedLabels[languageCode] ?? label;
+  /// Russian and Italian name every exercise in their ARB, because wger has
+  /// few or unreliable translations for them. Other languages read
+  /// [localizedLabels]: wger's labels for wger exercises, and hand-written
+  /// ones for the built-in lifts.
+  String labelFor(String languageCode) {
+    final arb = _arbExerciseLocalizations[languageCode];
+    return arb != null
+        ? arb.exerciseCatalogueName(
+            'k${key.replaceAll(RegExp('[^A-Za-z0-9_]'), '')}',
+            label,
+          )
+        : localizedLabels[languageCode] ?? label;
+  }
 
   bool matches(String query, String languageCode) {
-    final q = query.trim().toLowerCase();
+    final q = searchFold(query.trim());
     if (q.isEmpty) return true;
     return <String>{
       labelFor(languageCode),
@@ -478,13 +485,42 @@ class ExerciseDef {
       ...secondaryMuscles,
       ...equipment,
       category,
-    }.any((v) => v.toLowerCase().contains(q));
+    }.any((v) => searchFold(v).contains(q));
   }
 }
 
-final _russianExerciseLocalizations = lookupAppLocalizations(
-  const Locale('ru'),
-);
+const _searchFoldMap = {
+  'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a', 'ā': 'a',
+  'ç': 'c', 'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e', 'ē': 'e',
+  'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i', 'ī': 'i', 'ñ': 'n',
+  'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o', 'ø': 'o', 'ō': 'o',
+  'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ū': 'u', 'ý': 'y', 'ÿ': 'y',
+  'ß': 'ss', 'œ': 'oe', 'æ': 'ae',
+  // Typographic apostrophes, so "dell'anca" finds "dell’anca".
+  '\u2019': "'", '\u2018': "'",
+};
+
+/// Lowercases [s] and drops Latin accents, so a search typed without them
+/// ("elevacao", "souleve") still finds "Elevação" or "Soulevé". Fold both
+/// the query and the text it is compared with. Accents typed as a separate
+/// combining mark (U+0300 to U+036F, such as "e" followed by U+0301) are
+/// dropped too, so
+/// decomposed and precomposed text fold the same way.
+String searchFold(String s) {
+  final lower = s.toLowerCase();
+  final out = StringBuffer();
+  for (final r in lower.runes) {
+    if (r >= 0x300 && r <= 0x36F) continue;
+    final ch = String.fromCharCode(r);
+    out.write(_searchFoldMap[ch] ?? ch);
+  }
+  return out.toString();
+}
+
+final _arbExerciseLocalizations = {
+  'ru': lookupAppLocalizations(const Locale('ru')),
+  'it': lookupAppLocalizations(const Locale('it')),
+};
 
 const _edgeExerciseLibrary = <ExerciseDef>[
   ExerciseDef(
@@ -497,6 +533,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Bankdrücken',
       'es': 'Press de banca',
       'fr': 'Développé couché',
+      'it': 'Panca piana',
+
+      'pt': 'Supino reto',
     },
   ),
   ExerciseDef(
@@ -511,6 +550,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Schrägbankdrücken mit Kurzhanteln',
       'es': 'Press inclinado con mancuernas',
       'fr': 'Développé incliné haltères',
+      'it': 'Panca inclinata con manubri',
+
+      'pt': 'Supino inclinado com halteres',
     },
   ),
   ExerciseDef(
@@ -523,6 +565,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Fliegende am Kabelzug',
       'es': 'Aperturas en polea',
       'fr': 'Écarté à la poulie',
+      'it': 'Croci ai cavi',
+
+      'pt': 'Crucifixo no cabo',
     },
   ),
   ExerciseDef(
@@ -532,7 +577,13 @@ const _edgeExerciseLibrary = <ExerciseDef>[
     category: 'Chest',
     equipment: ['none (bodyweight exercise)'],
     aliases: ['push up', 'push-ups', 'press-up'],
-    localizedLabels: {'de': 'Liegestütz', 'es': 'Flexión', 'fr': 'Pompe'},
+    localizedLabels: {
+      'de': 'Liegestütz',
+      'es': 'Flexión',
+      'fr': 'Pompe',
+      'it': 'Piegamenti',
+      'pt': 'Flexão de braço',
+    },
     bodyweight: true,
   ),
   ExerciseDef(
@@ -546,6 +597,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Schulterdrücken',
       'es': 'Press militar',
       'fr': 'Développé militaire',
+      'it': 'Lento avanti',
+
+      'pt': 'Desenvolvimento militar',
     },
   ),
   ExerciseDef(
@@ -558,6 +612,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Trizepsdrücken am Kabel',
       'es': 'Extensión de tríceps en polea',
       'fr': 'Extension des triceps à la poulie',
+      'it': 'Pushdown per tricipiti ai cavi',
+
+      'pt': 'Tríceps na polia',
     },
   ),
   ExerciseDef(
@@ -570,6 +627,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Trizepsstrecken über Kopf',
       'es': 'Extensión de tríceps sobre la cabeza',
       'fr': 'Extension des triceps au-dessus de la tête',
+      'it': 'Estensioni per tricipiti sopra la testa',
+
+      'pt': 'Tríceps francês',
     },
   ),
   ExerciseDef(
@@ -582,6 +642,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Langhantelrudern',
       'es': 'Remo con barra',
       'fr': 'Rowing barre',
+      'it': 'Rematore con bilanciere',
+
+      'pt': 'Remada curvada com barra',
     },
   ),
   ExerciseDef(
@@ -594,6 +657,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Latziehen',
       'es': 'Jalón al pecho',
       'fr': 'Tirage vertical',
+      'it': 'Lat machine',
+
+      'pt': 'Puxada frontal',
     },
   ),
   ExerciseDef(
@@ -603,7 +669,13 @@ const _edgeExerciseLibrary = <ExerciseDef>[
     category: 'Back',
     equipment: ['Pull-up bar'],
     aliases: ['pull up', 'pull-ups'],
-    localizedLabels: {'de': 'Klimmzug', 'es': 'Dominada', 'fr': 'Traction'},
+    localizedLabels: {
+      'de': 'Klimmzug',
+      'es': 'Dominada',
+      'fr': 'Traction',
+      'it': 'Trazioni alla sbarra',
+      'pt': 'Barra fixa',
+    },
     bodyweight: true,
   ),
   ExerciseDef(
@@ -616,6 +688,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Langhantelcurl',
       'es': 'Curl con barra',
       'fr': 'Curl barre',
+      'it': 'Curl con bilanciere',
+
+      'pt': 'Rosca direta com barra',
     },
   ),
   ExerciseDef(
@@ -628,6 +703,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Kniebeuge',
       'es': 'Sentadilla trasera',
       'fr': 'Squat arrière',
+      'it': 'Squat con bilanciere',
+
+      'pt': 'Agachamento livre',
     },
   ),
   ExerciseDef(
@@ -640,6 +718,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Frontkniebeuge',
       'es': 'Sentadilla frontal',
       'fr': 'Squat avant',
+      'it': 'Front squat',
+
+      'pt': 'Agachamento frontal',
     },
   ),
   ExerciseDef(
@@ -652,6 +733,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Kreuzheben',
       'es': 'Peso muerto',
       'fr': 'Soulevé de terre',
+      'it': 'Stacco da terra',
+
+      'pt': 'Levantamento terra',
     },
   ),
   ExerciseDef(
@@ -665,6 +749,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Rumänisches Kreuzheben',
       'es': 'Peso muerto rumano',
       'fr': 'Soulevé de terre roumain',
+      'it': 'Stacco rumeno',
+
+      'pt': 'Levantamento terra romeno',
     },
   ),
   ExerciseDef(
@@ -676,6 +763,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Hip Thrust',
       'es': 'Empuje de cadera',
       'fr': 'Hip thrust',
+      'it': 'Hip thrust',
+
+      'pt': 'Elevação pélvica',
     },
   ),
   ExerciseDef(
@@ -687,6 +777,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Beinpresse',
       'es': 'Prensa de piernas',
       'fr': 'Presse à cuisses',
+      'it': 'Leg press',
+
+      'pt': 'Leg press',
     },
   ),
   ExerciseDef(
@@ -696,7 +789,13 @@ const _edgeExerciseLibrary = <ExerciseDef>[
     category: 'Abs',
     equipment: ['none (bodyweight exercise)'],
     step: 0,
-    localizedLabels: {'de': 'Unterarmstütz', 'es': 'Plancha', 'fr': 'Gainage'},
+    localizedLabels: {
+      'de': 'Unterarmstütz',
+      'es': 'Plancha',
+      'fr': 'Gainage',
+      'it': 'Plank',
+      'pt': 'Prancha',
+    },
     bodyweight: true,
   ),
   ExerciseDef(
@@ -710,6 +809,9 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Hängendes Beinheben',
       'es': 'Elevación de piernas colgado',
       'fr': 'Relevé de jambes suspendu',
+      'it': 'Sollevamento gambe alla sbarra',
+
+      'pt': 'Elevação de pernas na barra',
     },
     bodyweight: true,
   ),

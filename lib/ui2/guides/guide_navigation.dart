@@ -121,11 +121,11 @@ const guideNavigationTree = <GuideNode, GuideDestination>{
   ]),
   GuideNode.coach: GuideDestination(GuideNode.today, ['CoachScreen']),
   // The settings door (coach.dart keeps it out of the chat's own menu):
-  // the avatar on any tab -> Profile -> App settings -> Connected apps -> AI coach.
+  // the avatar on any tab -> Profile -> Connections -> AI coach.
   GuideNode.profileHome: GuideDestination(GuideNode.today, ['ProfileHome']),
-  // Connected apps lives in the App settings section page (Profile -> Settings group).
+  // Connections is a row in Profile's Settings group, beside the section pages.
   GuideNode.appSettings: GuideDestination(GuideNode.profileHome),
-  GuideNode.connectedApps: GuideDestination(GuideNode.appSettings, ['ConnectedApps']),
+  GuideNode.connectedApps: GuideDestination(GuideNode.profileHome, ['ConnectedApps']),
   GuideNode.coachSetup: GuideDestination(GuideNode.connectedApps, ['CoachSetup']),
   GuideNode.month: GuideDestination(GuideNode.today, ['MonthGrid']),
   GuideNode.whatChanged: GuideDestination(GuideNode.today, [
@@ -182,6 +182,9 @@ const guideNavigationTree = <GuideNode, GuideDestination>{
   GuideNode.metric: GuideDestination(GuideNode.healthOverview),
   GuideNode.help: GuideDestination(GuideNode.settings, ['HelpScreen']),
 };
+
+final _typeNames = <Type, String>{};
+String _typeName(Type t) => _typeNames[t] ??= t.toString();
 
 class GuideNavigation {
   static final _screens = <String, GuideNode>{
@@ -303,8 +306,7 @@ class GuideNavigation {
       if (w is MoreSettings && w.section == SettingsSection.app) {
         return GuideNode.appSettings;
       }
-      final name = w.runtimeType.toString();
-      final candidate = _screens[name];
+      final candidate = _screens[_typeName(w.runtimeType)];
       if (candidate != null) {
         found = candidate;
         if (candidate == GuideNode.activity) {
@@ -383,7 +385,7 @@ class GuideNavigation {
   static TargetFound? entry(Element page, GuideHop hop, AppLocalizations l) {
     if (hop.node == GuideNode.settings || hop.node == GuideNode.profileHome) {
       final avatar = onstageElements(page)
-          .where((e) => e.widget.runtimeType.toString() == 'ProfileAvatar')
+          .where((e) => _typeName(e.widget.runtimeType) == 'ProfileAvatar')
           .firstOrNull;
       final root = laidOutBox(page),
           box = avatar == null ? null : laidOutBox(avatar);

@@ -13,8 +13,7 @@ import 'backup_support.dart';
 // must not silently change the expected export. Add new settings here by hand.
 const _mustTravel = {
   'theme_choice', 'locale_override', 'units_system', 'clock_format',
-  'local_profile_json', 'onboarding_choice', 'onboard.completed',
-  'onboard.skipped_pairing', 'onboard.saw_profile_setup',
+  'local_profile_json', 'onboarding_choice',
   'backup.cadence', 'gesture_double_tap', 'band.strap_name',
   'health_sync', 'phone_steps', 'cycle_tracking_enabled', 'update_checks_enabled',
   'nutrition.barcode_lookup', 'share.map_tiles.carto', 'dev.mode',
@@ -22,8 +21,12 @@ const _mustTravel = {
   // alert_after_ts, so a restored timestamp cannot log old naps.
   'activity.nap_auto_log_since_sec',
   'alarm.back_to_sleep_enabled',
+  // A reminder time the user set on their own habit; the habits travel too.
+  'habit_reminders',
   'coach_api', 'coach_model', 'coach_timeout_seconds',
   'coach_use_apple', 'coach_use_chatgpt',
+  // The person's own note for the coach chat.
+  'coach_notes',
   'ai_morning_enabled', 'ai_morning_min', 'ai_evening_enabled', 'ai_evening_min',
   'ai_journal_enabled', 'ai_journal_min',
   // A user setting: the day boundary they chose travels with their habits.
@@ -31,7 +34,7 @@ const _mustTravel = {
   // Only the target travels; the last-fired stamp stays on the phone.
   'hr_alert.target',
   'workout.zone_alert_enabled', 'workout.zone_alert_target_zone', 'workout.auto_pause', 'workout.ghost_buzz', 'workout.rpe_skips',
-  'workout.interval_buzz', 'workout.interval_last', 'workout.routines', 'workout.show_map', 'workout.live_map',
+  'workout.interval_buzz', 'workout.interval_last', 'workout.routines', 'workout.favorite_activities', 'workout.show_map', 'workout.live_map',
   'workout.load_carried_last',
   'notif_health', 'notif_recovery', 'notif_reminders', 'notif_device',
   'notif_quiet_enabled', 'notif_quiet_start', 'notif_quiet_end',
@@ -81,6 +84,9 @@ const _mustTravel = {
   'plus_sync_pause_until_min', 'plus_timer_quick_strength',
   'plus_wake_guard', 'plus_wake_hr', 'plus_wake_backup_min',
   'plus_wake_hold_s', 'plus_wake_max_min', 'plus_wake_rebuzz_s',
+  // Nights entered but not analysed yet. Their entries travel in the database,
+  // so the new phone has to finish them.
+  'plus_nights_pending',
   'future.setting',
 };
 
@@ -89,6 +95,9 @@ const _mustStay = {
   // The phone alarm set in this phone's clock. Restored, it claimed one that
   // was never set there, so the first morning had no phone alarm.
   'plus_wake_upcoming',
+  // Layout estimates depend on this phone's display.
+  'ui.load_memory.v1',
+  'onboard.completed', 'onboard.skipped_pairing', 'onboard.saw_profile_setup',
   'device_alerts.low_armed', 'hr_alert.last_fired_ms',
   'install_device_id', 'paired_remote_id', 'paired_serial', 'paired_generation',
   'paired_worn_on', 'ble.ask_add_pending',
@@ -96,9 +105,10 @@ const _mustStay = {
   'coach_api_key_present', 'coach_chatgpt_present', 'coach_chatgpt_client_id',
   'coach_chatgpt_host_id', 'coach_chatgpt_welcomed', 'coach_base_url', 'companion_url',
   'backup.folder', 'backup.last_run_ms', 'backup.last_error', 'health_upload_last_ts',
-  'alarm_schedule_cleared', 'alarm_epoch', 'alarm_epoch_confirmed', 'alarm_set_at_ms',
+  'alarm_schedule_cleared', 'alarm_epoch', 'alarm_once', 'alarm_epoch_confirmed', 'alarm_set_at_ms',
   'alarm_remote_id',
   'alarm_pending_until', 'alarm_latch_alert', 'alarm_probe_pending', 'alarm_fired_at',
+  'alarm_fired_for_epoch',
   'smart_wake_fired_epoch', 'bedtime_guard_budget',
   'live.session_draft', 'live_session_checkpoint', 'telemetry_outbox',
   'sleep_live_start_ts',
@@ -107,6 +117,10 @@ const _mustStay = {
   // Tied to a sign-in, bridge or permission that is per install.
   'intervals_icu_auto_push', 'hue_room',
   'integration_weather_on', 'integration_calendar_on',
+  // Tied to this phone's biometric or passcode enrolment.
+  'app_lock',
+  // Voice packs are installed per phone; the catalog is a cache.
+  'voice_enabled', 'voice_active', 'voice_catalog_body', 'voice_catalog_at_ms',
 };
 
 // Interpolated keys, including ones hidden behind key-building helpers.
@@ -148,6 +162,7 @@ const _indirectKeys = <String, List<String>>{
   'lib/state/app_state.dart:key': ['band.hr_broadcast.AA:BB'],
   'lib/state/app_state.dart:_kHealthSync': ['health_sync'],
   'lib/state/app_state.dart:kSleepHmmStagesPref': ['sleep_hmm_stages'],
+  'lib/state/app_state.dart:kHabitRemindersKey': ['habit_reminders'],
   'lib/sync/paired_device.dart:_kWornOn': ['paired_worn_on'],
   'lib/sync/paired_device.dart:key': [
     'paired_remote_id', 'paired_serial', 'paired_generation'],
@@ -212,7 +227,7 @@ String? _key(String expr, String text) {
 void main() {
   final lib = Directory('lib').listSync(recursive: true).whereType<File>()
       .where((f) => f.path.endsWith('.dart')).toList();
-  final writes = RegExp(r'''\.(setString|setStringList|setBool|setBoolAcked|setInt|setDouble)\(\s*('[^']*'|"[^"]*"|[\w.]+(?:\([^()]*\))?)\s*,''');
+  final writes = RegExp(r'''\.(setString|setStringAcked|setStringList|setBool|setBoolAcked|setInt|setDouble)\(\s*('[^']*'|"[^"]*"|[\w.]+(?:\([^()]*\))?)\s*,''');
   late BackupEnv env;
   setUpAll(() async => env = await BackupEnv.create('bkx_audit_test.db'));
   tearDownAll(() async => env.dispose());

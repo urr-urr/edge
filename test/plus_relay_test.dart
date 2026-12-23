@@ -239,7 +239,9 @@ void main() {
         quietNow: quiet ?? () async => false,
         snapshot: (_) async => snap,
         dndNow: () async => dndNow,
-      )..packages.add(wa);
+      )
+        ..debugEnabled = true
+        ..packages.add(wa);
     }
 
     Future<void> settle() => Future<void>.delayed(Duration.zero);

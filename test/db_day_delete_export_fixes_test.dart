@@ -172,6 +172,134 @@ void main() {
     await File(path).delete();
   });
 
+  test('deleteDays cuts the day out of device_coverage', () async {
+    final db = await freshDb('day_cov_cut.db');
+    final dayEnd = _sec(DateTime(2026, 3, 11));
+    final before = dayStart - 3600, after = dayEnd + 3600;
+    Future<void> cov(String dev, int a, int b) => db.insert('device_coverage',
+        {'device_id': dev, 'signal': 'hr', 'start_ts': a, 'end_ts': b});
+    await cov('band', before, after); // spans the day
+    await cov('inside', noon, noon + 600);
+    await cov('other', dayEnd + 7200, dayEnd + 9000); // different day
+    await LocalDb.deleteDays({day});
+    final rows = await db.query('device_coverage', orderBy: 'device_id, start_ts');
+    expect(
+      rows.map((r) => [r['device_id'], r['start_ts'], r['end_ts']]).toList(),
+      [
+        ['band', before, dayStart],
+        ['band', dayEnd, after],
+        ['other', dayEnd + 7200, dayEnd + 9000],
+      ],
+    );
+  });
+
+  test('deleteDays keeps a longer interval that starts at the day end', () async {
+    final db = await freshDb('day_cov_collide.db');
+    final dayEnd = _sec(DateTime(2026, 3, 11));
+    Future<void> cov(int a, int b) => db.insert('device_coverage',
+        {'device_id': 'band', 'signal': 'hr', 'start_ts': a, 'end_ts': b});
+    await cov(dayStart - 3600, dayEnd + 600);
+    await cov(dayEnd, dayEnd + 5000);
+    await LocalDb.deleteDays({day});
+    final rows = await db.query('device_coverage', orderBy: 'start_ts');
+    expect(rows.map((r) => [r['start_ts'], r['end_ts']]).toList(), [
+      [dayStart - 3600, dayStart],
+      [dayEnd, dayEnd + 5000],
+    ]);
+  });
+
+  test('day export carries the typed rows deleteDays removes', () async {
+    final db = await freshDb('day_fix_typed_rows.db');
+    await LocalDb.putCycleSymptoms(day, ['cramps']);
+    await LocalDb.putSleepOverride(
+        dayId: day,
+        onsetTs: dayStart - 3600,
+        offsetTs: dayStart + 6 * 3600,
+        source: 'manual');
+    await db.insert('workout_suggestions', {
+      'id': 's1',
+      'date': day,
+      'start_ts': noon,
+      'end_ts': noon + 1800,
+      'created_at': noon,
+    });
+
+    final path = await LocalDb.exportDaysDb({day});
+    final out = await databaseFactory.openDatabase(path,
+        options: OpenDatabaseOptions(readOnly: true));
+    for (final t in ['cycle_symptom', 'sleep_override', 'workout_suggestions']) {
+      expect(await out.query(t), hasLength(1), reason: t);
+    }
+    await out.close();
+    await File(path).delete();
+  });
+
+  test('day export carries device_coverage for the window only', () async {
+    final db = await freshDb('day_fix_export_coverage.db');
+    await db.insert('device_coverage', {
+      'device_id': 'a', 'signal': 'hr', 'start_ts': noon, 'end_ts': noon + 600});
+    await db.insert('device_coverage', {
+      'device_id': 'b', 'signal': 'hr',
+      'start_ts': dayStart - 7 * 86400, 'end_ts': dayStart - 6 * 86400});
+
+    final path = await LocalDb.exportDaysDb({day});
+    final out = await databaseFactory.openDatabase(path,
+        options: OpenDatabaseOptions(readOnly: true));
+    final rows = await out.query('device_coverage');
+    expect(rows, hasLength(1));
+    expect(rows.first['device_id'], 'a');
+    await out.close();
+    await File(path).delete();
+  });
+
+  test('day export clips device_coverage to the window', () async {
+    final db = await freshDb('day_fix_export_cov_clip.db');
+    final dayEnd = _sec(DateTime(2026, 3, 11));
+    await db.insert('device_coverage', {
+      'device_id': 'a', 'signal': 'hr',
+      'start_ts': dayEnd - 7200, 'end_ts': dayEnd + 7200});
+    final path = await LocalDb.exportDaysDb({day});
+    final out = await databaseFactory.openDatabase(path,
+        options: OpenDatabaseOptions(readOnly: true));
+    final r = (await out.query('device_coverage')).single;
+    expect(r['end_ts'], dayEnd);
+    await out.close();
+    await File(path).delete();
+  });
+
+  test('day export keeps the longest of overlapping intervals that clip together',
+      () async {
+    final db = await freshDb('day_fix_export_cov_collide.db');
+    final dayStart = _sec(DateTime(2026, 3, 10));
+    await db.insert('device_coverage', {
+      'device_id': 'a', 'signal': 'hr',
+      'start_ts': dayStart - 3600, 'end_ts': dayStart + 7200});
+    await db.insert('device_coverage', {
+      'device_id': 'a', 'signal': 'hr',
+      'start_ts': dayStart - 60, 'end_ts': dayStart + 60});
+    final path = await LocalDb.exportDaysDb({day});
+    final out = await databaseFactory.openDatabase(path,
+        options: OpenDatabaseOptions(readOnly: true));
+    final r = (await out.query('device_coverage')).single;
+    expect(r['end_ts'], dayStart + 7200);
+    await out.close();
+    await File(path).delete();
+  });
+
+  test('a restore keeps the longer device_coverage reach', () async {
+    final src = await freshDb('day_fix_cov_restore_src.db');
+    await src.insert('device_coverage', {
+      'device_id': 'a', 'signal': 'hr', 'start_ts': noon, 'end_ts': noon + 600});
+    final path = await LocalDb.exportDaysDb({day});
+    final dest = await freshDb('day_fix_cov_restore_dest.db');
+    await dest.insert('device_coverage', {
+      'device_id': 'a', 'signal': 'hr', 'start_ts': noon, 'end_ts': noon + 3600});
+    await LocalDb.importFromDbFile(path);
+    final r = (await dest.query('device_coverage')).single;
+    expect(r['end_ts'], noon + 3600);
+    await File(path).delete();
+  });
+
   test('an abandoned race with an open segment does not belong to later days',
       () async {
     final db = await freshDb('day_fix_tri_window.db');

@@ -5,8 +5,9 @@ reads a WHOOP band without a subscription. Same app, same analytics, plus change
 alarm, sleep, sync, check-ins and band notifications. No account, no fees, everything stays on
 the phone.
 
-Based on OpenStrap Edge **0.13.0**, merged with its `main` of 10 December 2026. This is an independent fork: not official, not endorsed and
-not supported by the OpenStrap project. Please report problems with Edge+ here, not upstream.
+Based on OpenStrap Edge **0.14.0**, merged with its `main` of 23 December 2026. This is an
+independent fork: not official, not endorsed and not supported by the OpenStrap project. Please
+report problems with Edge+ here, not upstream.
 
 > [!WARNING]
 > **Do not reconnect your band to the official WHOOP app.** It can install firmware updates
@@ -20,7 +21,8 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 **Waking up**
 
 - **Wake guard.** After the band alarm, the band keeps buzzing (every 35 s, for up to 20 min)
-  until your pulse stays at 90 bpm or more for 15 s. Threshold adjustable. Works with Smart Wake.
+  until your pulse stays at 90 bpm or more for 15 s. Threshold adjustable. Works with Smart Wake
+  and with every alarm you set.
 - **Phone alarm as backup.** A real alarm on the phone, also in Do Not Disturb, two minutes
   later. Cancelled as soon as you are seen awake.
 - **Smart Wake waits for your sleep need.** It only wakes you early in the window once tonight's
@@ -50,12 +52,12 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 **Day to day**
 
 - **Check-in on Today.** Mood, habits and journal on the start screen, for today and past days.
-  Until 04:00 they still count for the day before (Settings → App → "Day rolls over at").
+  Until 04:00 they still count for the day before (Profile → App settings → "Day rolls over at").
 - **What leads to what.** For each habit, tag, dose, medication, steps and workouts: how resting
   heart rate, HRV, recovery and sleep differed in the night after, and mood, energy and more on
   the same day and the day after — days with it vs without, corrected for the many comparisons.
-- **Retire a habit.** Done with one? It is no longer asked for, keeps its name and its days, and
-  can be brought back any time.
+- **Retire a habit.** Done with one? It is no longer asked for or reminded of, keeps its name and
+  its days, and can be brought back any time.
 - **The recommended strain on the day's curve.** The range the plan aims for, drawn behind the
   curve of that day, past days included.
 - **Stress, explained.** What the number means, how to read it, how it is worked out and what it
@@ -87,8 +89,10 @@ There is no published download; [build the APK](#build) and install it.
 Edge+ has its own app id (`wtf.openstrap.openstrap_edge.plus`), so it installs **next to** the
 official app. To move your data over:
 
-1. In the official app: Settings → Data → **Export the database** (`.db`).
-2. In Edge+: choose **Import** on first start (or Settings → Data → Import) and pick that file.
+1. In the official app: Profile → Data & storage → **Export** → "Full database", format
+   "Database (.db)".
+2. In Edge+: choose **Import** on first start (or Profile → Data & storage → Import → "Import a
+   file") and pick that file.
 3. Close or uninstall the official app, then pair the band in Edge+. Only **one** app can hold
    the band at a time.
 

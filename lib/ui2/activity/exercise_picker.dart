@@ -8,6 +8,7 @@ import '../../l10n/app_localizations.dart';
 import '../grammar.dart';
 import '../theme.dart';
 import 'catalogue.dart';
+import 'exercise_drawing.dart';
 
 enum ExercisePickMode { choose, add, change }
 
@@ -69,9 +70,23 @@ class _ExercisePickerState extends State<_ExercisePicker> {
     return out;
   }
 
+  late final List<String> _categories = categories;
+  List<ExerciseDef>? _cache;
+  String? _cacheKey;
+
   List<ExerciseDef> _visible(String languageCode, AppLocalizations? l) {
+    // build() reruns on every keyboard-inset frame; the result only moves
+    // with these three inputs.
+    final key = '$languageCode|$filter|$query';
+    if (_cacheKey == key && _cache != null) return _cache!;
+    final out = _search(languageCode, l);
+    _cacheKey = key;
+    return _cache = out;
+  }
+
+  List<ExerciseDef> _search(String languageCode, AppLocalizations? l) {
     final needle = query.trim();
-    final q = needle.toLowerCase();
+    final q = searchFold(needle);
     // the category and equipment on screen are translated; search those too
     bool hit(ExerciseDef e) =>
         e.matches(needle, languageCode) ||
@@ -79,7 +94,7 @@ class _ExercisePickerState extends State<_ExercisePicker> {
             [
               l.activityExerciseCategory(e.category),
               for (final name in e.equipment) _equipment(l, name),
-            ].any((v) => v.toLowerCase().contains(q)));
+            ].any((v) => searchFold(v).contains(q)));
     final category = filter == _common || filter == _all ? null : filter;
     // a highlighted category chip keeps narrowing the search
     if (needle.isNotEmpty || category != null) {
@@ -189,7 +204,7 @@ class _ExercisePickerState extends State<_ExercisePicker> {
                     l?.activityExercisePickerCommonFilter ?? 'Common',
                   ),
                   _filter(p, _all, l?.activityExercisePickerAllFilter ?? 'All'),
-                  for (final category in categories)
+                  for (final category in _categories)
                     _filter(
                       p,
                       category,
@@ -225,25 +240,38 @@ class _ExercisePickerState extends State<_ExercisePicker> {
                           _row(p, visible[index], languageCode),
                     ),
             ),
-            Divider(color: p.line, height: 1),
-            Pressable(
-              onTap: () => launchUrl(
-                Uri.parse(
-                  'https://openstrap.github.io/edge/notice.html'
-                  '#wger-exercise-data',
+            // One link for both credits: the drawings' section follows wger's on
+            // that page. Away while typing, when a small phone needs the room.
+            if (MediaQuery.viewInsetsOf(context).bottom == 0) ...[
+              Divider(color: p.line, height: 1),
+              Pressable(
+                onTap: () => launchUrl(
+                  Uri.parse(
+                    'https://openstrap.github.io/edge/notice.html'
+                    '#wger-exercise-data',
+                  ),
+                  mode: LaunchMode.externalApplication,
                 ),
-                mode: LaunchMode.externalApplication,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: S.x2),
-                child: Text(
-                  l?.activityExercisePickerWgerCredit ??
-                      'Exercise catalogue from wger',
-                  textAlign: TextAlign.center,
-                  style: F.over.copyWith(color: p.ink3),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: S.x2),
+                  child: Column(
+                    children: [
+                      for (final credit in [
+                        l?.activityExercisePickerWgerCredit ??
+                            'Exercise catalogue from wger',
+                        l?.activityExercisePickerDrawingsCredit ??
+                            'Exercise drawings from Workout Guide',
+                      ])
+                        Text(
+                          credit,
+                          textAlign: TextAlign.center,
+                          style: F.over.copyWith(color: p.ink3),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -254,23 +282,27 @@ class _ExercisePickerState extends State<_ExercisePicker> {
     final selected = filter == value;
     return Padding(
       padding: const EdgeInsets.only(right: S.x2),
-      child: Pressable(
-        onTap: () => setState(() {
-          filter = value;
-          query = '';
-          search.clear();
-        }),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
-          decoration: BoxDecoration(
-            color: selected ? p.fill(C.purple) : p.card2,
-            borderRadius: R.rPill,
-          ),
-          child: Text(
-            label,
-            style: F.cap.copyWith(
-              color: selected ? p.inkOnFill : p.ink2,
-              fontWeight: FontWeight.w600,
+      child: Semantics(
+        selected: selected,
+        child: Pressable(
+          onTap: () => setState(() {
+            filter = value;
+            query = '';
+            search.clear();
+          }),
+          child: Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
+            decoration: BoxDecoration(
+              color: selected ? p.fill(C.purple) : p.card2,
+              borderRadius: R.rPill,
+            ),
+            child: Text(
+              label,
+              style: F.cap.copyWith(
+                color: selected ? p.inkOnFill : p.ink2,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -295,12 +327,29 @@ class _ExercisePickerState extends State<_ExercisePicker> {
     return Row(
       children: [
         Expanded(
-          child: Pressable(
+          child: Semantics(
+            selected: selected,
+            child: Pressable(
             onTap: () => Navigator.pop(context, exercise.key),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: S.x3),
               child: Row(
                 children: [
+                  Container(
+                    width: 56,
+                    height: 56,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: p.wash(C.purple),
+                      borderRadius: R.rSm,
+                    ),
+                    child: ExerciseDrawing(
+                      exercise.key,
+                      color: p.on(C.purple),
+                      size: 50,
+                    ),
+                  ),
+                  const SizedBox(width: S.x3),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -327,6 +376,7 @@ class _ExercisePickerState extends State<_ExercisePicker> {
                 ],
               ),
             ),
+          ),
           ),
         ),
         if (sourceUrl != null)

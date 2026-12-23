@@ -648,7 +648,10 @@ class BackfillPolicy {
 class HistoricalSyncCommandPolicy {
   static double waitSeconds(double? lastSendAt, double now) {
     if (lastSendAt == null) return 0.0;
-    final remain = kHistoricalSendFloorSeconds - (now - lastSendAt);
+    final elapsed = now - lastSendAt;
+    // clock stepped back: treat the floor as spent, never sleep the step size
+    if (elapsed < 0) return 0.0;
+    final remain = kHistoricalSendFloorSeconds - elapsed;
     return remain > 0 ? remain : 0.0;
   }
 }
@@ -918,9 +921,16 @@ class BondRefusalGiveUp {
   bool stillPaused(DateTime now) {
     if (!gaveUp) return false;
     final since = _gaveUpAt;
-    if (since != null && now.difference(since) >= cooldown) {
-      reset();
-      return false;
+    // A step back bigger than the cooldown itself means the clock was reset
+    // (not a slew); count the cooldown as spent rather than waiting for the
+    // clock to catch up. A small step back only stretches the pause by that
+    // much.
+    if (since != null) {
+      final elapsed = now.difference(since);
+      if (elapsed >= cooldown || elapsed <= -cooldown) {
+        reset();
+        return false;
+      }
     }
     return true;
   }
@@ -968,7 +978,7 @@ class EmptySyncTracker {
       return false;
     }
     _consecutive++;
-    return _consecutive >= threshold;
+    return _consecutive == threshold;
   }
 
   void reset() => _consecutive = 0;

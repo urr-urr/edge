@@ -68,16 +68,20 @@ bool alarmSkipAllowed({
     earlyBuzzEpochSec == epochSec;
 
 /// The instant to look for the next alarm from: [from], or just past
-/// [skippedEpochSec] when that is exactly the occurrence [schedule] would arm
+/// [skippedEpochSec] when that is exactly the occurrence [alarms] would arm
 /// next. Only that one occurrence is passed over — a changed time for the day,
-/// or any later day, arms as usual.
+/// another alarm later the same morning, or any later day, arms as usual.
+///
+/// The caller must not hold on to the armed alarm when this moved [from]
+/// (`allowSkewGrace: false` of [armNextAlarm]): the moment just past the
+/// skipped time looks like a strap whose clock runs a little late.
 DateTime alarmArmFromSkipping(
-  List<AlarmScheduleEntry> schedule,
+  List<AlarmItem> alarms,
   DateTime from,
   int? skippedEpochSec,
 ) {
   if (skippedEpochSec == null || skippedEpochSec <= 0) return from;
-  final next = nextAlarmOccurrence(schedule, from);
+  final next = nextAlarmHit(alarms, from)?.at;
   if (next == null || next.millisecondsSinceEpoch ~/ 1000 != skippedEpochSec) {
     return from;
   }

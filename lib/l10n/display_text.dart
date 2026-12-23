@@ -150,7 +150,34 @@ String localizedNotificationText(AppLocalizations? l, String text) {
   // The evening sweep notification's body is the finding line itself.
   final sweep = sweepText(l, text);
   if (sweep != text) return sweep;
+  final bullets = _findingBullets(l, text);
+  if (bullets != null) return bullets;
   return localizedText(l, text);
+}
+
+/// ExceptionNotice.body when a day has several findings: one
+/// "• title — detail" line each. The joined list never matches a whole
+/// string, so each finding is translated on its own. A title can itself hold
+/// " — " ("Irregular heart rhythm — screen"), so the split is the first one
+/// whose title half has a translation. Null when [text] is not such a list.
+String? _findingBullets(AppLocalizations l, String text) {
+  if (!text.startsWith('• ')) return null;
+  const sep = ' — ';
+  final lines = text.split('\n');
+  if (!lines.every((s) => s.startsWith('• ') && s.contains(sep))) return null;
+  String line(String s) {
+    final rest = s.substring(2);
+    for (var i = rest.indexOf(sep); i >= 0; i = rest.indexOf(sep, i + 1)) {
+      final title = rest.substring(0, i);
+      final localized = localizedText(l, title);
+      if (localized != title) {
+        return '• $localized$sep${localizedText(l, rest.substring(i + sep.length))}';
+      }
+    }
+    return s;
+  }
+
+  return lines.map(line).join('\n');
 }
 
 String localizedText(AppLocalizations? l, String text) {
@@ -177,9 +204,7 @@ String localizedText(AppLocalizations? l, String text) {
     "Could not save the pack weight." => l.activityPackWeightSaveFailed,
     "Could not save the distance." => l.activityDistanceSaveFailed,
     "Share a report for your doctor" => l.healthShareDoctorReport,
-    "Connected apps" => l.profileConnectedApps,
     "AI coach" => l.profileAiCoach,
-    "AI coach, intervals.icu, weather, calendar, Hue" => l.profileConnectedAppsSub,
     "Send the last 7 days now" => l.connectedAppsSendLast7,
     "Disconnect" => l.connectedAppsDisconnect,
     "Connect intervals.icu" => l.connectedAppsConnectIntervals,
@@ -218,6 +243,9 @@ String localizedText(AppLocalizations? l, String text) {
     "Resting heart rate has been raised" => l.findingIllnessTitle,
     "Recent nights put your resting heart rate above your usual, from one very high night or a few slightly raised ones. One signal: a pattern, not a cause." =>
       l.findingIllnessDetail,
+    "Possible illness signs" => l.findingPossibleIllnessTitle,
+    "Two separate checks agree: recent nights put your resting heart rate above your usual, and your skin temperature rose above its usual too. That can be an early sign of illness, but heat, alcohol or a hard day can do the same. Skin temperature here is relative, not a fever reading. Not a diagnosis — if you feel unwell, a thermometer tells you more." =>
+      l.findingPossibleIllnessDetail,
     "Low recovery" => l.findingLowReadinessTitle,
     "Recovery was in its lowest band. Taken together, that night's signals sat well below your usual." =>
       l.findingLowReadinessDetail,
@@ -626,6 +654,8 @@ String localizedText(AppLocalizations? l, String text) {
     "Time asleep as a fraction of time in bed." =>
       l.supplementTimeAsleepAsAFraction516f7f,
     "Time to move" => l.supplementTimeToMove7afe98,
+    "Focus timer" => l.focusTimerTitle,
+    "Time is up." => l.focusTimerDone,
     "Today has not produced any activity to read yet — nothing has reached the app for it." =>
       l.supplementTodayHasNotProducedAnyf103a0,
     "Too few clean beat-to-beat intervals to work this out." =>

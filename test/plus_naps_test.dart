@@ -150,6 +150,8 @@ void main() {
         as Map<String, dynamic>;
 
     await until(() => shows(2, 0));
+    // The placeholder fades away first; what is under it cannot be tapped yet.
+    await t.pump(const Duration(milliseconds: 600));
     DerivationEngine.debugRunning = true; // the pass after the morning sync
     await t.tap(notANap.first);
     await until(() => shows(1, 1));

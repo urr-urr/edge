@@ -41,6 +41,36 @@ final _sameOnPurpose = <String>{
   'fr:investigateStressScore',
   'fr:calmBreathingMinutesSemantic',
   'fr:sleepDetailSolRange',
+  // Portuguese: a product name, placeholder-only patterns and units.
+  'pt:logFoodPillOpenFoodFacts',
+  'pt:metricDetailSlotWithValue',
+  'pt:sleepDetailScrubAt',
+  'pt:exerciseCatalogueName',
+  'pt:slotColumnReason',
+  'pt:slotCapabilityStatus',
+  'pt:flashFileInfo',
+  'pt:zoneRowsMinutes',
+  'pt:activityLengthMinutes',
+  'pt:activityPickerKcalPer30',
+  'pt:investigateSd1Sd224h',
+  // Italian: a product name, placeholder-only patterns and units.
+  'it:logFoodPillOpenFoodFacts',
+  'it:metricDetailSlotWithValue',
+  'it:sleepDetailScrubAt',
+  'it:slotColumnReason',
+  'it:slotCapabilityStatus',
+  'it:zoneRowsRange',
+  'it:zoneRowsMinutes',
+  'it:activityLengthMinutes',
+  'it:activityPickerKcalPer30',
+  'it:investigateSd1Sd224h',
+  // a cuff reading, its unit and the app's name: nothing to translate
+  for (final code in ['de', 'es', 'fr', 'hi', 'it', 'pt', 'th', 'zh'])
+    '$code:bpEntryMeta',
+  // the unit's symbol, the same in these languages
+  for (final code in ['de', 'es', 'fr', 'hi', 'it', 'pt', 'th', 'zh'])
+    '$code:bpUnit',
+  'it:dataExportFormatDb', // spelled the same in Italian
 };
 
 Map<String, dynamic> _arb(String code) =>
@@ -57,7 +87,7 @@ void main() {
         if (RegExp(r'app_(\w+)\.arb$').firstMatch(f.path) case final m?)
           if (m[1] != 'en') m[1]!,
     ]..sort();
-    expect(codes, containsAll(['de', 'es', 'fr', 'hi', 'ru', 'th', 'zh']));
+    expect(codes, containsAll(['de', 'es', 'fr', 'hi', 'it', 'ru', 'th', 'zh']));
     final copies = <String>[];
     for (final code in codes) {
       final arb = _arb(code);

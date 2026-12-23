@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import 'app.dart';
 import 'telemetry/telemetry_service.dart';
+import 'voice/voice_store.dart';
 import 'ble/ios_ble_restore.dart';
 import 'notify/notification_service.dart';
 import 'coach/coach_config.dart';
@@ -128,6 +129,8 @@ Future<void> main() async {
   await _safeInit('HeadlessBoot', maybeHeadlessBoot);
   await _safeInit('WidgetService', WidgetService.init);
   await _safeInit('NotificationService', NotificationService.instance.init);
+  // prefs + directory listing only; no network.
+  await _safeInit('VoiceStore', VoiceStore.instance.init);
   // note: BackgroundDerivation.init() (compute/background_derivation.dart,
   // Android WorkManager periodic heavy-derive/sync) is intentionally NOT
   // called here anymore - it was deliberately removed to fix a real
@@ -141,44 +144,53 @@ Future<void> main() async {
   // Resolve appearance (persisted choice + OS brightness) BEFORE the first frame
   // so login/signup already paint in the right mode (Ember on Paper / Char).
   // Fall back to a system-brightness controller if persistence fails.
-  ThemeController theme;
-  try {
-    theme = await ThemeController.bootstrap().timeout(_kStartupInitTimeout);
-  } catch (e, st) {
-    debugPrint('[main] ThemeController.bootstrap failed, using default: $e\n$st');
-    theme = ThemeController.seed(
-      AppThemeChoice.system,
-      WidgetsBinding.instance.platformDispatcher.platformBrightness,
-    );
-  }
-
-  // Local display-units preference (metric/imperial). Best-effort; defaults to metric.
-  UnitsController units;
-  try {
-    units = await UnitsController.bootstrap().timeout(_kStartupInitTimeout);
-  } catch (e, st) {
-    debugPrint('[main] UnitsController.bootstrap failed, using metric: $e\n$st');
-    units = UnitsController.seed(UnitSystem.metric);
-  }
-
-  // Local 12/24-hour clock preference. Best-effort; defaults to the OS setting.
-  // The timeout lives inside bootstrap() so a late load can't replace the seed.
-  ClockFormatController clockFormat;
-  try {
-    clockFormat = await ClockFormatController.bootstrap(timeout: _kStartupInitTimeout);
-  } catch (e, st) {
-    debugPrint('[main] ClockFormatController.bootstrap failed, using system: $e\n$st');
-    clockFormat = ClockFormatController.seed(ClockFormat.system);
-  }
-
-  // Local language override (null = system default).
-  LocaleController locale;
-  try {
-    locale = await LocaleController.bootstrap().timeout(_kStartupInitTimeout);
-  } catch (e, st) {
-    debugPrint('[main] LocaleController.bootstrap failed, using system: $e\n$st');
-    locale = LocaleController.seed(null);
-  }
+  // The four bootstraps are independent (each is one SharedPreferences read),
+  // so they run together: a hung plugin costs one timeout, not four in a row.
+  late ThemeController theme;
+  late UnitsController units;
+  late ClockFormatController clockFormat;
+  late LocaleController locale;
+  await Future.wait([
+    () async {
+      try {
+        theme = await ThemeController.bootstrap().timeout(_kStartupInitTimeout);
+      } catch (e, st) {
+        debugPrint('[main] ThemeController.bootstrap failed, using default: $e\n$st');
+        theme = ThemeController.seed(
+          AppThemeChoice.system,
+          WidgetsBinding.instance.platformDispatcher.platformBrightness,
+        );
+      }
+    }(),
+    // Local display-units preference (metric/imperial). Best-effort; defaults to metric.
+    () async {
+      try {
+        units = await UnitsController.bootstrap().timeout(_kStartupInitTimeout);
+      } catch (e, st) {
+        debugPrint('[main] UnitsController.bootstrap failed, using metric: $e\n$st');
+        units = UnitsController.seed(UnitSystem.metric);
+      }
+    }(),
+    // Local 12/24-hour clock preference. Best-effort; defaults to the OS setting.
+    // The timeout lives inside bootstrap() so a late load can't replace the seed.
+    () async {
+      try {
+        clockFormat = await ClockFormatController.bootstrap(timeout: _kStartupInitTimeout);
+      } catch (e, st) {
+        debugPrint('[main] ClockFormatController.bootstrap failed, using system: $e\n$st');
+        clockFormat = ClockFormatController.seed(ClockFormat.system);
+      }
+    }(),
+    // Local language override (null = system default).
+    () async {
+      try {
+        locale = await LocaleController.bootstrap().timeout(_kStartupInitTimeout);
+      } catch (e, st) {
+        debugPrint('[main] LocaleController.bootstrap failed, using system: $e\n$st');
+        locale = LocaleController.seed(null);
+      }
+    }(),
+  ]);
 
   // Local BYOK AI-coach config (key in keychain). Best-effort load — and
   // deliberately NOT awaited: this is a flutter_secure_storage read, i.e. the

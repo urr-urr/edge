@@ -229,7 +229,6 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
     final l = AppLocalizations.of(context);
     setState(() {
       _problem = null;
-      _notice = null;
       _locked = true;
     });
     final AddDeviceResult result;
@@ -290,7 +289,11 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
   Future<void> _browseEntry(BandEntry entry,
       {bool modelKnown = false, bool confirmed = false}) async {
     if (_locked || _flow.running) return;
-    setState(() => _locked = true);
+    setState(() {
+      _problem = null;
+      _notice = null;
+      _locked = true;
+    });
     final l = AppLocalizations.of(context);
     try {
       if (!confirmed && !await _flow.confirmBrowse(context, entry)) return;
@@ -310,7 +313,19 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
   void pickBand(BandEntry entry) => unawaited(_browseEntry(entry, modelKnown: true));
 
   @override
-  void strapOnlyConfirmed() => unawaited(_browseEntry(kBleHrs, confirmed: true));
+  void strapOnlyConfirmed() => unawaited(_strapOnly());
+
+  /// First run, strap only: a paired strap is not a source, so the route would
+  /// stay on pairing with nothing saying it was saved. Moving on is the answer.
+  Future<void> _strapOnly() async {
+    await _browseEntry(kBleHrs, confirmed: true);
+    if (!mounted) return;
+    // A row, not a count: re-pairing upserts the same row, and a strap saved
+    // before this fix is already there.
+    if (context.read<AppState>().sensors.any((r) => r['adapter_id'] == kBleHrs.id)) {
+      widget.onSkip?.call();
+    }
+  }
 
   /// The pairing operation itself, for [AddDeviceFlow].
   @override
@@ -738,22 +753,6 @@ class DevicePickerView extends StatelessWidget {
                         ),
                       ),
                     ),
-                  const SizedBox(height: S.x5),
-                Surface(
-                  color: p.card2,
-                  child: Row(children: [
-                    Icon(LucideIcons.shieldCheck, size: 18, color: p.on(C.blue)),
-                    const SizedBox(width: S.x3),
-                    Expanded(
-                      child: Text(
-                        l?.devicePickerPrivacyNote ??
-                            'Everything stays on this phone. Nothing is sent '
-                                'anywhere unless you choose to export it.',
-                        style: F.cap.copyWith(color: p.ink3, height: 1.4),
-                      ),
-                    ),
-                  ]),
-                ),
                 if (onSkip != null) ...[
                   const SizedBox(height: S.x5),
                   BigButton(l?.pairingSkipForNow ?? 'Skip for now',
@@ -799,7 +798,10 @@ class _SearchField extends StatelessWidget {
               controller: controller,
               style: F.body.copyWith(color: p.ink),
               cursorColor: p.on(C.blue),
-              decoration: InputDecoration.collapsed(
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 14),
                 hintText: l?.devicePickerSearchHint ?? 'Search devices or types',
                 hintStyle: F.body.copyWith(color: p.ink3),
               ),

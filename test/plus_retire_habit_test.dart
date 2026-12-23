@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/action_effects.dart';
 import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/data/habit_schedule.dart';
 import 'package:openstrap_edge/data/journal_fields.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
@@ -141,6 +142,40 @@ void main() {
       // A key that is not there is not an error.
       await LocalDb.setJournalFieldRetired('custom_gone',
           retired: true, day: back(0));
+    });
+
+    test('its reminder waits until it is back', () async {
+      await LocalDb.putJournalFieldDef(_habit('Meditation'));
+      await LocalDb.putJournalFieldDef(_habit('Reading'));
+      Future<Map<String, String>> asked() async =>
+          AppState.remindableHabits(await LocalDb.journalFieldDefs());
+      expect((await asked()).keys, {'custom_meditation', 'custom_reading'});
+      await LocalDb.setJournalFieldRetired('custom_meditation',
+          retired: true, day: back(0));
+      expect(await asked(), {'custom_reading': 'Reading'});
+      await LocalDb.setJournalFieldRetired('custom_meditation',
+          retired: false, day: back(0));
+      expect((await asked()).keys, contains('custom_meditation'));
+    });
+
+    test('changing its weekdays keeps when it was retired', () async {
+      await LocalDb.putJournalFieldDef(_habit('Meditation'));
+      await LocalDb.setJournalFieldRetired('custom_meditation',
+          retired: true, day: back(5));
+      final h = _habit('Meditation');
+      await LocalDb.updateJournalFieldDef(JournalFieldSpec(
+        key: h.key,
+        label: h.label,
+        kind: h.kind,
+        unit: h.unit,
+        max: h.max,
+        step: h.step,
+        weekdays: habitMaskFromDays([1, 3]),
+        custom: true,
+      ));
+      final now = await _stored('Meditation');
+      expect(now.weekdays, habitMaskFromDays([1, 3]));
+      expect(now.retiredOn, back(5));
     });
 
     test('days it was not asked for are not days without it', () async {
@@ -342,12 +377,20 @@ void main() {
       await t.enterText(find.byType(EditableText).last, 'meditation');
       await t.tap(find.widgetWithText(TextButton, 'Add'));
       await t.pumpAndSettle();
+      // Asked for its weekdays like a new one, and due on what was picked.
+      for (final day in ['Sat', 'Sun']) {
+        await t.tap(find.text(day));
+      }
+      await t.pump();
+      await t.tap(find.text('Save'));
+      await t.pumpAndSettle();
       await settle(t);
       expect(find.textContaining('already track'), findsNothing);
       expect(find.text('“Meditation” is back.'), findsOneWidget);
       final h = (await t.runAsync(() => _stored('Meditation')))!;
       expect(h.retiredOn, isNull);
       expect(h.retired.single.$1, back(9));
+      expect(h.weekdays, habitMaskFromDays([1, 2, 3, 4, 5]));
     });
 
     for (final (lang, scale, width) in const [

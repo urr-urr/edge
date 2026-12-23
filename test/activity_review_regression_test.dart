@@ -175,6 +175,37 @@ void main() {
     );
   }
 
+  test('unreadable day payload does not wedge pending reviews', () async {
+    final suggestion = (await store.reconcile(ActivityKind.nap, [
+      candidate(),
+    ])).single;
+    await result(day);
+    await store.confirm(suggestion, startTs: start, endTs: start + 1800);
+    await db.update('day_result', {'payload_json': '{trunc'},
+        where: 'day_id = ?', whereArgs: [day]);
+    final jobs = await LocalDb.applyPendingActivityReviews();
+    expect(jobs.keys, contains(day));
+    await LocalDb.finishActivityReviews(jobs);
+    final bundle = jsonDecode(
+        (await LocalDb.dayResult(day))!['payload_json'] as String);
+    expect(bundle['scalars']['nap_min'], 24);
+    final row = (await LocalDb.dayResult(day))!;
+    expect(row['finalized'], 0);
+    expect(row['partial'], 1);
+  });
+
+  test('unreadable payload keeps the imported marker', () async {
+    final suggestion = (await store.reconcile(ActivityKind.nap, [
+      candidate(),
+    ])).single;
+    await result(day);
+    await store.confirm(suggestion, startTs: start, endTs: start + 1800);
+    await db.update('day_result', {'payload_json': '{"imported":true,trunc'},
+        where: 'day_id = ?', whereArgs: [day]);
+    await LocalDb.finishActivityReviews(await LocalDb.applyPendingActivityReviews());
+    expect((await LocalDb.dayResult(day))!['imported'], 1);
+  });
+
   test('retry after restart keeps an unassessed sleep total absent', () async {
     final suggestion = (await store.reconcile(ActivityKind.nap, [
       candidate(),
@@ -462,6 +493,23 @@ void main() {
     },
   );
 
+  test('rejecting a nap works when the stored day result is unreadable', () async {
+    await db.insert('day_result', {
+      'day_id': day,
+      'algo_version': kAlgoVersion,
+      'payload_json': 'not json',
+      'computed_at': 1,
+    });
+    await LocalDb.putNapEdit(
+      dayId: day,
+      startTs: start,
+      endTs: start + 1800,
+      source: 'rejected',
+    );
+    final rows = await db.query('sleep_nap', where: 'day_id = ?', whereArgs: [day]);
+    expect(rows.single['source'], 'rejected');
+  });
+
   for (final source in ['confirmed', 'legacy', 'unmigrated']) {
     test('$source nap survives removal, restart and Put it back', () async {
       final snapshot = {...candidate(), 'in_bed_min': 30, 'confidence': 0.7};
@@ -675,4 +723,36 @@ void main() {
       }
     });
   }
+
+  test('merge rejects extending over a third pending workout', () async {
+    final s1 = (await store.reconcile(ActivityKind.workout, [
+      {'start_ts': start, 'end_ts': start + 900},
+    ])).single;
+    final s2 = (await store.reconcile(ActivityKind.workout, [
+      {'start_ts': start + 1200, 'end_ts': start + 2100},
+    ])).single;
+    final s3 = (await store.reconcile(ActivityKind.workout, [
+      {'start_ts': start + 2400, 'end_ts': start + 3300},
+    ])).single;
+    await expectLater(
+      store.confirm(
+        s1,
+        mergeWith: [s2],
+        startTs: start,
+        endTs: start + 2700,
+        session: {
+          'id': 'merged-1',
+          'start_ts': start,
+          'end_ts': start + 2700,
+          'type': 'running',
+          'source': 'manual',
+          'created_at': DateTime.now().millisecondsSinceEpoch,
+        },
+      ),
+      throwsA(isA<ActivityReviewException>()),
+    );
+    expect((await store.get(s1.id))!.status, ActivityReviewStatus.pending);
+    expect((await store.get(s2.id))!.status, ActivityReviewStatus.pending);
+    expect((await store.get(s3.id))!.status, ActivityReviewStatus.pending);
+  });
 }

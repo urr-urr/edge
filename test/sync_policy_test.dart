@@ -348,6 +348,10 @@ void main() {
       expect(HistoricalSyncCommandPolicy.waitSeconds(100, 104.5), 0.5);
       expect(HistoricalSyncCommandPolicy.waitSeconds(100, 105), 0);
     });
+
+    test('backward clock step does not stall the send', () {
+      expect(HistoricalSyncCommandPolicy.waitSeconds(5000, 1400), 0);
+    });
   });
 
   group('BackfillContinuation', () {
@@ -633,6 +637,16 @@ void main() {
       expect(
         d.recordCompletedSync(bankedSensorRecords: false, consoleOnly: true),
         isTrue,
+      );
+    });
+    test('trips once, not on every later empty sync', () {
+      final d = EmptySyncTracker();
+      for (var i = 0; i < 3; i++) {
+        d.recordCompletedSync(bankedSensorRecords: false, consoleOnly: true);
+      }
+      expect(
+        d.recordCompletedSync(bankedSensorRecords: false, consoleOnly: true),
+        isFalse,
       );
     });
     test('a sync that banked sensor records resets the streak', () {

@@ -37,7 +37,7 @@
 // (ASSUMPTIONS R6).
 
 import '../../l10n/display_text.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart'
     show BluetoothDevice;
@@ -69,7 +69,7 @@ import '../../ble/helio_strap_link.dart' show HelioStrapLink;
 import '../../ble/coros_link.dart' show CorosLink;
 import '../../ble/garmin_link.dart' show GarminLink;
 import '../../ble/sensor_firmware.dart';
-import '../../ble/hrs_link.dart' show HrsLink, HrsReading;
+import '../../ble/hrs_link.dart' show HrsLink;
 import '../../ble/miband_link.dart'
     show MiBand234Link, MiBand234SyncFailure, pairMiBand234;
 import '../../ble/oura_link.dart'
@@ -99,6 +99,7 @@ import '../pairing/device_slot_card.dart'
     show DeviceSlotCard, pairedDeviceSlot;
 import 'firmware_flash_screen.dart' show FirmwareFlashScreen;
 import '../onboarding/profile_setup.dart' show formatDay;
+import '../screens/detail_load.dart';
 import '../ui2.dart';
 import 'profile.dart';
 import 'settings.dart' show backToRoot;
@@ -300,20 +301,39 @@ class SignalPriorityScreen extends StatefulWidget {
   State<SignalPriorityScreen> createState() => _SignalPriorityScreenState();
 }
 
+typedef _Priorities = ({
+  List<InputSignal> signals,
+  Map<InputSignal, List<String>> order,
+  Map<String, String> labels,
+  Set<String> userSet,
+});
+
 class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
-  bool _loading = true;
-  List<InputSignal> _signals = const [];
-  Map<InputSignal, List<String>> _order = const {};
-  Map<String, String> _labels = const {};
-  Set<String> _userSet = const {};
+  final _model = DetailLoad<_Priorities>('signal-priority');
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = _model.section(_model.key);
+    if (current?.about != _about) {
+      _load(current == null ? LoadCause.initial : LoadCause.dependencies);
+    }
   }
 
-  Future<void> _load() async {
+  About get _about => About.undated(_model.key, [Localizations.localeOf(context)]);
+
+  Future<void> _load(LoadCause cause) {
+    final about = _about;
+    return _model.refresh(about, cause, _read, (_) => about);
+  }
+
+  @override
+  void dispose() {
+    _model.dispose();
+    super.dispose();
+  }
+
+  Future<_Priorities> _read() async {
     final app = context.read<AppState>();
     final sources = liveSources(app);
     final signals = contendedSignalsOf(sources);
@@ -324,7 +344,7 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
       // band renamed the band's row in the reorder list. The user then drags
       // a row labelled "Your phone" that actually moves the band, in the one
       // editor that decides which device wins a signal.
-      for (final s in sources) ?deviceIdOf(s): s.name,
+      for (final s in sources) ?deviceIdOf(s): s.displayName(context),
     };
     final priorities = await LocalDb.signalPriorities();
     final order = <InputSignal, List<String>>{};
@@ -339,14 +359,7 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
           : declaring;
     }
     final userSet = await LocalDb.userSetSignals();
-    if (!mounted) return;
-    setState(() {
-      _signals = signals;
-      _labels = labels;
-      _order = order;
-      _userSet = userSet;
-      _loading = false;
-    });
+    return (signals: signals, labels: labels, order: order, userSet: userSet);
   }
 
   /// A write that did not land must never look like one that did — the list
@@ -359,7 +372,19 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
       );
 
   @override
-  Widget build(BuildContext c) {
+  Widget build(BuildContext c) => ShownScope(source: _model, builder: _build);
+
+  // The editor's cards with the last order's signals and sources (settings
+  // the wearer made, not readings), or every signal with no sources yet.
+  _Priorities _shape() => (
+    signals: _model.last?.signals ?? InputSignal.values,
+    order: _model.last?.order ?? const {},
+    labels: _model.last?.labels ?? const {},
+    userSet: const {},
+  );
+
+  Widget _build(BuildContext c) {
+    final data = Shown.data<_Priorities>(c, _model.key);
     final p = P.of(c);
     final l = AppLocalizations.of(c);
     return Scaffold(
@@ -370,90 +395,143 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
             padding: const EdgeInsets.symmetric(horizontal: S.x4),
             child: NavBar(l?.devicesWhichSourceWins ?? 'Which source wins'),
           ),
-          if (_loading)
-            const Expanded(child: Center(child: CircularProgressIndicator()))
-          else
-            Expanded(
+          Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
                 children: [
-                  for (final sig in _signals) ...[
-                    Section(
-                      signalDisplayName(c, sig),
-                      Column(children: [
-                        ReorderableListView(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          onReorder: (from, to) async {
-                            final ids = [...?_order[sig]];
-                            // ReorderableListView's `to` is the index BEFORE removal.
-                            ids.insert(
-                                to > from ? to - 1 : to, ids.removeAt(from));
-                            try {
-                              await LocalDb.setSignalPriority(sig, ids);
-                            } catch (_) {
-                              // The stored order is unchanged, so leave the
-                              // list where it was rather than showing an order
-                              // nothing persisted. Same shape as `_saveRpe`.
-                              if (mounted) await _sayNotSaved();
-                              return;
-                            }
-                            if (!mounted) return;
-                            setState(() {
-                              _order = {..._order, sig: ids};
-                              _userSet = {..._userSet, sig.name};
-                            });
-                          },
-                          children: [
-                            for (final id in _order[sig] ?? const <String>[])
-                              ListTile(
-                                key: ValueKey(id),
-                                title: Text(_labels[id] ?? id),
-                              ),
-                          ],
-                        ),
-                        if (_userSet.contains(sig.name))
-                          Pressable(
-                            onTap: () async {
-                              try {
-                                await LocalDb.clearSignalPriority(sig);
-                              } catch (_) {
-                                if (mounted) await _sayNotSaved();
-                                return;
-                              }
-                              await _load();
-                            },
-                                semanticLabel:
-                                    l?.devicesResetSourceSemantics(
-                                      signalDisplayName(c, sig),
-                                    ) ??
-                                    'Reset ${signalDisplayName(c, sig)} '
-                                'to the default order',
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: S.x2),
-                              child: Text(
-                                l?.devicesResetToDefault ??
-                                    'Back to the default order',
-                                style: F.cap.copyWith(color: p.on(C.blue)),
-                              ),
-                            ),
-                          ),
-                      ]),
-                    ),
-                    const SizedBox(height: S.x4),
-                  ],
-                  Text(
-                    l?.metricDetailHistoryKeepsSource ??
-                        'Days already finished keep the source they were '
-                            'calculated with.',
-                    style: F.over.copyWith(color: p.ink3),
-                  ),
-                  ],
-                ),
+                  if (Shown.failed(c, _model.key))
+                    StatusCard(
+                      l?.wellnessLoadFailedTitle ?? 'This could not be read',
+                      l?.wellnessLoadFailedBody ?? 'Reading your stored data failed.',
+                      fix: l?.homeTryAgain ?? 'Try again',
+                      onFix: () => _load(LoadCause.retry),
+                    )
+                  else
+                    detailRegion<_Priorities>(c, _model.key,
+                        value: data, shape: _shape,
+                        body: (data) => _editor(c, data)),
+                ],
               ),
-          ],
-        ),
+            ),
+        ]),
       ),
+    );
+  }
+
+  Widget _editor(BuildContext c, _Priorities data) {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (data.signals.isNotEmpty) ...[
+          Text(
+            l?.devicesPriorityHint ??
+                'Drag to reorder. The top device is used first.',
+            style: F.cap.copyWith(color: p.ink3),
+          ),
+          const SizedBox(height: S.x3),
+        ],
+        for (final sig in data.signals) ...[
+          Section(
+            signalDisplayName(c, sig),
+            Column(children: [
+              ReorderableListView(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                onReorder: (from, to) async {
+                  final ids = [...?data.order[sig]];
+                  // ReorderableListView's `to` is the index BEFORE removal.
+                  ids.insert(
+                      to > from ? to - 1 : to, ids.removeAt(from));
+                  try {
+                    await LocalDb.setSignalPriority(sig, ids);
+                  } catch (_) {
+                    // The stored order is unchanged, so leave the
+                    // list where it was rather than showing an order
+                    // nothing persisted. Same shape as `_saveRpe`.
+                    if (mounted) await _sayNotSaved();
+                    return;
+                  }
+                  if (!mounted) return;
+                  // The write is durable. A failed device refresh must not
+                  // roll back this edit or hide the reset action.
+                  final current = _model.last ?? data;
+                  final about = _about;
+                  _model.accept(about, LoadCause.background, (
+                    signals: current.signals,
+                    labels: current.labels,
+                    order: {...current.order, sig: ids},
+                    userSet: {...current.userSet, sig.name},
+                  ));
+                  final saved = _model.section(_model.key);
+                  final _Priorities refreshed;
+                  try {
+                    refreshed = await _read();
+                  } catch (_) {
+                    return;
+                  }
+                  if (identical(saved, _model.section(_model.key))) {
+                    _model.accept(about, LoadCause.background, refreshed);
+                  }
+                },
+                children: [
+                  for (final (i, id)
+                      in (data.order[sig] ?? const <String>[]).indexed)
+                    ListTile(
+                      key: ValueKey(id),
+                      title: Text(data.labels[id] ?? id,
+                          style: F.body.copyWith(color: p.ink)),
+                      trailing: ReorderableDragStartListener(
+                        index: i,
+                        child: Icon(LucideIcons.gripVertical,
+                            color: p.ink3),
+                      ),
+                    ),
+                ],
+              ),
+              if (data.userSet.contains(sig.name))
+                Pressable(
+                  onTap: () async {
+                    try {
+                      await LocalDb.clearSignalPriority(sig);
+                    } catch (_) {
+                      if (mounted) await _sayNotSaved();
+                      return;
+                    }
+                    if (mounted) await _load(LoadCause.filter);
+                  },
+                      semanticLabel:
+                          l?.devicesResetSourceSemantics(
+                            signalDisplayName(c, sig),
+                          ) ??
+                          'Reset ${signalDisplayName(c, sig)} '
+                      'to the default order',
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: S.x2),
+                    child: Text(
+                      l?.devicesResetToDefault ??
+                          'Back to the default order',
+                      style: F.cap.copyWith(color: p.on(C.blue)),
+                    ),
+                  ),
+                ),
+            ]),
+          ),
+          const SizedBox(height: S.x4),
+        ],
+        Text(
+          data.signals.isEmpty
+              ? (l?.devicesPriorityNone ??
+                  'Nothing to order. Priority applies only when two '
+                      'of your devices measure the same thing.')
+              : (l?.metricDetailHistoryKeepsSource ??
+                  'Days already finished keep the source they were '
+                      'calculated with.'),
+          style: F.over.copyWith(color: p.ink3),
+        ),
+      ],
     );
   }
 }
@@ -605,7 +683,7 @@ List<DeviceOption> candidatesFromSources(
     final missing = requires.difference(declared);
     out.add((
       deviceId: id,
-      label: s.name,
+      label: s.displayName(c),
       selectable: missing.isEmpty,
       reason: missing.isEmpty ? null : missingSignalReason(c, missing),
     ));
@@ -1081,7 +1159,7 @@ List<HealthSource> liveSources(AppState app,
               bandLabelFor(r['adapter_id'] as String?) ??
               'Paired sensor',
           kind: bandLabelFor(r['adapter_id'] as String?) ??
-              'Not supported by this version',
+              'Unrecognised sensor',
           nameIsFallback: r['label'] == null,
           // Null when the column is blank (a source with nothing to rank) or
           // names a rung this build does not have. Either way it is a refusal,
@@ -1158,27 +1236,53 @@ List<HealthSource> rankSources(List<HealthSource> sources) {
 
 // ══════════════════ MY DEVICES ══════════════════
 
-class MyDevices extends StatelessWidget {
+class MyDevices extends StatefulWidget {
   const MyDevices({super.key});
+
+  @override
+  State<MyDevices> createState() => _MyDevicesState();
+}
+
+class _MyDevicesState extends State<MyDevices> {
+  // Each live reading moves on every beat, so a listener on AppState would
+  // rebuild the whole app at 1 Hz for the length of a workout. Only whether a
+  // link is live matters here, so rebuild when that flips, not per beat. The
+  // two links are independent: either, both, or neither can be armed.
+  late bool _hrsLive = HrsLink.instance.reading.value != null;
+  late bool _polarLive = PolarPmdLink.instance.reading.value != null;
+
+  @override
+  void initState() {
+    super.initState();
+    HrsLink.instance.reading.addListener(_sync);
+    PolarPmdLink.instance.reading.addListener(_sync);
+  }
+
+  @override
+  void dispose() {
+    HrsLink.instance.reading.removeListener(_sync);
+    PolarPmdLink.instance.reading.removeListener(_sync);
+    super.dispose();
+  }
+
+  void _sync() {
+    final h = HrsLink.instance.reading.value != null;
+    final p = PolarPmdLink.instance.reading.value != null;
+    if (h != _hrsLive || p != _polarLive) {
+      setState(() {
+        _hrsLive = h;
+        _polarLive = p;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext c) {
     final app = c.watch<AppState>();
-    // Each live reading is subscribed HERE and nowhere higher. It moves on
-    // every beat, so a listener on AppState would rebuild the whole app at
-    // 1 Hz for the length of a workout; this rebuilds one screen. Nested
-    // rather than merged into one listenable because the two links are
-    // independent — either, both, or neither can be armed for a workout.
-    return ValueListenableBuilder<HrsReading?>(
-      valueListenable: HrsLink.instance.reading,
-      builder: (c, hrsReading, _) => ValueListenableBuilder<HrsReading?>(
-        valueListenable: PolarPmdLink.instance.reading,
-        builder: (c, polarReading, _) => _build(c, app, {
-          if (hrsReading != null) kBleHrs.id,
-          if (polarReading != null) kPolarPmd.id,
-        }),
-      ),
-    );
+    return _build(c, app, {
+      if (_hrsLive) kBleHrs.id,
+      if (_polarLive) kPolarPmd.id,
+    });
   }
 
   Widget _build(BuildContext c, AppState app, Set<String> liveAdapterIds) {
@@ -1612,10 +1716,6 @@ class MyDevicesView extends StatelessWidget {
                 // LIVE — the first of the two buckets. Only drawn when there is
                 // something in it: a heading over nothing is the empty rung
                 // problem again, one level up.
-                if (sources.isNotEmpty) ...[
-                  Text(l?.devicesLive ?? 'LIVE', style: F.over.copyWith(color: p.ink3)),
-                  const SizedBox(height: S.x3),
-                ],
                 for (final s in sources) ...[
                   SourceRow(s, onTap: () => goto(c, DeviceDetail(s))),
                   if (s.isBand && fault != null) ...[
@@ -2197,7 +2297,15 @@ class _DeviceDetailState extends State<DeviceDetail> {
         'colmi' => () => _syncColmiRing(c),
         'helio_strap' => () => _syncSensor(c, HelioStrapLink.instance.sync),
         'thermometer' || 'miscale_bc' || 'miscale2' =>
-          () => _syncSensor(c, SessionLink.forId(s.family)!.sync),
+          () => _syncSensor(c, () async {
+                // The row's own remote id: a bare sync() picks the active
+                // or first same-adapter row, which may be another scale.
+                final row = s.deviceId == null
+                    ? null
+                    : await LocalDb.deviceRow(s.deviceId!);
+                return SessionLink.forId(s.family)!
+                    .sync(remoteId: row?['remote_id'] as String?);
+              }),
         _ => null,
       },
       onForget: s.deviceId != null
@@ -2209,232 +2317,145 @@ class _DeviceDetailState extends State<DeviceDetail> {
   }
 }
 
+/// One manual sync tap: "syncing" snackbar, await [sync], then "synced" or
+/// the [fail] sentence. [fail] runs AFTER the await so it can read post-sync
+/// link state, and [AppLocalizations] is captured before it, as the
+/// per-family handlers did.
+@visibleForTesting
+Future<void> syncWith(
+  BuildContext c, {
+  required String Function(AppLocalizations?) start,
+  required Future<bool> Function() sync,
+  required String Function(AppLocalizations?) fail,
+}) async {
+  final l = AppLocalizations.of(c);
+  final messenger = ScaffoldMessenger.maybeOf(c);
+  messenger?.showSnackBar(SnackBar(content: Text(start(l))));
+  final ok = await sync();
+  if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
+  messenger?.showSnackBar(
+      SnackBar(content: Text(ok ? (l?.devicesSynced ?? 'Synced.') : fail(l))));
+}
+
+String _ringStart(AppLocalizations? l) =>
+    l?.devicesSyncingTheRing ?? 'Syncing the ring…';
+String _plainStart(AppLocalizations? l) => l?.devicesSyncing ?? 'Syncing';
+
+String _ringFail(AppLocalizations? l) =>
+    l?.devicesCouldNotReachRing ??
+    'Could not reach the ring. It has to be nearby, and not connected '
+        'to another app.';
+
+/// The device-neutral string: [_ringFail] names a ring, and a watch synced
+/// through here is not one.
+String _watchFail(AppLocalizations? l) =>
+    l?.devicesCouldNotReachCorosWatch ??
+    'Could not reach it. It has to be nearby, and not connected to '
+        'another app.';
+
 /// Drain the ring, now, because the user asked. The result is a sentence
 /// either way: a sync that silently did nothing is indistinguishable from a
 /// ring that had nothing to give, and those need different remedies.
-///
-/// [family] picks WHICH ring's link runs — a plain equality dispatch rather
-/// than a generic "ring link" interface, because there are only a handful of
-/// these today and a lot more makes this a `switch`, not an abstraction.
-Future<void> _syncRing(BuildContext c, String? family) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(
-      SnackBar(content: Text(l?.devicesSyncingTheRing ?? 'Syncing the ring…')));
-  final ok = switch (family) {
-    _ => await OuraLink.instance.sync(),
-  };
-  if (!c.mounted) return;
-  // OURA ONLY: the other ring families have no category seam, and their
-  // `false` keeps its existing generic sentence. Oura's `false` names its
-  // OWN category — the adapter reported WHY the session ended, and the
-  // honest sentence differs per cause: a refused key is not an unreachable
-  // ring, a storage failure is not a pairing problem, and a protocol
-  // timeout must never recommend a reset.
-  final ouraCategory =
-      (family == null || family == 'oura') ? OuraLink.instance.lastSyncCategory : null;
-  final message = ok
-      ? (l?.devicesSynced ?? 'Synced.')
-      : switch (ouraCategory) {
-          OuraSyncCategory.authRefused =>
-            (l?.devicesOuraKeyRefused ??
-                'The ring rejected the key. Re-pair it to install a key it '
-                    'accepts.'),
-          OuraSyncCategory.storageFailed =>
-            (l?.devicesOuraStorageFailed ??
-                'The sync could not be saved completely. Please try '
-                    'syncing again.'),
-          OuraSyncCategory.checkpointUnconfirmed =>
-            (l?.devicesOuraCheckpointUnconfirmed ??
-                'The sync could not be completed. Please try syncing '
-                    'again.'),
-          OuraSyncCategory.protocolTimeout =>
-            (l?.devicesOuraProtocolTimeout ??
-                'The ring stopped answering mid-sync. Please try syncing '
-                    'again.'),
-          // A refused write does not say WHY (range, another app, transport),
-          // so the message claims only that the command was not sent.
-          OuraSyncCategory.writeRefused =>
-            (l?.devicesOuraWriteRefused ??
-                'Could not send a command to the ring. Please try syncing '
-                    'again.'),
-          _ => (l?.devicesCouldNotReachRing ??
-              'Could not reach the ring. It has to be nearby, and not '
-                  'connected to another app.'),
-        };
-  messenger?.showSnackBar(SnackBar(content: Text(message)));
-}
+Future<void> _syncRing(BuildContext c, String? family) => syncWith(
+      c,
+      start: _ringStart,
+      sync: () => OuraLink.instance.sync(),
+      // OURA ONLY: the other ring families have no category seam. Oura's
+      // `false` names its OWN category: a refused key is not an unreachable
+      // ring, a storage failure is not a pairing problem, and a protocol
+      // timeout must never recommend a reset.
+      fail: (l) => switch (
+          (family == null || family == 'oura')
+              ? OuraLink.instance.lastSyncCategory
+              : null) {
+        OuraSyncCategory.authRefused => (l?.devicesOuraKeyRefused ??
+            'The ring rejected the key. Re-pair it to install a key it '
+                'accepts.'),
+        OuraSyncCategory.storageFailed => (l?.devicesOuraStorageFailed ??
+            'The sync could not be saved completely. Please try '
+                'syncing again.'),
+        OuraSyncCategory.checkpointUnconfirmed =>
+          (l?.devicesOuraCheckpointUnconfirmed ??
+              'The sync could not be completed. Please try syncing '
+                  'again.'),
+        OuraSyncCategory.protocolTimeout => (l?.devicesOuraProtocolTimeout ??
+            'The ring stopped answering mid-sync. Please try syncing '
+                'again.'),
+        // A refused write does not say WHY (range, another app, transport),
+        // so the message claims only that the command was not sent.
+        OuraSyncCategory.writeRefused => (l?.devicesOuraWriteRefused ??
+            'Could not send a command to the ring. Please try syncing '
+                'again.'),
+        _ => _ringFail(l),
+      },
+    );
 
-/// Hold a session with the paired watch, now, because the user asked. There
-/// is no history to drain here — see `coros_link.dart`'s own header — so this
-/// just refreshes the battery/identity status and banks whatever heart rate
-/// arrives during it.
-Future<void> _syncCorosWatch(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(SnackBar(content: Text(uiText(c, 'Syncing…'))));
-  final ok = await CorosLink.instance.sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        // Its OWN string, not the ring's — `devicesCouldNotReachRing` names
-        // the device in its text, and a watch synced through here is not one.
-        : (l?.devicesCouldNotReachCorosWatch ??
-            'Could not reach it. It has to be nearby, and not connected to '
-                'another app.')),
-  ));
-}
+/// Hold a session with the paired watch, now, because the user asked. No
+/// history to drain (see `coros_link.dart`): refreshes battery/identity and
+/// banks whatever heart rate arrives during it.
+Future<void> _syncCorosWatch(BuildContext c) => syncWith(c,
+    start: (_) => uiText(c, 'Syncing…'),
+    sync: () => CorosLink.instance.sync(),
+    fail: _watchFail);
 
-/// Hold a session with the paired watch, now, because the user asked: reopen
-/// the GFDI channel, download the health files not yet read and bank their
-/// samples, plus the device-info push and one battery answer (see
-/// `garmin_link.dart`'s own header).
-Future<void> _syncGarminWatch(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(SnackBar(content: Text(uiText(c, 'Syncing…'))));
-  final ok = await GarminLink.instance.sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        // The device-neutral string: the ring's names a ring.
-        : (l?.devicesCouldNotReachCorosWatch ??
-            'Could not reach it. It has to be nearby, and not connected to '
-                'another app.')),
-  ));
-}
+/// Hold a session with the paired watch, now: reopen the GFDI channel,
+/// download the health files not yet read (see `garmin_link.dart`). Fails
+/// with the device-neutral string, never the ring's.
+Future<void> _syncGarminWatch(BuildContext c) => syncWith(c,
+    start: (_) => uiText(c, 'Syncing…'),
+    sync: () => GarminLink.instance.sync(),
+    fail: _watchFail);
 
-/// Drain the Ultrahuman ring, now, because the user asked. Same shape as
-/// [_syncRing] — a separate function rather than a shared one parametrised on
-/// the link, because the two links are two distinct types with nothing to
-/// abstract over for a single button's tap handler.
-Future<void> _syncUltrahumanRing(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(
-      SnackBar(content: Text(l?.devicesSyncingTheRing ?? 'Syncing the ring…')));
-  final ok = await UltrahumanLink.instance.sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        : (l?.devicesCouldNotReachRing ??
-            'Could not reach the ring. It has to be nearby, and not connected '
-                'to another app.')),
-  ));
-}
+Future<void> _syncUltrahumanRing(BuildContext c) => syncWith(c,
+    start: _ringStart,
+    sync: () => UltrahumanLink.instance.sync(),
+    fail: _ringFail);
 
-/// Drain the Mi Band, now, because the user asked. Same shape as
-/// [_syncRing]: a bounded-window snapshot (no cursor, see
-/// `MiBand234Link`'s own header), so "synced" here means "connected and
-/// collected what the window allowed", not "drained everything".
-Future<void> _syncMiband(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(
-      SnackBar(content: Text(l?.devicesSyncing ?? 'Syncing')));
-  final ok = await MiBand234Link.instance.sync();
-  if (!c.mounted) return;
-  // A rejected key needs a re-pair, which no amount of moving closer fixes.
-  final keyRejected = !ok &&
-      MiBand234Link.instance.lastSyncFailure ==
-          MiBand234SyncFailure.keyRejected;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        : keyRejected
-            ? (l?.devicesBandKeyRefused ??
-                'The band rejected the key. Re-pair it to install a key it '
-                    'accepts.')
-            // The device-neutral string, as the other watch handlers use.
-            : (l?.devicesCouldNotReachCorosWatch ??
-                'Could not reach it. It has to be nearby, and not connected '
-                    'to another app.')),
-  ));
-}
+/// A bounded-window snapshot (see `MiBand234Link`), so "synced" means
+/// "collected what the window allowed", not "drained everything".
+Future<void> _syncMiband(BuildContext c) => syncWith(c,
+    start: _plainStart,
+    sync: () => MiBand234Link.instance.sync(),
+    // A rejected key needs a re-pair, which no amount of moving closer fixes.
+    fail: (l) => MiBand234Link.instance.lastSyncFailure ==
+            MiBand234SyncFailure.keyRejected
+        ? (l?.devicesBandKeyRefused ??
+            'The band rejected the key. Re-pair it to install a key it '
+                'accepts.')
+        : _watchFail(l));
 
-/// Drain the watch, now, because the user asked: one bounded window (see
-/// `pebble_link.dart`), whose HR, steps and sleep land like any wearable's.
-Future<void> _syncPebble(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(
-      SnackBar(content: Text(l?.devicesSyncing ?? 'Syncing')));
-  final ok = await PebbleLink.instance.sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        // The device-neutral string.
-        : (l?.devicesCouldNotReachCorosWatch ??
-            'Could not reach it. It has to be nearby, and not connected to '
-                'another app.')),
-  ));
-}
+/// One bounded window (see `pebble_link.dart`).
+Future<void> _syncPebble(BuildContext c) => syncWith(c,
+    start: _plainStart,
+    sync: () => PebbleLink.instance.sync(),
+    fail: _watchFail);
 
-/// Sync a Polar Loop, now, because the user asked. A Loop that has not had
-/// first-time use needs the profile filled in (age and sex) before it will
-/// track anything, so that case gets its own message.
-Future<void> _syncPolarLoop(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(
-      SnackBar(content: Text(l?.devicesSyncing ?? 'Syncing')));
-  final ok = await PolarLoopLink.instance.sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        : PolarLoopLink.instance.lastSyncNeedsProfile
-            ? 'Add your age and sex in your profile first. The Loop needs '
-                'them to start tracking.'
-            : (l?.devicesCouldNotReachCorosWatch ??
-                'Could not reach it. It has to be nearby, and not connected '
-                    'to another app.')),
-  ));
-}
+/// A Loop that has not had first-time use needs age and sex in the profile
+/// before it will track anything, so that case gets its own message.
+Future<void> _syncPolarLoop(BuildContext c) => syncWith(c,
+    start: _plainStart,
+    sync: () => PolarLoopLink.instance.sync(),
+    fail: (l) => PolarLoopLink.instance.lastSyncNeedsProfile
+        ? (l?.devicesPolarLoopNeedsProfile ??
+            'Add your age and sex in your profile first. The Loop needs '
+                'them to start tracking.')
+        : _watchFail(l));
 
-/// Drain any other paired sensor family, now, because the user asked. Same
-/// promise as [_syncRing], generalized past the ring-specific wording — a
-/// thermometer is not a ring.
-Future<void> _syncSensor(BuildContext c, Future<bool> Function() sync) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(SnackBar(
-      content:
-          Text(l?.devicesSyncingTheSensor ?? 'Syncing the sensor…')));
-  final ok = await sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        : (l?.devicesCouldNotReachSensor ??
+/// Any other paired sensor family: [_syncRing]'s promise without the
+/// ring-specific wording, a thermometer is not a ring.
+Future<void> _syncSensor(BuildContext c, Future<bool> Function() sync) =>
+    syncWith(c,
+        start: (l) => l?.devicesSyncingTheSensor ?? 'Syncing the sensor…',
+        sync: sync,
+        fail: (l) =>
+            l?.devicesCouldNotReachSensor ??
             'Could not reach the sensor. It has to be nearby, and not '
-                'connected to another app.')),
-  ));
-}
+                'connected to another app.');
 
-/// Same as [_syncRing], for a paired Colmi ring — the "sync now" affordance
-/// this device was missing entirely (it paired and never synced again).
-/// Shares the ring-generic strings above rather than minting Colmi-specific
-/// copy for the same sentence.
-Future<void> _syncColmiRing(BuildContext c) async {
-  final l = AppLocalizations.of(c);
-  final messenger = ScaffoldMessenger.maybeOf(c);
-  messenger?.showSnackBar(
-      SnackBar(content: Text(l?.devicesSyncingTheRing ?? 'Syncing the ring…')));
-  final ok = await ColmiLink.instance.sync();
-  if (!c.mounted) return;
-  messenger?.showSnackBar(SnackBar(
-    content: Text(ok
-        ? (l?.devicesSynced ?? 'Synced.')
-        : (l?.devicesCouldNotReachRing ??
-            'Could not reach the ring. It has to be nearby, and not connected '
-                'to another app.')),
-  ));
-}
+/// Same as [_syncRing], for a paired Colmi ring.
+Future<void> _syncColmiRing(BuildContext c) => syncWith(c,
+    start: _ringStart, sync: () => ColmiLink.instance.sync(), fail: _ringFail);
 
 /// Forget a paired sensor. Same promise as forgetting the band — the source
 /// goes, the measurements stay — and it is true for the same reason: every row
@@ -2444,6 +2465,7 @@ Future<void> _confirmForgetSensor(BuildContext c, HealthSource s) async {
   if (id == null) return;
   final app = c.read<AppState>();
   final l = AppLocalizations.of(c);
+  final messenger = ScaffoldMessenger.maybeOf(c);
   final ok = await showDialog<bool>(
     context: c,
     builder: (d) => AlertDialog(
@@ -2465,7 +2487,14 @@ Future<void> _confirmForgetSensor(BuildContext c, HealthSource s) async {
     ),
   );
   if (ok != true) return;
-  await HrsLink.forgetDevice(id);
+  try {
+    await HrsLink.forgetDevice(id);
+  } catch (e) {
+    messenger?.showSnackBar(SnackBar(
+        content: Text(l?.devicesCouldNotForget(e.toString()) ??
+            'Could not forget the sensor: $e')));
+    return;
+  }
   await app.refreshSensors();
   if (c.mounted) backToRoot(c);
 }
@@ -3053,7 +3082,7 @@ Future<int?> _pickWearing(BuildContext c) async {
     builder: (sheet) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x4),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+        child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(l?.devicesWornSheetTitle ?? 'Where do you wear it?',
               style: F.t2.copyWith(color: p.ink)),
           const SizedBox(height: S.x3),
@@ -3085,14 +3114,23 @@ Future<int?> _pickWearing(BuildContext c) async {
                     sub: sub, chevron: false),
               ),
             ),
-        ]),
+        ])),
       ),
     ),
   );
   if (chosen == null) return null;
   // 0 rows = the device row is gone (an unpair raced the sheet).
-  final saved = await LocalDb.setDeviceWearing(chosen);
-  return saved > 0 ? chosen : null;
+  int saved = 0;
+  try {
+    saved = await LocalDb.setDeviceWearing(chosen);
+  } catch (_) {}
+  if (saved > 0) return chosen;
+  if (c.mounted) {
+    ScaffoldMessenger.maybeOf(c)?.showSnackBar(SnackBar(
+        content: Text(l?.devicesRequestNotSaved ??
+            'That request could not be saved. Please try again.')));
+  }
+  return null;
 }
 
 /// "Thu 4 Sep, 07:12" — local, which is what every day label in this app is.

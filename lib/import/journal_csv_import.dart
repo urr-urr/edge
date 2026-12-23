@@ -25,6 +25,8 @@ import 'package:flutter/foundation.dart';
 
 import '../data/day_label.dart' show dayLabelOf;
 import '../data/db.dart';
+import '../data/storage_operation.dart' show withStorageOperation;
+import '../sync/reset_gate.dart';
 
 /// Exactly the columns `csv_export.dart` emits for the journal set. A file
 /// whose header is anything else is a different file, and guessing at column
@@ -80,12 +82,17 @@ class JournalCsvFormatException implements Exception {
 /// its own writer is the actual risk here. THE one CSV reader in lib/ —
 /// whoop_import reads through it too (its old line-based reader broke on
 /// quoted embedded newlines).
-List<List<String>> parseCsv(String text) {
+///
+/// [startLines], when given, is filled with the 1-based physical line each
+/// record starts on (a record with a quoted newline spans several lines).
+List<List<String>> parseCsv(String text, {List<int>? startLines}) {
+  var line = 1;
   final records = <List<String>>[];
   var fields = <String>[];
   final field = StringBuffer();
   var quoted = false;
   var sawAny = false;
+  var recordLine = 1;
 
   void endField() {
     fields.add(field.toString());
@@ -94,6 +101,8 @@ List<List<String>> parseCsv(String text) {
   }
 
   void endRecord() {
+    startLines?.add(recordLine);
+    recordLine = line;
     endField();
     records.add(fields);
     fields = <String>[];
@@ -111,6 +120,9 @@ List<List<String>> parseCsv(String text) {
           quoted = false;
         }
       } else {
+        if (c == '\n' || (c == '\r' && !(i + 1 < text.length && text[i + 1] == '\n'))) {
+          line++;
+        }
         field.write(c);
       }
       continue;
@@ -124,8 +136,10 @@ List<List<String>> parseCsv(String text) {
       case '\r':
         // CRLF and lone CR (legacy Mac CSV) both end the record.
         if (i + 1 < text.length && text[i + 1] == '\n') i++;
+        line++;
         endRecord();
       case '\n':
+        line++;
         endRecord();
       default:
         field.write(c);
@@ -158,7 +172,8 @@ bool isValidDayLabel(String s) {
 /// [JournalCsvParse.rejected] with their line number, so one typo cannot cost
 /// the other 300 rows.
 JournalCsvParse parseJournalCsv(String text, {DateTime? today}) {
-  final records = parseCsv(text);
+  final starts = <int>[];
+  final records = parseCsv(text, startLines: starts);
   if (records.isEmpty) {
     throw const JournalCsvFormatException('the file is empty');
   }
@@ -178,7 +193,7 @@ JournalCsvParse parseJournalCsv(String text, {DateTime? today}) {
   final seen = <String>{};
 
   for (var i = 1; i < records.length; i++) {
-    final line = i + 1; // 1-based, header is line 1
+    final line = starts[i]; // physical file line the record starts on
     final r = records[i];
     if (r.length == 1 && r.first.trim().isEmpty) continue; // blank line
     if (r.length != kJournalCsvHeader.length) {
@@ -206,9 +221,7 @@ JournalCsvParse parseJournalCsv(String text, {DateTime? today}) {
     // spreadsheet cannot execute a note as a formula. Undo exactly that, and
     // only that: it is our own escape coming home, not user content.
     String unescape(String s) =>
-        (s.startsWith("'") && s.length > 1 && RegExp(r'^[=+\-@\t\r]').hasMatch(s[1]))
-            ? s.substring(1)
-            : s;
+        RegExp(r"^'+[=+\-@\t\r]").hasMatch(s) ? s.substring(1) : s;
 
     final note = unescape(r[2]);
     if (note.length > kMaxNoteChars) {
@@ -219,9 +232,13 @@ JournalCsvParse parseJournalCsv(String text, {DateTime? today}) {
       continue;
     }
 
-    final rawTags = r[1]
+    // The escape is on the CELL, which the exporter writes as `a; b`: undo it
+    // before splitting. Undone per tag, a later tag the user typed as `'=x`
+    // lost its apostrophe, because only the cell's first character was ever
+    // escaped.
+    final rawTags = unescape(r[1])
         .split(';')
-        .map((t) => unescape(t.trim()))
+        .map((t) => t.trim())
         .where((t) => t.isNotEmpty)
         .toList();
     if (rawTags.any((t) => t.length > kMaxTagChars)) {
@@ -271,14 +288,40 @@ Future<String> readCsvText(String path) async =>
 /// copy, which is the entire point of editing it in a spreadsheet. Dates the
 /// file does not mention are untouched, so a partial file is a partial import
 /// and never a deletion.
+/// A write failed partway through a sheet. Rows before it are committed, so
+/// the count travels with the failure and the report cannot say "nothing".
+class ImportWriteInterrupted implements Exception {
+  const ImportWriteInterrupted(this.imported, this.cause);
+  final int imported;
+  final Object cause;
+  @override
+  String toString() => '$cause';
+}
+
 Future<JournalImportResult> importJournalCsvFile(
   String path, {
   DateTime? today,
+  int? resetGeneration,
 }) async {
+  final gen = resetGeneration ?? ResetGate.generation;
   final text = await readCsvText(path);
   final parsed = parseJournalCsv(text, today: today);
-  for (final row in parsed.rows) {
-    await LocalDb.putJournal(row.date, jsonEncode(row.tags), row.note);
-  }
-  return JournalImportResult(parsed.rows.length, parsed.rejected);
+  return withStorageOperation(() async {
+    if (ResetGate.changedSince(gen)) {
+      throw StateError('The import was cancelled because app data was reset.');
+    }
+    var written = 0;
+    for (final row in parsed.rows) {
+      if (ResetGate.changedSince(gen)) {
+        throw StateError('The import was cancelled because app data was reset.');
+      }
+      try {
+        await LocalDb.putJournal(row.date, jsonEncode(row.tags), row.note);
+      } catch (e) {
+        throw ImportWriteInterrupted(written, e);
+      }
+      written++;
+    }
+    return JournalImportResult(written, parsed.rejected);
+  });
 }

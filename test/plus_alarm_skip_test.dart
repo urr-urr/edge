@@ -2,17 +2,29 @@
 // the band's own alarm at the set time is passed over — and stays passed over
 // through every later "arm the next occurrence" on connect and sync.
 
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:openstrap_edge/ble/ble_engine.dart';
 import 'package:openstrap_edge/state/alarm_schedule.dart';
 import 'package:openstrap_edge/state/alarm_skip.dart';
 
 int _sec(DateTime t) => t.millisecondsSinceEpoch ~/ 1000;
 
+BleEngine _engine(List<Uint8List> writes) =>
+    BleEngine(onRecord: (_, _) async {}, onState: (_) {})
+      ..debugInstallFakeLink(
+        onWrite: (f) async {
+          writes.add(f);
+          return true;
+        },
+        listening: true,
+      );
+
 void main() {
   // Every day at 07:00. 11.12.2026 is a Friday.
-  final daily = [
-    for (var d = 0; d < 7; d++)
-      AlarmScheduleEntry(weekday: d, hour: 7, minute: 0),
+  const daily = [
+    AlarmItem(id: 'a7', hour: 7, minute: 0, weekdaysMask: kAlarmEveryDayMask),
   ];
   final morning = DateTime(2026, 12, 11, 6, 40);
   final seven = DateTime(2026, 12, 11, 7, 0);
@@ -20,7 +32,7 @@ void main() {
   group('the next alarm to arm', () {
     test('the skipped alarm is passed over, the next one is armed', () {
       final from = alarmArmFromSkipping(daily, morning, _sec(seven));
-      expect(nextAlarmOccurrence(daily, from), DateTime(2026, 12, 12, 7, 0));
+      expect(nextAlarmHit(daily, from)?.at, DateTime(2026, 12, 12, 7, 0));
     });
 
     test('nothing skipped, or a skip from another morning: as before', () {
@@ -37,18 +49,67 @@ void main() {
 
     test('a time changed since is armed as set', () {
       final changed = [
-        for (final e in daily) e.copyWith(hour: 6, minute: 55),
+        for (final a in daily) a.copyWith(hour: 6, minute: 55),
       ];
       expect(alarmArmFromSkipping(changed, morning, _sec(seven)), morning);
     });
 
     test('weekdays only: Friday passed over arms Monday', () {
-      final weekdays = [
-        for (var d = 0; d < 7; d++)
-          AlarmScheduleEntry(weekday: d, hour: 7, minute: 0, enabled: d < 5),
+      const weekdays = [
+        AlarmItem(
+            id: 'w7', hour: 7, minute: 0, weekdaysMask: kAlarmWeekdaysMask),
       ];
       final from = alarmArmFromSkipping(weekdays, morning, _sec(seven));
-      expect(nextAlarmOccurrence(weekdays, from), DateTime(2026, 12, 14, 7, 0));
+      expect(nextAlarmHit(weekdays, from)?.at, DateTime(2026, 12, 14, 7, 0));
+    });
+
+    test('another alarm the same morning still rings', () {
+      const two = [
+        ...daily,
+        AlarmItem(
+            id: 'once', hour: 7, minute: 30, onceDate: '2026-12-11'),
+      ];
+      final from = alarmArmFromSkipping(two, morning, _sec(seven));
+      expect(nextAlarmHit(two, from)?.at, DateTime(2026, 12, 11, 7, 30));
+    });
+
+    test('an alarm before the skipped one is armed first', () {
+      const two = [
+        ...daily,
+        AlarmItem(
+            id: 'early', hour: 6, minute: 50, weekdaysMask: kAlarmEveryDayMask),
+      ];
+      expect(alarmArmFromSkipping(two, morning, _sec(seven)), morning);
+    });
+  });
+
+  group('what reaches the band', () {
+    // The call both arming paths make (AppState and the headless sync).
+    Future<AlarmArmResult> arm(
+        List<AlarmItem> alarms, List<Uint8List> writes, int? skipped) {
+      final from = alarmArmFromSkipping(alarms, morning, skipped);
+      return armNextAlarm(
+        engine: _engine(writes),
+        alarms: alarms,
+        currentArmedEpoch: _sec(seven),
+        now: from,
+        allowSkewGrace: from == morning,
+      );
+    }
+
+    test('the skipped alarm is replaced by the next one', () async {
+      final writes = <Uint8List>[];
+      final r = await arm(daily, writes, _sec(seven));
+      expect(writes, isNotEmpty);
+      expect(r.epoch, _sec(DateTime(2026, 12, 12, 7, 0)));
+      expect(r.failed, isFalse);
+    });
+
+    test('without a skip the armed alarm is left alone', () async {
+      final writes = <Uint8List>[];
+      final r = await arm(daily, writes, null);
+      expect(writes, isEmpty);
+      expect(r.epoch, isNull);
     });
   });
 

@@ -1,6 +1,7 @@
 
 import '../../l10n/display_text.dart';
 import 'step_calibration.dart';
+import 'voice_cues_screen.dart';
 // Settings, and editing the profile.
 //
 // Two deliberate departures from the reference design:
@@ -13,9 +14,7 @@ import 'step_calibration.dart';
 //     form. None of them feed a metric, and a field that changes nothing is a
 //     field that implies an account.
 
-import 'dart:convert' show utf8;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
@@ -27,7 +26,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../compute/profile.dart'
     show plausibleAgeYears, plausibleHeightCm, plausibleWeightKg;
-import '../../data/food_csv_import.dart';
 import '../../data/off_lookup.dart';
 import '../../health/health_export.dart' show HealthExporter, HealthLinkState;
 import '../../health/health_import_state.dart';
@@ -35,6 +33,7 @@ import '../../health/health_permission_status.dart'
     show HealthPermissionSummary, HealthWriteAuth;
 import '../../health/health_profile_import.dart';
 import '../../l10n/app_localizations.dart';
+import '../../state/app_lock.dart';
 import '../../platform/tasker_bridge.dart';
 import '../../notify/notification_prefs.dart';
 import '../../notify/notification_service.dart';
@@ -48,9 +47,9 @@ import '../../state/vitals_only.dart';
 import '../../telemetry/health_uploader.dart';
 import '../../theme/theme_controller.dart';
 import '../ui2.dart';
+import '../guides/help_entry.dart';
 import 'alarm.dart';
 import 'band_notifications.dart';
-import 'connected_apps.dart';
 import 'data.dart';
 import 'gallery.dart';
 import 'gestures.dart';
@@ -97,15 +96,16 @@ class DevUnlock {
   }
 }
 
-/// The five pages the Profile screen's Settings group opens. Each is this one
+/// The six pages the Profile screen's Settings group opens. Each is this one
 /// screen filtered to its groups, so every toggle keeps its one owner.
-enum SettingsSection { band, app, data, privacy, advanced }
+enum SettingsSection { band, app, analytics, data, privacy, advanced }
 
 String settingsSectionTitle(BuildContext c, SettingsSection s) {
   final l = AppLocalizations.of(c);
   return switch (s) {
     SettingsSection.band => l?.profileSettingsDevice ?? 'Device settings',
     SettingsSection.app => l?.profileSettingsApp ?? 'App settings',
+    SettingsSection.analytics => l?.profileSettingsAnalytics ?? 'Analytics',
     SettingsSection.data => l?.profileSettingsData ?? 'Data & storage',
     SettingsSection.privacy => l?.settingsGroupPrivacy ?? 'Privacy',
     SettingsSection.advanced => l?.settingsGroupAdvanced ?? 'Advanced',
@@ -125,10 +125,9 @@ class _MoreSettingsState extends State<MoreSettings>
     with WidgetsBindingObserver {
   bool _dev = Prefs.getBool(Prefs.devMode, false);
 
-  /// Whether a food barcode may be looked up online. Not on AppState: it is a
-  /// screen-local preference like the map basemap's, read straight off Prefs.
-  bool _barcode = offLookupAllowed;
-  bool _workoutMap = workoutMapOn;
+  // Barcode lookup and the workout map are read straight off Prefs on every
+  // build and tap, never cached: a backup restore rewrites both while this
+  // screen is mounted.
   String _version = '';
   final _unlock = DevUnlock();
 
@@ -147,6 +146,7 @@ class _MoreSettingsState extends State<MoreSettings>
     super.initState();
     // A backup restore can flip it while this screen is open.
     VitalsOnlyMode.instance.addListener(_vitalsOnlyChanged);
+    AppLock.instance.addListener(_vitalsOnlyChanged);
     _readVersion();
     _readIcon();
     if (defaultTargetPlatform == TargetPlatform.android) {
@@ -162,6 +162,7 @@ class _MoreSettingsState extends State<MoreSettings>
   @override
   void dispose() {
     VitalsOnlyMode.instance.removeListener(_vitalsOnlyChanged);
+    AppLock.instance.removeListener(_vitalsOnlyChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -221,12 +222,37 @@ class _MoreSettingsState extends State<MoreSettings>
   /// storage is back ON at the next launch, so it does not get to fail quietly
   /// — the switch still moves (in-session it really is off, nothing is sent),
   /// and the person is told it did not stick.
+  Future<void> _toggleAppLock(BuildContext c) async {
+    final l = AppLocalizations.of(c);
+    final messenger = ScaffoldMessenger.of(c);
+    final lock = AppLock.instance;
+    String? msg;
+    if (lock.enabled) {
+      if (!await lock.disable()) msg = l?.settingsAppLockSaveFailed;
+    } else {
+      switch (await lock.enable(l?.appLockReason ?? 'Unlock OpenStrap')) {
+        case AppLockChange.unsupported:
+          msg = l?.settingsAppLockUnavailable ??
+              'Set a screen lock on this phone first.';
+        case AppLockChange.failed:
+          msg = l?.settingsAppLockSaveFailed;
+        case AppLockChange.done:
+        case AppLockChange.cancelled:
+          break;
+      }
+    }
+    if (msg != null && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(msg)));
+    }
+    if (mounted) setState(() {});
+  }
+
   Future<void> _toggleBarcode(BuildContext c) async {
-    final want = !_barcode;
+    final want = !offLookupAllowed;
     final messenger = ScaffoldMessenger.of(c);
     final saved = await setOffLookupAllowed(want);
     if (!mounted) return;
-    setState(() => _barcode = want);
+    setState(() {});
     if (!saved) {
       final l = AppLocalizations.of(context);
       messenger.showSnackBar(SnackBar(
@@ -235,57 +261,6 @@ class _MoreSettingsState extends State<MoreSettings>
                 'open the app.'),
       ));
     }
-  }
-
-  /// Import a food log exported from another tracker (MyNetDiary,
-  /// MyFitnessPal…) as a CSV the user picks. Idempotent — re-importing the same file replaces, not duplicates.
-  Future<void> _importFoodCsv(BuildContext c) async {
-    final messenger = ScaffoldMessenger.of(c);
-    final l = AppLocalizations.of(c);
-    final app = c.read<AppState>();
-    FoodCsvImport? r;
-    var tooBig = false;
-    try {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['csv'],
-        withData: true,
-      );
-      final bytes = picked?.files.single.bytes;
-      if (bytes == null) return;
-      // A food log is a few hundred KB; refuse anything big rather than hold
-      // several copies of it in memory.
-      if (bytes.length > 8 * 1024 * 1024) {
-        tooBig = true;
-      } else {
-        r = await importFoodCsv(utf8.decode(bytes, allowMalformed: true));
-      }
-    } catch (_) {
-      r = null;
-    }
-    // The write is done whether or not Settings is still open: the nutrition
-    // tab must reload either way. Only the feedback needs a live screen.
-    if (r != null && r.ok && r.added > 0) app.insightsRevision.value++;
-    if (!mounted) return;
-    final String msg;
-    if (tooBig) {
-      msg = l?.settingsFoodCsvTooBig ??
-          'That file is too large to import (8 MB at most).';
-    } else if (r == null) {
-      msg = l?.settingsFoodCsvImportFailed ?? 'That CSV could not be imported.';
-    } else if (!r.ok) {
-      msg = l?.settingsFoodCsvBadColumns ??
-          'That CSV needs a Date column and a food-name column, separated by '
-              'commas.';
-    } else {
-      final a = l?.settingsFoodCsvImported(r.added) ??
-          'Imported ${r.added} ${r.added == 1 ? 'item' : 'items'}.';
-      final k = r.skipped == 0
-          ? ''
-          : ' ${l?.settingsFoodCsvSkipped(r.skipped) ?? '${r.skipped} skipped.'}';
-      msg = '$a$k';
-    }
-    messenger.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   /// Awaited like the barcode switch: an off that never reached storage is
@@ -355,7 +330,7 @@ class _MoreSettingsState extends State<MoreSettings>
       clockFormat: clock.format,
       vitalsOnly: VitalsOnlyMode.instance.on,
       cycleTracking: app.cycleTrackingEnabled,
-      workoutMap: _workoutMap,
+      workoutMap: workoutMapOn,
       // Read off Prefs on every build, not cached: a backup restore rewrites
       // it while this screen is still mounted, and a cached copy would show
       // the old choice and flip the wrong way on the next tap.
@@ -379,16 +354,13 @@ class _MoreSettingsState extends State<MoreSettings>
       phoneSteps: app.phoneStepsEnabled,
       sleepHmm: app.sleepHmmStagesEnabled,
       telemetry: app.telemetryConsent,
-      barcodeLookup: _barcode,
+      barcodeLookup: offLookupAllowed,
       // Shown when the build has the feature OR when this install already
       // consented under an older build. A consent that cannot be withdrawn is
       // not consent, and the old `lib/ui` toggle died with that package while
       // the pref — and the daily whole-database upload it authorises — did not.
       showHealthShare: kHealthDataContributionEnabled || app.healthShareConsent,
       healthShare: app.healthShareConsent,
-      healthStore: app.healthStoreName,
-      healthSync: app.healthSyncEnabled,
-      healthState: app.healthState,
       showUpdateChecks: app.updateChecksAvailable,
       updateChecks: app.updateChecksEnabled,
       updateAvailable: app.updateAvailable,
@@ -397,7 +369,6 @@ class _MoreSettingsState extends State<MoreSettings>
       onAlarm: () => goto(c, const AlarmScreen()),
       onNotifications: () => goto(c, const NotificationSettings()),
       onData: () => goto(c, const DataScreen()),
-      onImportFoodCsv: () => _importFoodCsv(c),
       onAutomation: () => goto(c, const AutomationSettings()),
       onCycleUnits: () => units.setSystem(units.isImperial
           ? UnitSystem.metric
@@ -429,34 +400,45 @@ class _MoreSettingsState extends State<MoreSettings>
       onToggleAutoPause: () => app.setAutoPause(!app.autoPause),
       onToggleLiveMap: () => _toggleLiveMap(c),
       onToggleWorkoutMap: () {
-        setWorkoutMapOn(!_workoutMap);
-        setState(() => _workoutMap = !_workoutMap);
+        setWorkoutMapOn(!workoutMapOn);
+        setState(() {});
       },
       onToggleVitalsOnly: () {
         // The listener rebuilds this screen.
         VitalsOnlyMode.instance.set(!VitalsOnlyMode.instance.on);
         // AppState listens and re-pushes the widgets and reminders.
       },
-      onTogglePhoneSteps: () => app.phoneStepsEnabled
-          ? app.disablePhoneSteps()
-          : app.requestPhoneSteps(),
+      onTogglePhoneSteps: () async {
+        if (app.phoneStepsEnabled) return app.disablePhoneSteps();
+        final messenger = ScaffoldMessenger.of(c);
+        final l = AppLocalizations.of(c);
+        if (!await app.requestPhoneSteps() && messenger.mounted) {
+          messenger.showSnackBar(SnackBar(
+              content: Text(l?.settingsStepsPermissionDenied ??
+                  'Steps stayed off: motion access was not granted. '
+                      'Allow it in system settings.')));
+        }
+      },
       onToggleSleepHmm: () =>
           app.setSleepHmmStages(!app.sleepHmmStagesEnabled),
       onToggleTelemetry: () async {
         final messenger = ScaffoldMessenger.of(c);
+        final saveFailed = AppLocalizations.of(c)?.settingsBarcodeSaveFailed;
         try {
           await app.setTelemetryConsent(!app.telemetryConsent);
         } catch (_) {
           // Collection already follows the tap this session; only the save failed.
           if (!messenger.mounted) return;
-          messenger.showSnackBar(const SnackBar(
-              content: Text("Couldn't save that choice. It may reset when the "
-                  'app restarts.')));
+          messenger.showSnackBar(SnackBar(
+              content: Text(saveFailed ??
+                  "Couldn't save that choice. It may reset when the "
+                      'app restarts.')));
         }
       },
       onToggleBarcodeLookup: () => _toggleBarcode(c),
+      appLock: AppLock.instance.enabled,
+      onToggleAppLock: () => _toggleAppLock(c),
       onToggleHealthShare: () => _toggleHealthShare(c, app),
-      healthPermissions: app.healthPermissions,
       onToggleUpdateChecks: () =>
           app.setUpdateChecksEnabled(!app.updateChecksEnabled),
       hrAlertTarget: app.hrAlertEnabled ? app.hrAlertTarget : null,
@@ -620,7 +602,7 @@ String healthSyncSub(
   };
 }
 
-/// The Data-group row's sub-line. Off-state as before; when the write is ON,
+/// The Connections health-store row's sub-line. Off-state as before; when the write is ON,
 /// the per-type permission read decides — a grant revoked in OS Settings
 /// shows here immediately (re-read on every foreground resume), instead of
 /// only surfacing as a silently skipped export.
@@ -675,7 +657,10 @@ Future<void> _editHrAlert(BuildContext c, AppState app) async {
     messenger.showSnackBar(SnackBar(
         content: Text(l?.settingsHrAlertNotifBlocked ??
             'Notifications are blocked, so the alert cannot show. '
-                'Allow them in system settings.')));
+                'Allow them in system settings.'),
+        action: SnackBarAction(
+            label: l?.settingsOpenSystemSettings ?? 'Settings',
+            onPressed: NotificationService.instance.openSystemSettings)));
   }
 }
 
@@ -751,6 +736,11 @@ Future<void> _toggleHealthShare(BuildContext c, AppState app) async {
     final last = await HealthUploader.instance.lastUploadAt();
     if (!c.mounted) return;
     final l = AppLocalizations.of(c);
+    final t = last?.toLocal();
+    final when = t == null
+        ? ''
+        : '${MaterialLocalizations.of(c).formatMediumDate(t)} '
+            '${formatClockMinute(t.hour * 60 + t.minute)}';
     await showDialog<void>(
       context: c,
       builder: (d) => AlertDialog(
@@ -762,11 +752,10 @@ Future<void> _toggleHealthShare(BuildContext c, AppState app) async {
               // What we KNOW, not what we hope: the revocation is posted
               // once, unawaited, with no retry queue, so offline it never
               // arrives and nothing here can tell.
-              : (l?.settingsHealthShareOffDetail(
-                      last.toLocal().toString().split('.').first) ??
+              : (l?.settingsHealthShareOffDetail(when) ??
                   'Nothing further will be uploaded.\n\n'
                       'One copy of your database was uploaded on '
-                      '${last.toLocal().toString().split('.').first}. The server '
+                      '$when. The server '
                       'keeps only the most recent copy per device. We tried to '
                       'tell it your consent is withdrawn — that message is sent '
                       'once and is not retried, so if this phone is offline it '
@@ -879,9 +868,10 @@ Future<void> _confirmReset(BuildContext c, AppState app) async {
     ));
   }
   if (app.resetLeftIntegrationCreds && messenger.mounted) {
-    messenger.showSnackBar(const SnackBar(
-      content: Text('App data deleted, but an intervals.icu or Hue login could not be removed '
-          'from secure storage. Delete everything again to retry.'),
+    messenger.showSnackBar(SnackBar(
+      content: Text(l?.settingsResetIntegrationCredsWarning ??
+          'App data deleted, but an intervals.icu or Hue login could not be removed '
+              'from secure storage. Delete everything again to retry.'),
     ));
   }
   if (app.resetLeftPairingKeys && messenger.mounted) {
@@ -920,7 +910,7 @@ class MoreSettingsView extends StatelessWidget {
 
   /// 12- or 24-hour clock, or whatever the OS says ("System", the default).
   final ClockFormat clockFormat;
-  final bool phoneSteps, telemetry, barcodeLookup, cycleTracking;
+  final bool phoneSteps, telemetry, barcodeLookup, cycleTracking, appLock;
 
   /// The route drawn on the workout screen. Off: a single start pin.
   final bool workoutMap;
@@ -972,16 +962,6 @@ class MoreSettingsView extends StatelessWidget {
   /// build that has the feature, or an install that already said yes to it.
   final bool showHealthShare, healthShare;
 
-  /// The platform health EXPORT. `healthStore` names it — "Apple Health" or
-  /// "Health Connect" — because "your health app" is not something a user can
-  /// go and grant a permission in.
-  final bool healthSync;
-  final HealthLinkState healthState;
-  final String healthStore;
-  /// Per-type WRITE authorization from the last read, keyed by
-  /// [HealthPermType.key] — only summarized on the row, listed on the
-  /// sub-screen.
-  final Map<String, HealthWriteAuth> healthPermissions;
 
   /// The update-check row appears only on a build that can check.
   final bool showUpdateChecks, updateChecks;
@@ -1004,7 +984,7 @@ class MoreSettingsView extends StatelessWidget {
   /// Which page this is; null draws every group.
   final SettingsSection? section;
 
-  /// Re-analyze everything, on the Data & storage page. [reanalyzeProgress]
+  /// Re-analyze everything, on the Analytics page. [reanalyzeProgress]
   /// is AppState's own progress line; the row is disabled while it runs.
   final bool reanalyzing;
   final String reanalyzeProgress;
@@ -1018,7 +998,6 @@ class MoreSettingsView extends StatelessWidget {
       onAlarm,
       onNotifications,
       onData,
-      onImportFoodCsv,
       onAutomation,
       onCycleUnits,
       onCycleAppearance,
@@ -1028,6 +1007,7 @@ class MoreSettingsView extends StatelessWidget {
       onToggleSleepHmm,
       onToggleTelemetry,
       onToggleBarcodeLookup,
+      onToggleAppLock,
       onToggleCycleTracking,
       onToggleWorkoutMap,
       onToggleLiveMap,
@@ -1059,10 +1039,6 @@ class MoreSettingsView extends StatelessWidget {
     this.onOpenOemAutostart,
     this.phoneSteps = false,
     this.sleepHmm = false,
-    this.healthSync = false,
-    this.healthState = HealthLinkState.unknown,
-    this.healthStore = 'Apple Health',
-    this.healthPermissions = const {},
     this.telemetry = false,
     this.barcodeLookup = true,
     this.cycleTracking = false,
@@ -1095,7 +1071,6 @@ class MoreSettingsView extends StatelessWidget {
     this.hasBand = true,
     this.onNotifications,
     this.onData,
-    this.onImportFoodCsv,
     this.onAutomation,
     this.onCycleUnits,
     this.onCycleAppearance,
@@ -1105,6 +1080,8 @@ class MoreSettingsView extends StatelessWidget {
     this.onToggleSleepHmm,
     this.onToggleTelemetry,
     this.onToggleBarcodeLookup,
+    this.onToggleAppLock,
+    this.appLock = false,
     this.onToggleCycleTracking,
     this.onToggleWorkoutMap,
     this.onToggleLiveMap,
@@ -1262,53 +1239,22 @@ class MoreSettingsView extends StatelessWidget {
                                 'the app can keep syncing overnight',
                         onTap: onOpenOemAutostart),
                 ]),
-                // Band, App, Data, Privacy, Advanced: named for what is in
-                // them, so nothing needs a sub-line listing its contents.
+                // Band, App, Analytics, Data, Privacy, Advanced: named for what
+                // is in them, so nothing needs a sub-line listing its contents.
+                // App splits three ways: how the app reads (language, units,
+                // the clock, notifications), how it looks, and how a workout
+                // behaves. Connections is its own row on Profile.
                 if (show(SettingsSection.app))
-                settingsGroup(c, l?.settingsGroupApp ?? 'App', [
-                  // Language and Connected apps moved here from the Profile
-                  // screen's old Quick access group.
+                settingsGroup(c, l?.settingsGroupGeneral ?? 'General', [
                   Builder(builder: (c) => SetRow(
                       LucideIcons.languages, C.blue,
                       AppLocalizations.of(c)?.profileLanguage ?? 'Language',
                       // Nullable: view-only hosts (tests, gallery) have no controller.
                       sub: languageLabel(c, c.watch<LocaleController?>()?.code),
                       onTap: () => pickLanguage(c))),
-                  Builder(builder: (c) => SetRow(
-                      LucideIcons.plug, C.purple,
-                      uiText(c, 'Connected apps'),
-                      sub: uiText(c, 'AI coach, intervals.icu, weather, calendar, Hue'),
-                      onTap: () => goto(c, const ConnectedApps()))),
-                  SetRow(LucideIcons.bell, C.blue,
-                      l?.settingsManageNotificationsRowTitle ??
-                          'Manage notifications',
-                      sub: l?.settingsManageNotificationsRowSub ??
-                          'What may interrupt you, quiet hours, and off '
-                              'switches for all of them',
-                      onTap: onNotifications),
-                  SetRow(LucideIcons.moonStar, C.indigo,
-                      l?.settingsSleepHmmRowTitle ??
-                          'Experimental sleep staging (HMM)',
-                      sub: l?.settingsSleepHmmRowSub ??
-                          'Research algorithm, not a medical device. Off by '
-                              'default; applies from the next sync',
-                      toggle: sleepHmm,
-                      chevron: false,
-                      onTap: onToggleSleepHmm),
                   SetRow(LucideIcons.ruler, C.blue,
                       l?.settingsUnitsRowTitle ?? 'Units',
                       value: units, onTap: onCycleUnits),
-                  SetRow(LucideIcons.sun, C.yellow,
-                      l?.settingsAppearanceRowTitle ?? 'Appearance',
-                      value: appearance, onTap: onCycleAppearance),
-                  SetRow(LucideIcons.activity, C.red,
-                      l?.settingsVitalsOnlyRowTitle ?? 'Vitals only',
-                      sub: l?.settingsVitalsOnlyRowSub ??
-                          'Only shows vitals and hides scores. Scores '
-                              'are still calculated and saved',
-                      value: vitalsOnly ? on : off,
-                      chevron: false,
-                      onTap: onToggleVitalsOnly),
                   SetRow(LucideIcons.clock, C.teal,
                       l?.settingsClockFormatRowTitle ?? 'Time format',
                       value: switch (clockFormat) {
@@ -1320,8 +1266,25 @@ class MoreSettingsView extends StatelessWidget {
                           l?.settingsClockFormat12h ?? clockFormat.label,
                       },
                       onTap: onCycleClockFormat),
-                  if (appIcon != null)
-                    _IconRow(chosen: appIcon!, onPick: onPickIcon),
+                  SetRow(LucideIcons.sunMoon, C.indigo,
+                      l?.settingsLogDayRowTitle ?? 'Day rolls over at',
+                      sub: l?.settingsLogDayRowSub ??
+                          'Habits, journal entries and your daily check-in count as the '
+                              'previous day until this time. Strain, sleep and '
+                              'recovery still follow the calendar day. Water, '
+                              'caffeine and alcohol follow the calendar day',
+                      value: logDayRollover == 0
+                          ? (l?.settingsLogDayMidnight ?? 'Midnight')
+                          : formatClockMinute(logDayRollover),
+                      chevron: false,
+                      onTap: onCycleLogDay),
+                  SetRow(LucideIcons.bell, C.blue,
+                      l?.settingsManageNotificationsRowTitle ??
+                          'Manage notifications',
+                      sub: l?.settingsManageNotificationsRowSub ??
+                          'What may interrupt you, quiet hours, and off '
+                              'switches for all of them',
+                      onTap: onNotifications),
                   // Opt-in, and it says what it does rather than what it is
                   // about — "Cycle tracking" alone leaves you guessing whether
                   // switching it off throws the entries away.
@@ -1332,6 +1295,30 @@ class MoreSettingsView extends StatelessWidget {
                               'everything already logged',
                       toggle: cycleTracking,
                       onTap: onToggleCycleTracking),
+                ]),
+                if (show(SettingsSection.app))
+                settingsGroup(c, l?.settingsGroupAppearance ?? 'Appearance', [
+                  SetRow(LucideIcons.sun, C.yellow,
+                      l?.settingsThemeRowTitle ?? 'Theme',
+                      value: appearance, onTap: onCycleAppearance),
+                  if (appIcon != null)
+                    _IconRow(chosen: appIcon!, onPick: onPickIcon),
+                  SetRow(LucideIcons.activity, C.red,
+                      l?.settingsVitalsOnlyRowTitle ?? 'Vitals only',
+                      sub: l?.settingsVitalsOnlyRowSub ??
+                          'Only shows vitals and hides scores. Scores '
+                              'are still calculated and saved',
+                      value: vitalsOnly ? on : off,
+                      chevron: false,
+                      onTap: onToggleVitalsOnly),
+                ]),
+                if (show(SettingsSection.app))
+                settingsGroup(c, l?.settingsGroupWorkouts ?? 'Workouts', [
+                  SetRow(LucideIcons.volume2, C.teal,
+                      l?.voiceCuesTitle ?? 'Voice cues',
+                      sub: l?.voiceCuesRowSub ??
+                          'Spoken rest and finish prompts in workouts',
+                      onTap: () => goto(c, const VoiceCuesScreen())),
                   SetRow(LucideIcons.map, C.green,
                       l?.settingsWorkoutMapRowTitle ?? 'Map on workouts',
                       sub: l?.settingsWorkoutMapRowSub ??
@@ -1348,18 +1335,6 @@ class MoreSettingsView extends StatelessWidget {
                       value: liveMap ? on : off,
                       chevron: false,
                       onTap: onToggleLiveMap),
-                  SetRow(LucideIcons.sunMoon, C.indigo,
-                      l?.settingsLogDayRowTitle ?? 'Day rolls over at',
-                      sub: l?.settingsLogDayRowSub ??
-                          'Habits, journal entries and your daily check-in count as the '
-                              'previous day until this time. Strain, sleep and '
-                              'recovery still follow the calendar day. Water, '
-                              'caffeine and alcohol follow the calendar day',
-                      value: logDayRollover == 0
-                          ? (l?.settingsLogDayMidnight ?? 'Midnight')
-                          : formatClockMinute(logDayRollover),
-                      chevron: false,
-                      onTap: onCycleLogDay),
                   SetRow(LucideIcons.pause, C.orange,
                       l?.settingsAutoPauseRowTitle ?? 'Auto-pause',
                       sub: l?.settingsAutoPauseRowSub ??
@@ -1369,76 +1344,19 @@ class MoreSettingsView extends StatelessWidget {
                       chevron: false,
                       onTap: onToggleAutoPause),
                 ]),
-                if (show(SettingsSection.data))
-                settingsGroup(c, l?.settingsGroupData ?? 'Data', [
-                  if (sec == null)
-                    SetRow(LucideIcons.download, C.green,
-                        l?.settingsExportBackupImportRowTitle ??
-                            'Export, backup, import',
-                        sub: l?.settingsExportBackupImportRowSub ??
-                            'Spreadsheets, a full copy, and bringing history in',
-                        onTap: onData)
-                  else ...[
-                    // Each its own page: the one Your data screen did all four.
-                    SetRow(LucideIcons.download, C.green,
-                        l?.dataExportGroup ?? 'Export',
-                        sub: l?.dataExportRowSub ??
-                            'Spreadsheets, heart rate, the database',
-                        onTap: () =>
-                            goto(c, const DataScreen(section: DataSection.export))),
-                    SetRow(LucideIcons.hardDriveDownload, C.purple,
-                        l?.dataBackupTitle ?? 'Backup',
-                        sub: l?.dataBackupRowSub ??
-                            'Automatic copies and backing up now',
-                        onTap: () =>
-                            goto(c, const DataScreen(section: DataSection.backup))),
-                    SetRow(LucideIcons.upload, C.orange,
-                        l?.dataImportTitle ?? 'Import',
-                        sub: l?.dataImportRowSub ??
-                            'A file, or readings from your phone',
-                        onTap: () =>
-                            goto(c, const DataScreen(section: DataSection.import))),
-                    SetRow(LucideIcons.database, C.teal,
-                        l?.dataStorageGroup ?? 'Storage',
-                        sub: l?.dataStorageRowSub ??
-                            'Raw readings, compacting and re-analysing',
-                        onTap: () =>
-                            goto(c, const DataScreen(section: DataSection.storage))),
-                    // Moved up from Storage: it is a repair people go looking
-                    // for after a flight or an import, not a storage setting.
-                    SetRow(LucideIcons.refreshCcw, C.blue,
-                        l?.dataReanalyzeEverything ?? 'Re-analyze everything',
-                        sub: l?.dataReanalyzeEverythingSub ??
-                            'Scores every day again from what is stored. Needed '
-                                'after a long-haul flight, and after an import that '
-                                'landed days out of order',
-                        value: reanalyzeProgress,
-                        chevron: false,
-                        onTap: reanalyzing ? null : onReanalyze),
-                    // Bring a food log in from another tracker (MyNetDiary,
-                    // MyFitnessPal…) as a CSV; those apps have no open API to
-                    // read live.
-                    SetRow(LucideIcons.utensilsCrossed, C.domFood,
-                        l?.settingsImportFoodCsvRowTitle ?? 'Import a food log (CSV)',
-                        sub: l?.settingsImportFoodCsvRowSub ??
-                            'From MyNetDiary, MyFitnessPal and the like',
-                        onTap: onImportFoodCsv),
-                  ],
-                  // The row P1 was missing. Everything behind it — the
-                  // permission request, the retry/backoff, the four gates —
-                  // was already written and simply had no way to be switched
-                  // on, so the write entitlement and usage strings described a
-                  // path that could not run.
-                  // Named after the store itself, and it OPENS the
-                  // sub-screen (on/off switch + per-type permission list)
-                  // rather than toggling in place: a revoked Apple Health
-                  // grant must be visible and fixable, not discovered on the
-                  // next silently skipped write.
-                  SetRow(LucideIcons.heartPulse, C.red, healthStore,
-                      sub: healthStoreSub(c, healthSync, healthState, healthStore,
-                          healthPermissions),
-                      value: healthSync ? on : off,
-                      onTap: () => goto(c, const HealthStoreScreen())),
+                // How metrics are worked out: experimental algorithms, step
+                // sources and calibration, and re-scoring stored days.
+                if (show(SettingsSection.analytics))
+                settingsGroup(c, l?.profileSettingsAnalytics ?? 'Analytics', [
+                  SetRow(LucideIcons.moonStar, C.indigo,
+                      l?.settingsSleepHmmRowTitle ??
+                          'Experimental sleep staging (HMM)',
+                      sub: l?.settingsSleepHmmRowSub ??
+                          'Research algorithm, not a medical device. Off by '
+                              'default; applies from the next sync',
+                      toggle: sleepHmm,
+                      chevron: false,
+                      onTap: onToggleSleepHmm),
                   SetRow(LucideIcons.footprints, C.teal,
                       l?.settingsStepsRowTitle ?? 'Steps',
                       sub: l?.settingsStepsRowSub ??
@@ -1486,11 +1404,11 @@ class MoreSettingsView extends StatelessWidget {
                                     'andere Apps in Health Connect gespeichert '
                                     'haben'),
                             onTap: () => _backfillHcSteps(c))),
-
-              // Step calibration. A per-wearer correction for the strap's own
-              // 100 Hz pedometer — see step_calibration.dart for why it must be
-              // measured rather than assumed, and for what makes it different
-              // from the guided calibration app_state.dart records as removed.
+                  // Step calibration. A per-wearer correction for the strap's
+                  // own 100 Hz pedometer — see step_calibration.dart for why it
+                  // must be measured rather than assumed, and for what makes it
+                  // different from the guided calibration app_state.dart
+                  // records as removed.
                   if (hasBand)
                   SetRow(
                       LucideIcons.footprints,
@@ -1500,6 +1418,57 @@ class MoreSettingsView extends StatelessWidget {
                           'Teaches the strap your own walking, so its step count '
                               'fits you. Nothing leaves the device',
                       onTap: () => goto(c, const StepCalibrationScreen())),
+                  // A repair people go looking for after a flight or an import.
+                  // The one-page layout reaches it through the Data group's
+                  // Export row (Your data carries it), so only the Analytics
+                  // page draws it here.
+                  if (sec != null)
+                    SetRow(LucideIcons.refreshCcw, C.blue,
+                        l?.dataReanalyzeEverything ?? 'Re-analyze everything',
+                        sub: l?.dataReanalyzeEverythingSub ??
+                            'Scores every day again from what is stored. Needed '
+                                'after a long-haul flight, and after an import that '
+                                'landed days out of order',
+                        value: reanalyzeProgress,
+                        chevron: false,
+                        onTap: reanalyzing ? null : onReanalyze),
+                ]),
+                if (show(SettingsSection.data))
+                settingsGroup(c, l?.settingsGroupData ?? 'Data', [
+                  if (sec == null)
+                    SetRow(LucideIcons.download, C.green,
+                        l?.settingsExportBackupImportRowTitle ??
+                            'Export, backup, import',
+                        sub: l?.settingsExportBackupImportRowSub ??
+                            'Spreadsheets, a full copy, and bringing history in',
+                        onTap: onData)
+                  else ...[
+                    // Each its own page: the one Your data screen did all four.
+                    SetRow(LucideIcons.download, C.green,
+                        l?.dataExportGroup ?? 'Export',
+                        sub: l?.dataExportRowSub ??
+                            'Spreadsheets, heart rate, the database',
+                        onTap: () =>
+                            goto(c, const DataScreen(section: DataSection.export))),
+                    SetRow(LucideIcons.hardDriveDownload, C.purple,
+                        l?.dataBackupTitle ?? 'Backup',
+                        sub: l?.dataBackupRowSub ??
+                            'Automatic copies and backing up now',
+                        onTap: () =>
+                            goto(c, const DataScreen(section: DataSection.backup))),
+                    SetRow(LucideIcons.upload, C.orange,
+                        l?.dataImportTitle ?? 'Import',
+                        sub: l?.dataImportRowSub ??
+                            'A file, or readings from your phone',
+                        onTap: () =>
+                            goto(c, const DataScreen(section: DataSection.import))),
+                    SetRow(LucideIcons.database, C.teal,
+                        l?.dataStorageGroup ?? 'Storage',
+                        sub: l?.dataStorageRowSub ??
+                            'Raw readings, compacting and re-analysing',
+                        onTap: () =>
+                            goto(c, const DataScreen(section: DataSection.storage))),
+                  ],
                 ]),
                 if (show(SettingsSection.privacy))
                 settingsGroup(c, l?.settingsGroupPrivacy ?? 'Privacy', [
@@ -1525,6 +1494,13 @@ class MoreSettingsView extends StatelessWidget {
                               'Nothing about you goes with it',
                       toggle: barcodeLookup,
                       onTap: onToggleBarcodeLookup),
+                  SetRow(LucideIcons.lock, C.blue,
+                      l?.settingsAppLockRowTitle ?? 'App lock',
+                      sub: l?.settingsAppLockRowSub ??
+                          'Ask for Face ID, fingerprint or passcode when '
+                              'the app opens',
+                      toggle: appLock,
+                      onTap: onToggleAppLock),
                   if (showHealthShare)
                     SetRow(LucideIcons.cloudUpload, C.red,
                         l?.settingsContributeHealthDataRowTitle ??
@@ -1566,7 +1542,7 @@ class MoreSettingsView extends StatelessWidget {
                 ]),
                 // How a non-WHOOP wearable's numbers are drawn. Developer
                 // only while every wearable is (rule R6).
-                if (devMode && show(SettingsSection.advanced))
+                if (devMode && show(SettingsSection.analytics))
                   wearableSettingsGroup(c),
                 // On the sectioned pages About lives on the Profile screen,
                 // which also carries the version row's developer unlock.
@@ -1612,6 +1588,7 @@ class MoreSettingsView extends StatelessWidget {
                       danger: true, chevron: false, onTap: onReset),
                 ),
                 ],
+                HelpReportFooter(onHelp: () => openHelp(c)),
                 ],
               ),
             ),
@@ -1785,15 +1762,13 @@ class NotificationSettingsView extends StatelessWidget {
         child: Column(children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: S.x4),
-            child: NavBar(l?.settingsNotificationsNavTitle ?? 'Notifications',
-                sub: l?.settingsNotificationsNavSub ??
-                    'WHAT MAY INTERRUPT YOU'),
+            child: NavBar(l?.settingsNotificationsNavTitle ?? 'Notifications'),
           ),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
               children: [
-                if (!granted)
+                if (loaded && !granted)
                   StatusCard(
                     l?.settingsNotificationsOffSystemTitle ??
                         'Notifications are off at the system level',
@@ -2023,6 +1998,7 @@ class NotificationSettingsView extends StatelessWidget {
                         chevron: false,
                         onTap: () => set(
                             prefs.copyWith(quietEnabled: !prefs.quietEnabled))),
+                    if (prefs.quietEnabled) ...[
                         SetRow(
                           LucideIcons.sunset,
                           C.blue,
@@ -2052,16 +2028,9 @@ class NotificationSettingsView extends StatelessWidget {
                         onTap: () => set(prefs.copyWith(
                             criticalOverridesQuiet:
                                 !prefs.criticalOverridesQuiet))),
+                    ],
                   ]),
                 ],
-                const SizedBox(height: S.x3),
-                StatusCard(
-                  l?.settingsAlarmNotOnListTitle ??
-                      'The alarm is not on this list',
-                  l?.settingsAlarmNotOnListBody ??
-                      'Cancel it on the Alarm screen instead.',
-                  icon: LucideIcons.alarmClock,
-                ),
                 ],
               ),
             ),
@@ -2676,17 +2645,6 @@ class _AutomationSettingsState extends State<AutomationSettings> {
                                 style: F.over.copyWith(color: p.ink3)),
                           ],
                         ]),
-                  ),
-                ),
-                const SizedBox(height: S.x5),
-                Section(
-                  l?.settingsNeverSendSectionTitle ?? 'What it will never send',
-                  Surface(
-                    child: Text(
-                      l?.settingsNeverSendBody ??
-                          'No recovery, strain or sleep score is sent, on either platform. A missing number would arrive as a bare zero. Sync facts go out, not measurements.',
-                      style: F.body,
-                    ),
                   ),
                 ),
                 const SizedBox(height: S.x5),

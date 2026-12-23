@@ -275,6 +275,24 @@ class BandStatus {
 bool isLinkAuthRefusal(int? code) =>
     code == 5 || code == 8 || code == 15 || code == 137;
 
+/// How many times a refused notification registration is retried in place
+/// before it counts as a refused bond.
+const int kRegistrationAuthRetries = 2;
+
+/// iOS sets link encryption up on its own schedule after the first access that
+/// needs it, so the first registration on a freshly connected band can come
+/// back "Encryption is insufficient" (15) while the key is still being agreed.
+/// Failing the whole connection there threw away a working link, redid
+/// connect and discovery, and counted each pass toward the bond-refusal
+/// give-up that pauses auto-reconnect (one report's log shows seven such
+/// passes before the band answered). [retry] is how many in-place retries were
+/// already made; returns the wait before the next one, or null to stop and
+/// treat it as a refused bond.
+Duration? registrationAuthRetryDelay({required int retry, required int? code}) =>
+    retry < kRegistrationAuthRetries && isLinkAuthRefusal(code)
+        ? const Duration(milliseconds: 1500)
+        : null;
+
 /// True for WHOOP 5.0 / MG firmware 50.43.x, which keeps answering commands
 /// but sends no history or live data until a WHOOP-signed membership token is
 /// on the band (edge#673; reported on 50.43.1.0 and 50.43.2.0).
@@ -284,6 +302,19 @@ bool isLinkAuthRefusal(int? code) =>
 // still only shows this while the data flags below are tripped.
 bool isDataLockedFirmware(String? firmware) =>
     firmware != null && firmware.startsWith('50.43.');
+
+/// How recent the last live heart rate must be to count as "the band is
+/// sending live data now". The engine uses the same window to decide whether
+/// the live stream is still delivering.
+const Duration kLiveHrFresh = Duration(seconds: 60);
+
+/// Whether a live heart rate that arrived [elapsedSeconds] ago is recent.
+/// [elapsedSeconds] is measured on a monotonic clock, so a phone clock step
+/// cannot make an old reading look new; null or negative is not recent.
+bool liveHrIsRecent(double? elapsedSeconds) =>
+    elapsedSeconds != null &&
+    elapsedSeconds >= 0 &&
+    elapsedSeconds < kLiveHrFresh.inSeconds;
 
 /// Fold the phone-level blocker and the band's own diagnostic flags into one
 /// state. Pure; [connection] is `DeviceState.connection`.
@@ -302,6 +333,7 @@ BandStatus bandStatusFor({
   bool syncClockLost = false,
   int bondRefusals = 0,
   String? bandFirmware,
+  bool liveHrRecent = false,
 }) {
   const repairFix = 'Forget the band in the phone’s Bluetooth settings, '
       'then pair it again here';
@@ -376,8 +408,12 @@ BandStatus bandStatusFor({
   // flags cannot tell the lock from a real strap or clock fault, so the text
   // says "probably", never "is". It sits BELOW the quarantine check on
   // purpose: a quarantined batch is data that DID arrive, which a locked band
-  // does not send, so that diagnosis is the more specific one.
+  // does not send, so that diagnosis is the more specific one. For the same
+  // reason a recent live heart rate rules it out: a locked band sends no live
+  // data either (#673), so the history flags then get their ordinary card.
+  // The absence of live HR proves nothing (the stream only runs on demand).
   if ((strapNeedsReboot || syncClockLost) &&
+      !liveHrRecent &&
       isDataLockedFirmware(bandFirmware)) {
     return const BandStatus(
       BandCondition.firmwareLocked,
@@ -644,6 +680,9 @@ class RecordGate {
 /// usually causes — the two events are correlated, not sequential.
 class CounterRegressionDetector {
   int? _seed;
+  // The record kinds the seed (counter_hw, the 1 Hz run's cursor) may belong
+  // to. Other kinds count on their own runs and must not be compared to it.
+  Set<int> _seedKinds;
   // Last counter per record type: v26 PPG and the 1 Hz records interleave in
   // one burst with their own runs, so one shared "last" flags every record.
   final Map<int, int> _last = {};
@@ -652,14 +691,16 @@ class CounterRegressionDetector {
   /// only clears the last-seen counter for reseeding at a fresh connect).
   int regressions = 0;
 
-  CounterRegressionDetector({int? seedCounter}) : _seed = seedCounter;
+  CounterRegressionDetector({int? seedCounter, Set<int> seedKinds = const {0}})
+      : _seed = seedCounter,
+        _seedKinds = seedKinds;
 
   /// Feed the next record's raw hardware counter (u32, may wrap on a
   /// sufficiently long-running band). Returns true exactly when this counter
   /// is a genuine regression against the previous one (not benign u32
   /// wraparound near the top of the range).
   bool feed(int counter, {int kind = 0}) {
-    final prev = _last[kind] ?? _seed;
+    final prev = _last[kind] ?? (_seedKinds.contains(kind) ? _seed : null);
     _last[kind] = counter;
     if (prev == null || counter >= prev) return false;
     // Wraparound guard: prev near the top of u32, counter near 0 is normal
@@ -672,8 +713,9 @@ class CounterRegressionDetector {
 
   /// Re-seed for a fresh connection (does not clear the lifetime [regressions]
   /// count — that's diagnostics across the engine's lifetime).
-  void reseed(int? seedCounter) {
+  void reseed(int? seedCounter, {Set<int> seedKinds = const {0}}) {
     _seed = seedCounter;
+    _seedKinds = seedKinds;
     _last.clear();
   }
 }
@@ -2030,21 +2072,9 @@ class BatteryPackInfoGate {
 /// ponytail: one global lock, so a queued scan waits out the running one's
 /// whole timeout (~12 s) rather than joining it. Give waiters the running
 /// scan's results only if a screen ever needs both scans at once.
-Future<T> withScanLock<T>(Future<T> Function() body) {
-  final completer = Completer<T>();
-  // A body that throws must not break the chain — the error goes to its own
-  // caller and the next scan still runs.
-  _scanLock = _scanLock.then((_) async {
-    try {
-      completer.complete(await body());
-    } catch (e, st) {
-      completer.completeError(e, st);
-    }
-  });
-  return completer.future;
-}
+Future<T> withScanLock<T>(Future<T> Function() body) => _scanChain.add(body);
 
-Future<void> _scanLock = Future.value();
+final WriteChain _scanChain = WriteChain();
 
 /// One GATT write in flight at a time, per LINK.
 ///
@@ -2470,3 +2500,26 @@ class NotifyDiag {
   }
 }
 
+
+/// Whether a finished connected drain may stamp the drained-empty marker
+/// ([LocalDb.noteDrainedEmpty]): the tail is durable, nothing is buffered, the
+/// strap's clock is correlated (the marker is in the strap's frame), the
+/// frontier is real, and the band's own newest record is no more than
+/// [gapSec] ahead of it (otherwise the band still held records we do not).
+class DrainedEmptyPolicy {
+  DrainedEmptyPolicy._();
+
+  static bool shouldStamp({
+    required bool tailDurable,
+    required bool hasClockRef,
+    required int bufferedRecords,
+    required int frontierSec,
+    required int? newestSec,
+    required int gapSec,
+  }) =>
+      tailDurable &&
+      hasClockRef &&
+      bufferedRecords == 0 &&
+      frontierSec > 0 &&
+      (newestSec == null || newestSec - frontierSec <= gapSec);
+}

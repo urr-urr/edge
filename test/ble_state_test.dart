@@ -307,6 +307,15 @@ void main() {
       expect(d.feed(3, kind: 26), isTrue); // a real drop still trips
     });
 
+    test('seed only applies to its own record kind', () {
+      final d = CounterRegressionDetector(seedCounter: 500000, seedKinds: {24, 18});
+      expect(d.feed(120000, kind: 26), isFalse); // own run, not the seed's
+      expect(d.feed(12, kind: 24), isTrue); // seeded kind still trips
+      final g5 = CounterRegressionDetector(
+          seedCounter: 500000, seedKinds: {24, 18});
+      expect(g5.feed(12, kind: 18), isTrue); // gen5's 1 Hz kind too
+    });
+
     test('first feed after construction with no seed never trips', () {
       final d = CounterRegressionDetector();
       expect(d.feed(0), isFalse);
@@ -794,6 +803,70 @@ void main() {
       }
     });
 
+    test('a recent live heart rate rules the 50.43 firmware lock out', () {
+      // A locked band sends no live data either, so live HR arriving means
+      // the lock is not why history is missing. The history flags still
+      // stand and get their ordinary card.
+      expect(
+        bandStatusFor(
+          connection: 'connected',
+          strapNeedsReboot: true,
+          bandFirmware: '50.43.2.0',
+          liveHrRecent: true,
+        ).condition,
+        BandCondition.strapUnresponsive,
+      );
+      expect(
+        bandStatusFor(
+          connection: 'connected',
+          syncClockLost: true,
+          bandFirmware: '50.43.2.0',
+          liveHrRecent: true,
+        ).condition,
+        BandCondition.clockLost,
+      );
+    });
+
+    test('without a recent live heart rate the 50.43 lock card stays', () {
+      expect(
+        bandStatusFor(
+          connection: 'connected',
+          strapNeedsReboot: true,
+          bandFirmware: '50.43.2.0',
+        ).condition,
+        BandCondition.firmwareLocked,
+      );
+    });
+
+    test('live heart rate changes nothing for other firmware', () {
+      for (final live in [false, true]) {
+        expect(
+          bandStatusFor(
+            connection: 'connected',
+            strapNeedsReboot: true,
+            bandFirmware: '50.38.1.0',
+            liveHrRecent: live,
+          ).condition,
+          BandCondition.strapUnresponsive,
+          reason: 'liveHrRecent: $live',
+        );
+        expect(
+          bandStatusFor(connection: 'connected', liveHrRecent: live).condition,
+          BandCondition.connected,
+          reason: 'liveHrRecent: $live',
+        );
+      }
+    });
+
+    test('live heart rate is recent for 60 seconds', () {
+      expect(liveHrIsRecent(null), isFalse);
+      expect(liveHrIsRecent(0), isTrue);
+      expect(liveHrIsRecent(59.9), isTrue);
+      expect(liveHrIsRecent(60), isFalse);
+      // Negative elapsed time is not evidence of anything.
+      expect(liveHrIsRecent(-5), isFalse);
+    });
+
     test('firmware alone is not a fault, and other firmware keeps its advice',
         () {
       // A token-unlocked 50.43 band that is syncing shows as connected.
@@ -1087,6 +1160,16 @@ void main() {
     }
     for (final c in [null, 0, 6, 14, 133]) {
       expect(isLinkAuthRefusal(c), isFalse, reason: '$c');
+    }
+  });
+  test('registrationAuthRetryDelay: retries a refused key twice, then stops', () {
+    expect(registrationAuthRetryDelay(retry: 0, code: 15), isNotNull);
+    expect(registrationAuthRetryDelay(retry: 1, code: 5), isNotNull);
+    expect(registrationAuthRetryDelay(retry: kRegistrationAuthRetries, code: 15),
+        isNull);
+    // Not a key refusal: no retry, whatever the count.
+    for (final c in [null, 0, 6, 14, 133]) {
+      expect(registrationAuthRetryDelay(retry: 0, code: c), isNull, reason: '$c');
     }
   });
 }

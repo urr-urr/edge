@@ -34,7 +34,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' hide ZLibDecoder;
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -334,9 +334,14 @@ int gzipInflateByteLimit(int? freeBytes) => freeBytes == null
 /// CSV files on disk for an import, plus the temp directory (if any) that has
 /// to be cleaned up once they have been read.
 class ResolvedImportFiles {
-  ResolvedImportFiles(this.paths, this._tempDir);
+  ResolvedImportFiles(this.paths, this._tempDir,
+      [this.origin = const {}]);
 
   final List<String> paths;
+
+  /// Each of [paths] mapped back to the file the user picked it from: itself,
+  /// or the archive it was unpacked from.
+  final Map<String, String> origin;
   final Directory? _tempDir;
 
   /// Delete anything extracted for this import. Safe to call more than once,
@@ -756,70 +761,97 @@ Future<int> _fileCrc32(String path) async {
 ///
 /// Throws [ImportFormatException] with actionable guidance for anything we
 /// cannot parse: a database, an archive of databases, a gzip, binary junk.
+///
+/// With [failures], a path that cannot be resolved is recorded there with its
+/// error instead, and the rest are still resolved: a multi-select batch with
+/// one bad pick keeps the good ones.
 Future<ResolvedImportFiles> resolveImportCsvPaths(
   List<String> paths, {
   required String flavor,
+  Map<String, Object>? failures,
 }) async {
   final out = <String>[];
+  final origin = <String, String>{};
   Directory? tempDir;
   var archiveIndex = 0;
   try {
     for (final path in paths) {
-      final kind = await sniffFile(path);
-      switch (kind) {
-        case ImportContainer.text:
-          out.add(path);
-        case ImportContainer.zip:
-          tempDir ??=
-              await Directory.systemTemp.createTemp('openstrap_import_');
-          // One subdirectory per archive: the multi-select WHOOP path can hand
-          // us two exports that each contain `data.csv`, and a shared
-          // destination made the second overwrite the first (and returned the
-          // survivor's path twice).
-          final into = Directory(p.join(tempDir.path, 'a${archiveIndex++}'));
-          await into.create(recursive: true);
-          out.addAll(
-            await _extractCsvMembers(path, flavor: flavor, dir: into),
-          );
-        case ImportContainer.sqlite:
-          // Only reachable for WHOOP now — a NOOP database (loose or inside a
-          // `.noopbak`) is claimed by [resolveNoopDatabase] before this runs.
-          throw ImportFormatException(
-            '“${p.basename(path)}” is a database file, not a $flavor CSV '
-            'export.',
-          );
-        case ImportContainer.gzip:
-          // Used to be a flat refusal ("unzip it first"). It is inflated now:
-          // gzip is what every command-line tool and most file managers produce
-          // when someone compresses a CSV, and it is the shape this app's own
-          // auto-backups take.
-          tempDir ??=
-              await Directory.systemTemp.createTemp('openstrap_import_');
-          final gzInto = Directory(p.join(tempDir.path, 'a${archiveIndex++}'));
-          await gzInto.create(recursive: true);
-          final inflated = await inflateGzip(path, gzInto);
-          // Re-sniff rather than assume: a gzipped ZIP or database is still not
-          // a CSV, and the message for those should say so.
-          final inner = inflated == null
-              ? ImportContainer.binary
-              : await sniffFile(inflated);
-          if (inner != ImportContainer.text) {
+      // This pick's own extraction directory, so a failed pick can be cleared
+      // before the next one needs the space.
+      Directory? pickDir;
+      try {
+        final kind = await sniffFile(path);
+        switch (kind) {
+          case ImportContainer.text:
+            out.add(path);
+            origin[path] = path;
+          case ImportContainer.zip:
+            tempDir ??=
+                await Directory.systemTemp.createTemp('openstrap_import_');
+            // One subdirectory per archive: the multi-select WHOOP path can hand
+            // us two exports that each contain `data.csv`, and a shared
+            // destination made the second overwrite the first (and returned the
+            // survivor's path twice).
+            final into = Directory(p.join(tempDir.path, 'a${archiveIndex++}'));
+            pickDir = into;
+            await into.create(recursive: true);
+            final members =
+                await _extractCsvMembers(path, flavor: flavor, dir: into);
+            out.addAll(members);
+            for (final m in members) {
+              origin[m] = path;
+            }
+          case ImportContainer.sqlite:
+            // Only reachable for WHOOP now — a NOOP database (loose or inside a
+            // `.noopbak`) is claimed by [resolveNoopDatabase] before this runs.
             throw ImportFormatException(
-              '“${p.basename(path)}” unpacks to something that is not a '
-              '$flavor CSV export.',
+              '“${p.basename(path)}” is a database file, not a $flavor CSV '
+              'export.',
             );
-          }
-          out.add(inflated!);
-        case ImportContainer.utf16:
-          throw ImportFormatException(
-            '“${p.basename(path)}” is saved as UTF-16 text. Re-save it as '
-            'UTF-8 CSV and import it again.',
-          );
-        case ImportContainer.binary:
-          throw ImportFormatException(
-            '“${p.basename(path)}” is not a text file, so there is nothing to '
-            'read as a $flavor CSV export.',
-          );
+          case ImportContainer.gzip:
+            // Used to be a flat refusal ("unzip it first"). It is inflated now:
+            // gzip is what every command-line tool and most file managers produce
+            // when someone compresses a CSV, and it is the shape this app's own
+            // auto-backups take.
+            tempDir ??=
+                await Directory.systemTemp.createTemp('openstrap_import_');
+            final gzInto = Directory(p.join(tempDir.path, 'a${archiveIndex++}'));
+            pickDir = gzInto;
+            await gzInto.create(recursive: true);
+            final inflated = await inflateGzip(path, gzInto);
+            // Re-sniff rather than assume: a gzipped ZIP or database is still not
+            // a CSV, and the message for those should say so.
+            final inner = inflated == null
+                ? ImportContainer.binary
+                : await sniffFile(inflated);
+            if (inner != ImportContainer.text) {
+              throw ImportFormatException(
+                '“${p.basename(path)}” unpacks to something that is not a '
+                '$flavor CSV export.',
+              );
+            }
+            out.add(inflated!);
+            origin[inflated] = path;
+          case ImportContainer.utf16:
+            throw ImportFormatException(
+              '“${p.basename(path)}” is saved as UTF-16 text. Re-save it as '
+              'UTF-8 CSV and import it again.',
+            );
+          case ImportContainer.binary:
+            throw ImportFormatException(
+              '“${p.basename(path)}” is not a text file, so there is nothing to '
+              'read as a $flavor CSV export.',
+            );
+        }
+      } catch (e) {
+        if (failures == null) rethrow;
+        // Whatever this pick already unpacked is not returned: clear it now,
+        // so a later pick is not starved of the space it took. Other picks'
+        // directories stay.
+        try {
+          await pickDir?.delete(recursive: true);
+        } catch (_) {}
+        failures[path] = e;
       }
     }
   } catch (_) {
@@ -827,7 +859,7 @@ Future<ResolvedImportFiles> resolveImportCsvPaths(
     await ResolvedImportFiles(const [], tempDir).dispose();
     rethrow;
   }
-  return ResolvedImportFiles(out, tempDir);
+  return ResolvedImportFiles(out, tempDir, origin);
 }
 
 Future<List<String>> _extractCsvMembers(
@@ -910,5 +942,49 @@ Future<List<String>> _extractCsvMembers(
     return out;
   } finally {
     await input.close();
+  }
+}
+
+/// Delete the copies the file picker made of [paths], and their per-pick
+/// folders once empty.
+///
+/// On Android, `file_picker` copies every picked file into
+/// `<cacheDir>/file_picker/<timestamp>/` and hands back that path; nothing
+/// else ever deletes it. Only files whose RESOLVED path lies inside
+/// `<cacheDir>/file_picker` are touched. The path is resolved first (`..`,
+/// symlinks) because the picker builds it from the content provider's display
+/// name, which it does not sanitize (CVE-2026-38093, file_picker <= 10.3.10):
+/// a crafted name like `../../databases/x.db` must never make this delete a
+/// file outside the picker's folder.
+///
+/// Never throws: a copy that will not delete is not worth failing an import
+/// over. It is logged, and the OS may clear the cache later.
+Future<void> deletePickerCopies(
+  Iterable<String> paths, {
+  required String cacheDir,
+}) async {
+  final String root;
+  try {
+    root = await Directory(p.join(cacheDir, 'file_picker'))
+        .resolveSymbolicLinks();
+  } catch (_) {
+    return; // no picker folder, so nothing in [paths] is a picker copy
+  }
+  for (final path in paths) {
+    try {
+      final f = File(path);
+      if (!await f.exists()) continue;
+      final real = await f.resolveSymbolicLinks();
+      if (!p.isWithin(root, real)) continue;
+      await File(real).delete();
+      // Walk up the now-empty per-pick folders, never reaching the root.
+      var dir = File(real).parent;
+      while (p.isWithin(root, dir.path) && await dir.list().isEmpty) {
+        await dir.delete();
+        dir = dir.parent;
+      }
+    } catch (e) {
+      debugPrint('[OpenStrap] [import] picker copy not deleted: $e');
+    }
   }
 }

@@ -15,11 +15,13 @@ import '../../compute/onehz_pipeline.dart'
 import '../../data/day_label.dart';
 import '../../data/db.dart';
 import '../../data/local_repository.dart';
+import '../../l10n/decimal_text.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/metric.dart';
 import '../../models/payloads.dart' show todayHeadlineOf;
 import '../ui2.dart';
 import 'driver_breakdown.dart' show driverAbsenceCard;
+import 'detail_load.dart';
 import 'home_screen.dart';
 import 'investigate.dart';
 import 'metric_detail.dart';
@@ -170,48 +172,71 @@ class ReadinessDetail extends StatefulWidget {
   State<ReadinessDetail> createState() => _ReadinessDetailState();
 }
 
-class _ReadinessDetailState extends State<ReadinessDetail> {
-  ReadinessData? _d;
-  bool _loading = true;
+class _ReadinessDetailState extends DetailState<ReadinessDetail, ReadinessData> {
+  _ReadinessDetailState() : super('readiness_detail');
 
-  /// The history slot under the finger, or null.
+  @override
+  ReadinessData? get handed => widget.data;
+  @override
+  String? get initialDay => widget.day ?? todayLabel();
+  @override
+  Future<ReadinessData> read(LocalRepository repo) =>
+      requestedDay == todayLabel()
+          ? ReadinessData.load(repo)
+          : ReadinessData.loadForDay(repo, requestedDay!);
+
+  // Opened with no day: every read is today's, so a retry after midnight reads
+  // the new today and publishes it as such. Stepping to a date fixes the
+  // screen on it.
+  late bool _followsToday = widget.day == null;
+
+  @override
+  void didUpdateWidget(ReadinessDetail old) {
+    super.didUpdateWidget(old);
+    if (old.day != widget.day) _followsToday = widget.day == null;
+  }
+
+  @override
+  Future<RefreshOutcome> load(LoadCause cause) {
+    if (_followsToday) requestedDay = todayLabel();
+    return super.load(cause);
+  }
+
+  @override
+  void showDay(String next) {
+    _followsToday = false;
+    super.showDay(next);
+  }
+
   int? _pick;
 
+  // A dated score with no inputs, so the ring card and its sections mount.
+  // The figure is a placeholder under the mask, never a score.
   @override
-  void initState() {
-    super.initState();
-    if (widget.data != null) {
-      _d = widget.data;
-      _loading = false;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-  }
-
-  Future<void> _load() async {
-    final repo = repoOf(context);
-    if (repo == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    try {
-      final day = widget.day;
-      final d = day == null || day == todayLabel()
-          ? await ReadinessData.load(repo)
-          : await ReadinessData.loadForDay(repo, day);
-      if (mounted) setState(() => (_d = d, _loading = false));
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
+  ReadinessData shape(ReadinessData? last) => ReadinessData(
+    day: todayLabel(),
+    readiness: const Metric(value: 0, confidence: 1),
+  );
 
   @override
-  Widget build(BuildContext c) {
+  Widget detail(BuildContext c, ReadinessData? value) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    final d = _d ?? const ReadinessData();
-    final v = d.readiness.value;
-    final band = readinessBand(v, l);
+    if (Shown.failed(c, model.key)) {
+      return detailScaffold(c, l?.readinessDetailTitle ?? 'Recovery', [
+        const SizedBox(height: S.x4),
+        StatusCard(
+          l?.wellnessLoadFailedTitle ?? 'This could not be read',
+          l?.wellnessLoadFailedBody ??
+              'Reading your stored data failed. Nothing was deleted — this is '
+                  'a read that went wrong, not missing data.',
+          fix: l?.homeTryAgain ?? 'Try again',
+          icon: LucideIcons.databaseZap,
+          onFix: () => load(LoadCause.retry),
+        ),
+      ]);
+    }
+    final d = value ?? const ReadinessData();
 
     // No date in the nav bar. It named the held-over night, and the headline
     // can no longer BE that night — a date up here now would be labelling
@@ -220,10 +245,10 @@ class _ReadinessDetailState extends State<ReadinessDetail> {
     // day's, not a held-over stand-in for today.
     return detailScaffold(c, l?.readinessDetailTitle ?? 'Recovery',
         sub: d.day == null ? '' : prettyDay(d.day, l), [
-      if (_loading && _d == null) ...[
-        const SizedBox(height: S.x8),
-        const Center(child: CircularProgressIndicator()),
-      ] else ...[
+      detailBody(c, (d) {
+        final v = d.readiness.value;
+        final band = readinessBand(v, l);
+        return [
         if (v == null) ...[
           // No `why:`. The pipeline records why readiness abstained on every
           // day it does, and the "What was missing" section directly below
@@ -306,7 +331,7 @@ class _ReadinessDetailState extends State<ReadinessDetail> {
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        Text('${v.round()}',
+                        Figure('${v.round()}',
                             style: F.n48.copyWith(
                                 color: d.provisional ? p.ink3 : p.ink)),
                         Text(band.label,
@@ -391,7 +416,8 @@ class _ReadinessDetailState extends State<ReadinessDetail> {
         // without it Investigate falls back to the newest derived day and its
         // inputs stop matching the score above. d.day is null for today.
         investigateRow(c, () => go(c, Investigate('readiness', day: d.day))),
-      ],
+      ];
+      }),
     ]);
   }
 
@@ -681,7 +707,7 @@ class _ReadinessDetailState extends State<ReadinessDetail> {
           const SizedBox(width: S.x3),
           Text(
             '${contribution >= 0 ? '+' : '−'}'
-            '${contribution.abs().toStringAsFixed(1)}',
+            '${displayFixed(contribution.abs(), 1)}',
             style: F.n17.copyWith(
                 color: p.on(contribution >= 0 ? C.green : C.orange)),
           ),

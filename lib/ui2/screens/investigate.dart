@@ -37,6 +37,7 @@ import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../ui2.dart';
 import 'day_timeline.dart';
+import 'detail_load.dart';
 import 'home_screen.dart';
 import 'metric_detail.dart';
 import 'wellness_screen.dart' show stressLevelLabel;
@@ -235,6 +236,7 @@ class InvestigateData {
     final nights = <ana.CvhrNight>[];
     for (final day in daysNewestFirst.take(ana.cvhrDistributionWindowNights)) {
       final v = envValue((await repo.getDayLungs(day))['cvhr']);
+      await Future<void>.delayed(Duration.zero); // a frame between big decodes
       final rate = v?['cvhr_per_hour'] as num?;
       final hours = v?['analyzed_hours'] as num?;
       // A night the screen abstained on is not a night with a zero. It is not
@@ -265,63 +267,30 @@ class Investigate extends StatefulWidget {
   State<Investigate> createState() => _InvestigateState();
 }
 
-class _InvestigateState extends State<Investigate> {
-  InvestigateData? _d;
-  bool _loading = true;
-  String? _day;
-  // A quick second tap on the day stepper starts a second load; the first
-  // can finish last and must not paint the old day under the new label.
-  int _loadToken = 0;
-  // The last read threw. The old day's numbers must not stay up under the
-  // new day's label, and a first read that failed is not an empty day.
-  bool _failed = false;
+class _InvestigateState extends DetailState<Investigate, InvestigateData> {
+  _InvestigateState() : super('investigate');
 
   @override
-  void initState() {
-    super.initState();
-    _day = widget.day;
-    if (widget.data != null) {
-      _d = widget.data;
-      _loading = false;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-  }
+  InvestigateData? get handed => widget.data;
+  @override
+  String? get initialDay => widget.day;
+  @override
+  List<Object> get filters => [widget.metricKey];
+  @override
+  String? resolvedDay(InvestigateData data) => data.day;
+  @override
+  Future<InvestigateData> read(LocalRepository repo) =>
+      InvestigateData.load(repo, widget.metricKey, want: requestedDay);
 
-  Future<void> _load() async {
-    final token = ++_loadToken;
-    final repo = repoOf(context);
-    if (repo == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    try {
-      final d =
-          await InvestigateData.load(repo, widget.metricKey, want: _day);
-      if (mounted && token == _loadToken) {
-        setState(() => (_d = d, _loading = false, _failed = false));
-      }
-    } catch (_) {
-      if (mounted && token == _loadToken) {
-        setState(() => (_loading = false, _failed = true));
-      }
-    }
-  }
-
-  void _goDay(String day) {
-    setState(() {
-      _day = day;
-      _loading = true;
-      _failed = false;
-    });
-    _load();
-  }
+  // A dated day with no figures: every panel and the provenance table mount.
+  @override
+  InvestigateData shape(InvestigateData? last) =>
+      InvestigateData(day: todayLabel());
 
   @override
-  Widget build(BuildContext c) {
+  Widget detail(BuildContext c, InvestigateData? value) {
     final l = AppLocalizations.of(c);
     final spec = specOf(widget.metricKey);
-    final d = _d ?? const InvestigateData();
     final hrvish = widget.metricKey == 'hrv';
 
     return detailScaffold(
@@ -329,28 +298,22 @@ class _InvestigateState extends State<Investigate> {
       uiText(context, spec.title),
       sub: l?.investigateNerdStatsLabel ?? 'NERD STATS',
       [
-        ...dayNavRow(_day ?? d.day, d.days, _goDay),
-        if (_loading) ...[
-        const SizedBox(height: S.x8),
-        const Center(child: CircularProgressIndicator()),
-      ] else if (_failed) ...[
+        ...dayNavRow(requestedDay, model.last?.days ?? const [], showDay),
+      if (Shown.failed(c, model.key)) ...[
         const SizedBox(height: S.x2),
         StatusCard(
-          (_day ?? d.day) == null
+          (requestedDay) == null
               ? (l?.wellnessLoadFailedTitle ?? 'This could not be read')
-              : (l?.homeDayLoadFailedTitle(prettyDay(_day ?? d.day, l)) ??
-                  '${prettyDay(_day ?? d.day, l)} could not be read'),
+              : (l?.homeDayLoadFailedTitle(prettyDay(requestedDay, l)) ??
+                  '${prettyDay(requestedDay, l)} could not be read'),
           l?.homeLoadFailedBody ??
               'The stored day failed to load. Nothing was deleted — this is a '
                   'read that went wrong, not missing data.',
           fix: l?.homeTryAgain ?? 'Try again',
           icon: LucideIcons.databaseZap,
-          onFix: () {
-            setState(() => (_loading = true, _failed = false));
-            _load();
-          },
+          onFix: () => load(LoadCause.retry),
         ),
-      ] else ...[
+      ] else detailBody(c, (d) => [
           if (hrvish) ..._hrvPanels(c, d) else ..._genericPanels(c, spec, d),
           if (widget.metricKey == 'stress') ..._stressPanels(c, d),
           if (widget.metricKey == 'resp_rate') ..._restingBreathPanels(d),
@@ -368,14 +331,12 @@ class _InvestigateState extends State<Investigate> {
           if (d.windowStart != null)
             (l?.investigateSleepWindowLabel ?? 'Sleep window',
                 '${clockOfTs(d.windowStart)} – ${clockOfTs(d.windowEnd)}'),
-            // Asserted as "wrist optical · this device" for every day, including
-            // days that were read out of somebody else's export.
-          (l?.investigateSourceLabel ?? 'Source',
-              d.importedFrom == null
-                  ? (l?.investigateSourceOnDevice ??
-                      'Band records · derived on this phone')
-                  : (l?.investigateSourceImported(d.importedFrom!) ??
-                      'Imported · ${d.importedFrom}')),
+          // Only imported days say where they came from; the normal case is
+          // not worth a row.
+          if (d.importedFrom != null)
+            (l?.investigateSourceLabel ?? 'Source',
+                l?.investigateSourceImported(d.importedFrom!) ??
+                    'Imported · ${d.importedFrom}'),
           (l?.investigateAlgoVersionLabel ?? 'Algorithm version',
               d.algoVersion == null ? '—' : 'v${d.algoVersion}'),
         ]),
@@ -396,7 +357,7 @@ class _InvestigateState extends State<Investigate> {
         ],
           const SizedBox(height: S.x5),
           _method(c, spec),
-        ],
+        ]),
       ],
     );
   }
@@ -426,7 +387,7 @@ class _InvestigateState extends State<Investigate> {
             n(split['strap_counter'])),
         if (d.steps['counter_calibration'] case {'factor': final num f})
           (l?.investigateStrapCounterFactor ?? 'on-chip counter · phone factor',
-              '× ${f.toStringAsFixed(2)}'),
+              '× ${displayFixed(f, 2)}'),
         (l?.investigatePhonePedometer ?? 'phone · pedometer', n(split['phone'])),
         (l?.investigateDayTotal ?? 'day total', n(d.steps['value'])),
         (l?.investigateStrapChipReported ?? 'strap chip reported',
@@ -459,7 +420,7 @@ class _InvestigateState extends State<Investigate> {
 
     // A real minus sign, not a hyphen: acceleration capacity is negative by
     // definition and a hyphen in a numeric column reads as a dash.
-    String fx(num v, int dp) => v.toStringAsFixed(dp).replaceFirst('-', '\u2212');
+    String fx(num v, int dp) => displayFixed(v, dp).replaceFirst('-', '\u2212');
     String ms(Object? v) => v is num ? '${fx(v, 1)} ms' : '—';
     String ms2(Object? v) => v is num ? '${fx(v, 1)} ms\u00b2' : '—';
     String pct(Object? v) => v is num ? '${fx(v, 1)} %' : '—';
@@ -647,7 +608,7 @@ class _InvestigateState extends State<Investigate> {
     final t0 = (bins.first['t'] as num?)?.toDouble();
     final t1 = (bins[1]['t'] as num?)?.toDouble();
     final widthMin = (t0 == null || t1 == null) ? null : (t1 - t0) / 60;
-    String ms(Object? x) => x is num ? '${x.toStringAsFixed(1)} ms' : '—';
+    String ms(Object? x) => x is num ? '${displayFixed(x, 1)} ms' : '—';
     final ratio = v['last_over_first'];
 
     return [
@@ -661,7 +622,7 @@ class _InvestigateState extends State<Investigate> {
         // A ratio, printed as a ratio. No adjective, no direction word, no
         // colour: "1.32" is the fact and "recovered well" is not one.
         (l?.investigateLastThirdOverFirst ?? 'Last third ÷ first',
-            ratio is num ? ratio.toStringAsFixed(2) : '—'),
+            ratio is num ? displayFixed(ratio, 2) : '—'),
       ]),
     ];
   }
@@ -778,14 +739,14 @@ class _InvestigateState extends State<Investigate> {
         (l?.investigateStillStretchesOutsideSleep ??
             'Still stretches outside sleep', '${awake.length}'),
         (l?.investigateLowest ?? 'Lowest',
-            '${awake.first.toStringAsFixed(1)} br/min'),
+            '${displayFixed(awake.first, 1)} br/min'),
         // The next one up, so the lowest is readable as one of several rather
         // than as a lone reading. Not a median of the day — these windows are
         // the stillest slices of it, not a sample of it.
         (l?.investigateNextLowest ?? 'Next lowest',
-            '${awake[1].toStringAsFixed(1)} br/min'),
+            '${displayFixed(awake[1], 1)} br/min'),
         (l?.investigateHighestOfThem ?? 'Highest of them',
-            '${awake.last.toStringAsFixed(1)} br/min'),
+            '${displayFixed(awake.last, 1)} br/min'),
       ]),
       const SizedBox(height: S.x3),
       Surface(
@@ -844,7 +805,7 @@ class _InvestigateState extends State<Investigate> {
       if (qs is! List || qs.length < 3) return '—';
       final xs = [for (final e in qs) if (e is num) e];
       if (xs.length < 3) return '—';
-      return '${xs.map((e) => e.toStringAsFixed(dp)).join(' · ')} $unit';
+      return '${xs.map((e) => displayFixed(e, dp)).join(' · ')} $unit';
     }
 
     final hours = v['analyzed_hours'] as num?;
@@ -854,19 +815,19 @@ class _InvestigateState extends State<Investigate> {
         (l?.investigateCyclesCounted ?? 'Cycles counted',
             v['cycle_count'] == null ? '—' : thousands(v['cycle_count'] as num)),
         (l?.investigateObservedHoursAnalysed ?? 'Observed hours analysed',
-            hours == null ? '—' : '${hours.toStringAsFixed(2)} h'),
+            hours == null ? '—' : '${displayFixed(hours, 2)} h'),
         (l?.investigateCyclesPerObservedHour ?? 'Cycles per observed hour',
             v['cvhr_per_hour'] == null
                 ? '—'
-                : (v['cvhr_per_hour'] as num).toStringAsFixed(2)),
+                : displayFixed(v['cvhr_per_hour'] as num, 2)),
         (l?.investigateMeanCycleLength ?? 'Mean cycle length',
             v['mean_width_sec'] == null
                 ? '—'
-                : '${(v['mean_width_sec'] as num).toStringAsFixed(1)} s'),
+                : '${displayFixed(v['mean_width_sec'] as num, 1)} s'),
         (l?.investigateMeanDipDepth ?? 'Mean dip depth',
             v['mean_depth_ms'] == null
                 ? '—'
-                : '${(v['mean_depth_ms'] as num).toStringAsFixed(1)} ms'),
+                : '${displayFixed(v['mean_depth_ms'] as num, 1)} ms'),
         // p25 · p50 · p75 of the SAME per-cycle lists the means come from.
         (l?.investigateCycleLengthQuartiles ?? 'Cycle length, quartiles',
             q(v['width_quartiles_sec'], 's', 1)),
@@ -1050,7 +1011,7 @@ class _InvestigateState extends State<Investigate> {
         (l?.investigateSegmentationConfidence ?? 'Segmentation confidence',
             conf == null
                 ? (l?.investigateNotPublished ?? 'not published')
-                : conf.toStringAsFixed(2)),
+                : displayFixed(conf, 2)),
       ]),
     ];
   }
@@ -1126,7 +1087,7 @@ class _InvestigateState extends State<Investigate> {
             (s.length - 1));
     String n(double v) => v.abs() >= 100
         ? v.round().toString()
-        : v.toStringAsFixed(2);
+        : displayFixed(v, 2);
 
     return [
       MonoTable(l?.investigateSeries ?? 'Series', [

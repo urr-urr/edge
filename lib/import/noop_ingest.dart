@@ -75,13 +75,17 @@ class _Sec {
 /// is usable and closes out the previous date when time moves forward — then the
 /// per-channel setters, then [finish] at end of input.
 class NoopIngest {
-  NoopIngest(this._profile, this._engine, {this.onProgress});
+  /// [resetGeneration] is [ResetGate.generation] as the caller read it when
+  /// its import began; omitted, it is read now.
+  NoopIngest(this._profile, this._engine,
+      {this.onProgress, int? resetGeneration})
+      : _resetGen = resetGeneration ?? ResetGate.generation;
 
   /// A "delete everything" can run while an import carries on in the
   /// background after its screen is closed. Everything still buffered then
   /// belongs to the deleted store, so the import stops at its next write
   /// instead of banking it into the fresh one.
-  final int _resetGen = ResetGate.generation;
+  final int _resetGen;
   /// Fixed for the length of one import, so a long run cannot move it.
   final int _maxTs = noopMaxPlausibleTs();
 
@@ -92,6 +96,18 @@ class NoopIngest {
   }
 
   final Profile _profile;
+  // Label of the local day [_lblLo, _lblHi) (epoch s); misses fall back to localDateLabel.
+  int _lblLo = 0, _lblHi = 0;
+  String _lbl = '';
+  String _dateOf(int ts) {
+    if (ts >= _lblLo && ts < _lblHi) return _lbl;
+    final d = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+    _lbl = localDateLabel(ts);
+    _lblLo = DateTime(d.year, d.month, d.day).millisecondsSinceEpoch ~/ 1000;
+    _lblHi = DateTime(d.year, d.month, d.day + 1).millisecondsSinceEpoch ~/ 1000;
+    return _lbl;
+  }
+
   final DerivationEngine _engine;
   final void Function(int days)? onProgress;
 
@@ -154,7 +170,7 @@ class NoopIngest {
       implausibleRows++;
       return false;
     }
-    final date = localDateLabel(ts);
+    final date = _dateOf(ts);
     switch (decideRow(date, _curDate, _derived)) {
       case RowOrder.advance:
         final prev = _curDate;
@@ -235,7 +251,7 @@ class NoopIngest {
   /// the Substrate: it is a real count, not a 1 Hz signal to analyse.
   void stepCounter(int ts, int counter) {
     if (counter < 0) return;
-    (_stepsByDate[localDateLabel(ts)] ??= <int, int>{})[ts] = counter;
+    (_stepsByDate[_dateOf(ts)] ??= <int, int>{})[ts] = counter;
   }
 
   /// End of input: derive the last buffered date, bank any steps whose date
@@ -279,10 +295,11 @@ class NoopIngest {
         onDayKept: _kept, onDayFailed: _failed, resetGeneration: _resetGen);
     onProgress?.call(days);
     // Keep [date]'s samples as the prior evening for the NEXT date; drop older.
-    _secs.removeWhere((ts, _) => localDateLabel(ts) != date);
+    final keep = dayKeeper(date);
+    _secs.removeWhere((ts, _) => !keep(ts));
     var w = 0;
     for (var i = 0; i < _rrMs.length; i++) {
-      if (localDateLabel((_rrTs[i] / 1000).floor()) == date) {
+      if (keep((_rrTs[i] / 1000).floor())) {
         _rrTs[w] = _rrTs[i];
         _rrMs[w] = _rrMs[i];
         w++;
@@ -290,6 +307,22 @@ class NoopIngest {
     }
     _rrTs.length = w;
     _rrMs.length = w;
+  }
+
+  /// Whether an epoch second belongs to local [date]. Epoch bounds on a normal
+  /// 24 h day (no per-sample label formatting); a DST change next to the day can revisit
+  /// the date out of order, so those fall back to the label test.
+  static bool Function(int) dayKeeper(String date) {
+    final d = DateTime.parse(date);
+    final lo = DateTime(d.year, d.month, d.day).millisecondsSinceEpoch ~/ 1000;
+    final hi = DateTime(d.year, d.month, d.day + 1).millisecondsSinceEpoch ~/ 1000;
+    int off(int t) => DateTime.fromMillisecondsSinceEpoch(t * 1000).timeZoneOffset.inSeconds;
+    // Any offset change within a day of the bounds can revisit [date] (or its
+    // neighbour) out of order; use the label test there.
+    if (hi - lo != 86400 || off(lo - 86400) != off(lo) || off(hi + 86400) != off(lo)) {
+      return (ts) => localDateLabel(ts) == date;
+    }
+    return (ts) => ts >= lo && ts < hi;
   }
 
   /// True when [next] is the calendar day immediately after [prev]. Built

@@ -54,11 +54,7 @@ void main() {
         BandNotificationsView(enabled: true, onGrant: () => asked = true),
       );
       expect(find.text('Grant notification access'), findsOneWidget);
-      // The claim that has to be on the same card as the request — and it has
-      // to be the TRUE one. The relay keeps the package names locally, so
-      // "nothing is stored" was a promise the code did not keep.
-      expect(find.textContaining('stay on this phone'), findsOneWidget);
-      expect(find.textContaining('nothing leaves it'), findsOneWidget);
+      expect(find.textContaining('tell which app notified you'), findsOneWidget);
       await t.tap(find.text('Grant notification access'));
       expect(asked, isTrue);
     });
@@ -183,7 +179,9 @@ void main() {
         isConnected: () => true,
         quietNow: () async => true,
       );
-      relay.packages.add('com.whatsapp');
+      relay
+        ..debugEnabled = true
+        ..packages.add('com.whatsapp');
       relay.debugOnNotification(post('com.whatsapp'));
       await Future<void>.delayed(Duration.zero);
       expect(buzzes, 0);
@@ -200,7 +198,9 @@ void main() {
         isConnected: () => true,
         quietNow: () async => false,
       );
-      relay.packages.add('com.whatsapp');
+      relay
+        ..debugEnabled = true
+        ..packages.add('com.whatsapp');
       relay.debugOnNotification(post('com.whatsapp'));
       await Future<void>.delayed(Duration.zero);
       expect(buzzes, 1);
@@ -219,10 +219,31 @@ void main() {
         isConnected: () => true,
         quietNow: () => read.future,
       );
-      relay.packages.add('com.whatsapp');
+      relay
+        ..debugEnabled = true
+        ..packages.add('com.whatsapp');
       relay.debugOnNotification(post('com.whatsapp'));
       relay.packages.remove('com.whatsapp');
       read.complete(false);
+      await Future<void>.delayed(Duration.zero);
+      expect(buzzes, 0);
+    });
+
+    test('a post after the relay is switched off does not buzz', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues(const {});
+      var buzzes = 0;
+      final relay = NotificationRelay(
+        buzz: () async {
+          buzzes++;
+        },
+        isConnected: () => true,
+        quietNow: () async => false,
+      );
+      relay
+        ..debugEnabled = false
+        ..packages.add('com.whatsapp');
+      relay.debugOnNotification(post('com.whatsapp'));
       await Future<void>.delayed(Duration.zero);
       expect(buzzes, 0);
     });
@@ -245,7 +266,9 @@ void main() {
         },
         isConnected: () => true,
       );
-      relay.packages.add('com.whatsapp');
+      relay
+        ..debugEnabled = true
+        ..packages.add('com.whatsapp');
       relay.debugOnNotification(post('com.whatsapp'));
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(buzzes, 0);

@@ -21,6 +21,7 @@ import '../screens/metric_detail.dart' show detailScaffold;
 import '../ui2.dart';
 import 'guide.dart';
 import 'guide_catalogue.dart';
+import 'help_report_footer.dart';
 import 'guide_runner.dart';
 
 class HelpScreen extends StatefulWidget {
@@ -109,6 +110,11 @@ class _HelpScreenState extends State<HelpScreen> {
               ),
             ),
         ],
+      HelpReportFooter(
+        onHelp: widget.topic != null && !_showAll
+            ? () => setState(() => _showAll = true)
+            : null,
+      ),
     ]);
   }
 
@@ -138,7 +144,11 @@ class _HelpScreenState extends State<HelpScreen> {
       if (!context.mounted || selected == null) return;
     }
     final result = await runner.start(guide, band: selected);
-    if (result is GuideStartNoVariant && context.mounted) {
+    if (!context.mounted) return;
+    if (result is GuideStartBlocked || result is GuideStartNoShell) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l.guideCouldNotStart)));
+    }
+    if (result is GuideStartNoVariant) {
       final bands = result.reason.available.map((g) => g == BandGeneration.whoop4 ? 'WHOOP 4' : 'WHOOP 5').join(', ');
       showDialog<void>(context: context, builder: (_) => AlertDialog(
         key: HelpScreen.noVariantKey, content: Text(l.guideNoVariantBody(bands)),

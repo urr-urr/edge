@@ -316,7 +316,7 @@ void main() {
     test('the core lifts are named and searchable in the shipped languages',
         () {
       for (final e in exerciseLibrary.take(coreExerciseCount)) {
-        for (final code in ['de', 'es', 'fr']) {
+        for (final code in ['de', 'es', 'fr', 'it', 'pt']) {
           expect(e.localizedLabels[code], isNotEmpty,
               reason: '${e.key} has no $code name');
         }
@@ -326,6 +326,15 @@ void main() {
       expect(bench.matches('Bankdrücken', 'de'), isTrue);
       expect(bench.matches('soulevé', 'fr'), isFalse);
       expect(exerciseByKey('deadlift')!.matches('soulevé', 'fr'), isTrue);
+      expect(bench.labelFor('pt'), 'Supino reto');
+      expect(bench.matches('supino', 'pt'), isTrue);
+      // Accents are optional when searching.
+      expect(exerciseByKey('hanging_leg_raise')!.matches('elevacao', 'pt'),
+          isTrue);
+      expect(exerciseByKey('deadlift')!.matches('souleve', 'fr'), isTrue);
+      expect(searchFold('Elevação Pélvica'), 'elevacao pelvica');
+      // The same accents typed as separate combining marks.
+      expect(searchFold('Eleva\u0063\u0327a\u0303o'), 'elevacao');
     });
 
     test('the lifting catalogue excludes other workouts and mobility drills', () {
@@ -1596,6 +1605,47 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('intervals added to a run surface its rounds on the summary',
+        (tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 2600 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+
+      // A run (Arch.route) that opted into intervals: rounds are present on the
+      // result. They used to be computed but never shown, because the summary
+      // gated its rounds sections on Arch.interval.
+      final run = ActivityResult(
+        activityByName('Running')!,
+        start: _start,
+        duration: const Duration(minutes: 30),
+        avgHr: 150,
+        distanceKm: 6.2,
+        splits: const [
+          KmSplit(1, 300, avgHr: 150),
+          KmSplit(1, 305, avgHr: 158),
+        ],
+        rounds: const [
+          IntervalRound(45, 30, avgHr: 150),
+          IntervalRound(45, 30, avgHr: 162),
+          IntervalRound(45, 30, avgHr: 170),
+        ],
+      );
+      expect(archOf(run.activity), Arch.route);
+
+      await tester.pumpWidget(
+          _frame(ActivitySummary(run, weightKg: 72.4), Brightness.light, 1.0));
+      await tester.pumpAndSettle();
+
+      // A route session still has its Splits tab; the rounds table lives there
+      // alongside the splits.
+      await tester.tap(find.text('Splits'));
+      await tester.pumpAndSettle();
+      // The per-round table rendered: the third round's unique avg HR is shown.
+      expect(find.text('170'), findsOneWidget);
+      expect(find.text('162'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('MET calories always carry estimated confidence and the band',
         (tester) async {
       tester.view.physicalSize = const Size(390 * 3, 2200 * 3);
@@ -2101,6 +2151,64 @@ void main() {
       await tester.tap(find.bySemanticsLabel('Finish session'));
       await tester.pumpAndSettle();
       expect(handed!.strength.sets.first.rpe, isNull);
+    });
+
+    // B7: the app keeps no session under a minute with nothing typed in it.
+    // The finish says so instead of drawing a summary of a deleted row.
+    Future<void> finishShort(
+      WidgetTester tester, {
+      String? storedId,
+      bool dropped = false,
+    }) async {
+      tester.view.physicalSize = const Size(390 * 3, 2400 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _frame(
+          Scaffold(
+            body: Builder(
+              builder: (c) => TextButton(
+                onPressed: () => Navigator.of(c).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => liveFor(
+                      activityByName('volleyball')!,
+                      host: ActivityHost(
+                        onFinish: (d) async =>
+                            d.copyWith(sessionId: storedId, dropped: dropped),
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('Start'),
+              ),
+            ),
+          ),
+          Brightness.light,
+          1.0,
+        ),
+      );
+      await tester.tap(find.text('Start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Finish session'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a short session the app did not keep gets a notice, not a '
+        'summary', (tester) async {
+      await finishShort(tester, dropped: true);
+      expect(find.text('Too short to save'), findsOneWidget);
+      expect(find.byType(ActivitySummary), findsNothing);
+      expect(find.text('Start'), findsOneWidget, reason: 'back where it began');
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a short session the app kept still gets its summary', (
+      tester,
+    ) async {
+      await finishShort(tester, storedId: 'kept');
+      expect(find.text('Too short to save'), findsNothing);
+      expect(find.byType(ActivitySummary), findsOneWidget);
     });
 
     testWidgets(
@@ -2977,7 +3085,7 @@ void main() {
       expect(sets.single.loadKg, 40.0);
       expect(sets.single.reps, 8);
 
-      await tester.tap(find.text('Edit set'));
+      await tester.tap(find.textContaining('logged'));
       await tester.pumpAndSettle();
 
       final textFields = find.byType(TextField);
@@ -3061,50 +3169,35 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('retry save synchronizes edited strength sets',
+    testWidgets('a retry that lands as a drop says too short, not a summary',
         (tester) async {
-      tester.view.physicalSize = const Size(390 * 3, 2400 * 3);
+      tester.view.physicalSize = const Size(390 * 3, 2200 * 3);
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);
 
-      final initialSets = [
-        LoggedSet('bench_press', 8, loadKg: 50.0, at: DateTime.now()),
-      ];
-      final draft = _result(Arch.strength).copyWith(
-        strength: StrengthLog(initialSets),
-      );
-
-      ActivityResult? savedResult;
+      var attempts = 0;
+      final r = _result(Arch.route);
       await tester.pumpWidget(_frame(
-          ActivitySummary(draft, weightKg: 75.0, onRetrySave: () async {
-            savedResult = draft.copyWith(sessionId: 'sess-saved-1');
-            return savedResult!;
+          ActivitySummary(r, weightKg: 72.4, onRetrySave: () async {
+            attempts++;
+            if (attempts == 1) throw StateError('disk');
+            return r.copyWith(dropped: true);
           }),
           Brightness.light,
           1.0));
       await tester.pumpAndSettle();
-
       expect(find.text('This session is not saved yet'), findsOneWidget);
-
-      await tester.tap(find.text('Splits'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('50 kg × 8'));
-      await tester.pumpAndSettle();
-
-      final textFields = find.byType(TextField);
-      await tester.enterText(textFields.first, '55');
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Overview'));
-      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
+      expect(find.text('This session is not saved yet'), findsOneWidget,
+          reason: 'the first retry threw');
 
-      expect(find.text('This session is not saved yet'), findsNothing);
-      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      // The notice, not a summary of a session that is not stored. (The test
+      // frame has no route under the summary, so the pop has nowhere to go.)
+      expect(find.text('Too short to save'), findsOneWidget);
     });
 
     testWidgets('the picker lists every activity and searches by name',

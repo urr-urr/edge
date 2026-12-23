@@ -56,6 +56,10 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
   Map<String, JournalMetricValue> _values = const {};
   List<JournalFieldSpec> _habits = const [];
 
+  /// Whether there is any habit to manage: on a day none is due, [_habits] is
+  /// empty and there still is.
+  bool _hasHabits = false;
+
   /// The day a check-in made now is about: before the rollover hour that is
   /// yesterday.
   String get _checkInDay =>
@@ -152,12 +156,24 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
       setState(() {
         _values = {...values};
         // A habit is a custom field with a ceiling of one — the same rule the
-        // Wellness screen uses, so both list exactly the same habits. A
-        // retired one is gone from the day it was retired on; the days before
-        // still show it, so yesterday's tick can be filled in.
-        _habits = [
+        // Wellness screen uses. A retired one is gone from the day it was
+        // retired on; the days before still show it, so yesterday's tick can
+        // be filled in.
+        final asked = [
           for (final s in specs)
             if (s.custom && s.max == 1 && s.askedOn(day)) s,
+        ];
+        _hasHabits = asked.isNotEmpty;
+        // One set to Mon/Wed/Fri is not asked for on a Tuesday. Ticked all the
+        // same (the strip on the Habits tab allows it), it stays, so the tick
+        // can be taken back here too.
+        final date = DateTime.tryParse(day);
+        _habits = [
+          for (final s in asked)
+            if (date == null ||
+                s.scheduledOn(date) ||
+                (values[s.key]?.value ?? 0) >= 1)
+              s,
         ];
         _loading = false;
         _failed = false;
@@ -307,9 +323,9 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
                 Expanded(
                   child: _LinkButton(
                     icon: LucideIcons.listChecks,
-                    label: _habits.isEmpty
-                        ? tr(c, 'Add habits', 'Habits anlegen')
-                        : tr(c, 'Manage habits', 'Habits verwalten'),
+                    label: _hasHabits
+                        ? tr(c, 'Manage habits', 'Habits verwalten')
+                        : tr(c, 'Add habits', 'Habits anlegen'),
                     onTap: () async {
                       await Navigator.of(c).push(
                         MaterialPageRoute<void>(

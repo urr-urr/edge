@@ -22,6 +22,7 @@ import '../../gestures/device_action.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../ui2.dart';
+import '../guides/help_entry.dart';
 import 'profile.dart';
 
 class BandGestures extends StatelessWidget {
@@ -105,16 +106,18 @@ class BandGesturesView extends StatelessWidget {
                 if (noPhoneActions) ...[
                   const SizedBox(height: S.x5),
                   Section(
-                    l?.gesturesNoPhoneActionsTitle ?? 'Nothing on the phone?',
+                    l?.gesturesPhoneActionsUnavailableTitle ??
+                        'Phone actions unavailable',
                     Surface(
                       child: Text(
-                        l?.gesturesNoPhoneActionsBody ??
-                            'Ring my phone and flashlight are missing because the app could not reach the system to ask what’s allowed. Reopen the app and come back.',
+                        l?.gesturesPhoneActionsUnavailableBody ??
+                            'Actions that run on this phone are not available right now. Close and reopen the app to try again.',
                         style: F.body.copyWith(color: p.ink2, height: 1.4),
                       ),
                     ),
                   ),
                 ],
+                HelpReportFooter(onHelp: () => openHelp(c)),
               ],
             ),
           ),

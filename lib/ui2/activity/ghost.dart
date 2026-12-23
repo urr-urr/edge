@@ -22,7 +22,9 @@ import '../../gps/ghost_math.dart';
 import '../../gps/route_models.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart';
+import '../../state/units_controller.dart';
 import '../grammar.dart';
+import '../screens/detail_load.dart';
 import '../screens/home_screen.dart' show unitsOf;
 import '../skeleton/guide_plot.dart';
 import '../theme.dart';
@@ -55,8 +57,14 @@ typedef GhostRouteLoader = Future<List<RoutePoint>?> Function(String sessionId);
 
 /// "12 m", or "1.2 km" past a kilometre. Whole metres: a decimal metre is
 /// finer than the GPS can tell.
-String ghostGapText(double meters) {
+String ghostGapText(double meters, [UnitsController? u]) {
   final m = meters.abs();
+  if (u != null && u.isImperial) {
+    final ft = m / 0.3048;
+    return ft >= 528
+        ? '${(m / 1609.344).toStringAsFixed(1)} mi'
+        : '${ft.round()} ft';
+  }
   if (m >= 1000) return '${(m / 1000).toStringAsFixed(1)} km';
   return '${m.round()} m';
 }
@@ -93,8 +101,8 @@ String _refusalText(AppLocalizations? l, GhostRefusal r) => switch (r) {
 (Color, IconData) _look(GhostState s, [double? gapSec]) => switch (s) {
   GhostState.ahead => (C.green, LucideIcons.arrowUp),
   GhostState.behind => (C.orange, LucideIcons.arrowDown),
-  GhostState.finished when (gapSec ?? 0) < 0 => (C.orange, LucideIcons.arrowDown),
-  GhostState.finished when (gapSec ?? 0) == 0 => (C.blue, LucideIcons.equal),
+  GhostState.finished when (gapSec ?? 0) <= -1 => (C.orange, LucideIcons.arrowDown),
+  GhostState.finished when (gapSec ?? 0).abs() < 1 => (C.blue, LucideIcons.equal),
   GhostState.finished => (C.green, LucideIcons.arrowUp),
   GhostState.level => (C.blue, LucideIcons.equal),
   GhostState.offRoute => (C.indigo, LucideIcons.mapPinOff),
@@ -129,10 +137,72 @@ class GhostLive extends StatefulWidget {
   State<GhostLive> createState() => _GhostLiveState();
 }
 
-class _GhostLiveState extends State<GhostLive> {
-  late final Future<GhostTrack?> _track = _load();
+/// The live clock rebuilds every second. Only a different route or a retry
+/// starts another read, and only the newest can publish. The reads return
+/// stored values; locale and units only format them while drawing, so a
+/// change to either redraws without a read and keeps the live panel up.
+abstract class _GhostRead<W extends StatefulWidget, T> extends State<W> {
+  _GhostRead(String section) : model = DetailLoad<T>(section);
+  final DetailLoad<T> model;
+  String get identity;
+  Future<T> read();
 
-  Future<GhostTrack?> _load() async {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _bind();
+  }
+
+  @override
+  void didUpdateWidget(W old) {
+    super.didUpdateWidget(old);
+    _bind();
+  }
+
+  void _bind([LoadCause? cause]) {
+    final about = About.undated(model.key, [identity]);
+    final current = model.section(model.key);
+    if (cause == null && current?.about == about) return;
+    model.refresh(about,
+        cause ?? (current == null ? LoadCause.initial : LoadCause.dependencies),
+        read, (_) => about);
+  }
+
+  void retry() => _bind(LoadCause.retry);
+
+  /// The value the held placeholder is drawn from. Null draws each panel's
+  /// own card with nothing in it (the refusal card, which carries no time).
+  T? shape(T? last) => null;
+
+  // The value rides in a record so a read that found nothing (null) stays
+  // apart from no value at all.
+  Widget region(Widget Function(BuildContext, T?, bool) builder) =>
+      ShownScope(source: model, builder: (c) {
+        final failed = Shown.failed(c, model.key);
+        if (failed) return builder(c, null, true);
+        return detailRegion<(T?,)>(c, model.key,
+            value: Shown.waiting(c, model.key)
+                ? null
+                : (Shown.data<T>(c, model.key),),
+            shape: () => (shape(model.last),),
+            body: (v) => builder(c, v.$1, false));
+      });
+
+  @override
+  void dispose() {
+    model.dispose();
+    super.dispose();
+  }
+}
+
+class _GhostLiveState extends _GhostRead<GhostLive, GhostTrack?> {
+  _GhostLiveState() : super('ghost-track');
+
+  @override
+  String get identity => widget.ghostId;
+
+  @override
+  Future<GhostTrack?> read() async {
     final pts = await widget.loadRoute?.call(widget.ghostId);
     return pts == null ? null : GhostTrack.tryBuild(pts);
   }
@@ -141,34 +211,27 @@ class _GhostLiveState extends State<GhostLive> {
   Widget build(BuildContext c) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    return FutureBuilder<GhostTrack?>(
-      future: _track,
-      builder: (c, snap) {
-        if (snap.connectionState != ConnectionState.done) {
-          return _note(
-            p,
-            LucideIcons.ghost,
-            l?.ghostLoading ?? 'Loading your ghost',
-          );
-        }
-        final t = snap.data;
-        if (t == null) {
-          return _note(
-            p,
-            LucideIcons.triangleAlert,
-            l?.ghostLoadFailed ?? 'Could not load that ghost\'s route',
-          );
-        }
-        return GhostPanel(
-          track: t,
-          elapsedSec: widget.elapsedSec,
-          fix: widget.fix,
-          buzz: widget.buzz,
-          buzzOn: widget.buzzOn,
-          keep: widget.keep,
+    return region((c, t, failed) {
+      if (failed) return _GhostReadFailed(onRetry: retry);
+      if (t == null) {
+        // Held, the note's card stands in with no claim on it: the read has
+        // not said the route could not be loaded.
+        final held = Shown.placeholder(c, model.key);
+        return _note(
+          p,
+          held ? LucideIcons.route : LucideIcons.triangleAlert,
+          held ? '' : l?.ghostLoadFailed ?? 'Could not load that ghost\'s route',
         );
-      },
-    );
+      }
+      return GhostPanel(
+        track: t,
+        elapsedSec: widget.elapsedSec,
+        fix: widget.fix,
+        buzz: widget.buzz,
+        buzzOn: widget.buzzOn,
+        keep: widget.keep,
+      );
+    });
   }
 
   Widget _note(P p, IconData i, String s) => Surface(
@@ -179,6 +242,11 @@ class _GhostLiveState extends State<GhostLive> {
         Expanded(
           child: Text(s, style: F.body.copyWith(color: p.ink2)),
         ),
+        if (widget.loadRoute != null)
+          TextButton(
+            onPressed: retry,
+            child: Text(AppLocalizations.of(context)?.homeTryAgain ?? 'Try again'),
+          ),
       ],
     ),
   );
@@ -237,6 +305,10 @@ class _GhostPanelState extends State<GhostPanel> {
   GhostRace get _race => _k.race;
   GhostBuzzPolicy get _policy => _k.policy;
   final List<LatLng> _trail = [];
+  // the ghost's route never changes while the panel lives
+  late final List<LatLng> _ghostPts = [
+    for (final q in _thin(widget.track.pts)) LatLng(q.lat, q.lng),
+  ];
   late GhostReading _r;
   bool _wonHaptic = false;
 
@@ -291,17 +363,17 @@ class _GhostPanelState extends State<GhostPanel> {
       say(
         context,
         _r.gapM! > 0
-            ? (l?.ghostAhead(ghostGapText(_r.gapM!)) ??
-                  '${ghostGapText(_r.gapM!)} ahead')
-            : (l?.ghostBehind(ghostGapText(_r.gapM!)) ??
-                  '${ghostGapText(_r.gapM!)} behind'),
+            ? (l?.ghostAhead(ghostGapText(_r.gapM!, unitsOf(context))) ??
+                  '${ghostGapText(_r.gapM!, unitsOf(context))} ahead')
+            : (l?.ghostBehind(ghostGapText(_r.gapM!, unitsOf(context))) ??
+                  '${ghostGapText(_r.gapM!, unitsOf(context))} behind'),
       );
     }
     if (_r.state == GhostState.finished &&
         before != GhostState.finished &&
         !_wonHaptic) {
       _wonHaptic = true;
-      if ((_r.gapSec ?? 0) > 0) HapticFeedback.heavyImpact();
+      if ((_r.gapSec ?? 0) >= 1) HapticFeedback.heavyImpact();
     }
   }
 
@@ -344,17 +416,19 @@ class _GhostPanelState extends State<GhostPanel> {
         l?.ghostOffRoute ??
             'Not on the ghost\'s route, so there is no gap to show',
       GhostState.level => l?.ghostLevel ?? 'Level with your ghost',
-      GhostState.finished when (sec ?? 0) > 0 =>
+      GhostState.finished when (sec ?? 0) >= 1 =>
         l?.ghostWon(ghostTimeText(sec!)) ??
             'You beat your ghost by ${ghostTimeText(sec!)}',
-      GhostState.finished when (sec ?? 0) < 0 =>
+      GhostState.finished when (sec ?? 0) <= -1 =>
         l?.ghostLost(ghostTimeText(sec!)) ??
             'Your ghost won by ${ghostTimeText(sec!)}',
       GhostState.finished => l?.ghostTied ?? 'Dead level with your ghost',
       GhostState.ahead =>
-        l?.ghostAhead(ghostGapText(gap!)) ?? '${ghostGapText(gap!)} ahead',
+        l?.ghostAhead(ghostGapText(gap!, unitsOf(c))) ??
+            '${ghostGapText(gap!, unitsOf(c))} ahead',
       GhostState.behind =>
-        l?.ghostBehind(ghostGapText(gap!)) ?? '${ghostGapText(gap!)} behind',
+        l?.ghostBehind(ghostGapText(gap!, unitsOf(c))) ??
+            '${ghostGapText(gap!, unitsOf(c))} behind',
     };
     final bool big =
         r.state == GhostState.ahead ||
@@ -372,7 +446,7 @@ class _GhostPanelState extends State<GhostPanel> {
                     '${ghostTimeText(sec)} behind your ghost'))
         : null;
 
-    final won = r.state == GhostState.finished && (sec ?? 0) > 0;
+    final won = r.state == GhostState.finished && (sec ?? 0) >= 1;
     return Semantics(
       container: true,
       label: sub == null ? head : '$head. $sub',
@@ -432,7 +506,7 @@ class _GhostPanelState extends State<GhostPanel> {
                 ],
               ),
               const SizedBox(height: S.x4),
-              ClipRRect(
+              RepaintBoundary(child: ClipRRect(
                 borderRadius: R.rMd,
                 child: Container(
                   height: 128,
@@ -440,10 +514,7 @@ class _GhostPanelState extends State<GhostPanel> {
                   child: CustomPaint(
                     size: Size.infinite,
                     painter: _GhostMapPainter(
-                      ghost: [
-                        for (final q in _thin(widget.track.pts))
-                          LatLng(q.lat, q.lng),
-                      ],
+                      ghost: _ghostPts,
                       trail: List.of(_trail),
                       ghostNow: LatLng(r.ghostLat, r.ghostLng),
                       pathInk: p.ink3.withValues(alpha: .55),
@@ -453,7 +524,7 @@ class _GhostPanelState extends State<GhostPanel> {
                     ),
                   ),
                 ),
-              ),
+              )),
               const SizedBox(height: S.x2),
               Row(
                 children: [
@@ -622,8 +693,18 @@ class _GhostPicker extends StatefulWidget {
   State<_GhostPicker> createState() => _GhostPickerState();
 }
 
-class _GhostPickerState extends State<_GhostPicker> {
-  late Future<List<GhostCandidate>> _f = widget.load(widget.typeKey);
+class _GhostPickerState extends _GhostRead<_GhostPicker, List<GhostCandidate>> {
+  // The saved routes last listed: which routes exist, not a reading.
+  @override
+  List<GhostCandidate>? shape(List<GhostCandidate>? last) => last;
+
+  _GhostPickerState() : super('ghost-candidates');
+
+  @override
+  String get identity => widget.typeKey;
+
+  @override
+  Future<List<GhostCandidate>> read() => widget.load(widget.typeKey);
 
   @override
   Widget build(BuildContext c) {
@@ -655,55 +736,47 @@ class _GhostPickerState extends State<_GhostPicker> {
                 ),
                 const SizedBox(height: S.x3),
                 Flexible(
-                  child: FutureBuilder<List<GhostCandidate>>(
-                    future: _f,
-                    builder: (c, snap) {
-                      if (snap.connectionState != ConnectionState.done) {
-                        return const Padding(
-                          padding: EdgeInsets.all(S.x8),
-                          child: Center(child: CircularProgressIndicator()),
-                        );
-                      }
-                      final list = snap.data ?? const <GhostCandidate>[];
-                      return ListView(
-                        shrinkWrap: true,
-                        children: [
-                          if (snap.hasError)
-                            _tile(
-                              p,
-                              title:
-                                  l?.ghostReadFailed ??
-                                  'Could not read your saved routes. Tap to retry.',
-                              icon: LucideIcons.refreshCw,
-                              onTap: () => setState(() {
-                                _f = widget.load(widget.typeKey);
-                              }),
-                            )
-                          else if (list.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.all(S.x4),
-                              child: Text(
-                                l?.ghostPickerEmpty ??
-                                    'No earlier session of this activity has a '
-                                        'recorded route yet. Finish one with '
-                                        'location on, then come back.',
-                                style: F.body.copyWith(color: p.ink2),
-                              ),
+                  child: region((c, candidates, failed) {
+                    final list = candidates ?? const <GhostCandidate>[];
+                    return ListView(
+                      shrinkWrap: true,
+                      children: [
+                        if (failed)
+                          _tile(
+                            p,
+                            title:
+                                l?.ghostReadFailed ??
+                                'Could not read your saved routes. Tap to retry.',
+                            icon: LucideIcons.refreshCw,
+                            onTap: retry,
+                          )
+                        else if (list.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.all(S.x4),
+                            // Held, nothing has said there are no routes.
+                            child: Text(
+                              Shown.placeholder(c, model.key)
+                                  ? ''
+                                  : l?.ghostPickerEmpty ??
+                                  'No earlier session of this activity has a '
+                                      'recorded route yet. Finish one with '
+                                      'location on, then come back.',
+                              style: F.body.copyWith(color: p.ink2),
                             ),
-                          for (final g in list) _row(c, p, l, g),
-                          if (widget.selectedId != null)
-                            _tile(
-                              p,
-                              title: l?.ghostPickerNone ?? 'No ghost',
-                              icon: LucideIcons.x,
-                              onTap: () => Navigator.of(
-                                c,
-                              ).pop<GhostPick>((picked: null)),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
+                          ),
+                        for (final g in list) _row(c, p, l, g),
+                        if (widget.selectedId != null)
+                          _tile(
+                            p,
+                            title: l?.ghostPickerNone ?? 'No ghost',
+                            icon: LucideIcons.x,
+                            onTap: () => Navigator.of(
+                              c,
+                            ).pop<GhostPick>((picked: null)),
+                          ),
+                      ],
+                    );
+                  }),
                 ),
               ],
             ),
@@ -787,37 +860,36 @@ class GhostSummary extends StatefulWidget {
   State<GhostSummary> createState() => _GhostSummaryState();
 }
 
-class _GhostSummaryState extends State<GhostSummary> {
+class _GhostSummaryState extends _GhostRead<GhostSummary, GhostComparison?> {
+  _GhostSummaryState() : super('ghost-comparison');
+
   // Survives the card being unmounted by a tab switch: the comparison is not
   // re-read and the win haptic is not replayed.
   static final Map<String, Future<GhostComparison?>> _cache = {};
-  late final String _key = '${widget.sessionId}|${widget.ghostId}';
-  late Future<GhostComparison?> _f = _cache.putIfAbsent(_key, _load);
-
-  Future<GhostComparison?> _load() async {
-    final load = widget.loadRoute;
-    if (load == null) return null;
-    final you = await load(widget.sessionId);
-    final ghost = await load(widget.ghostId);
-    if (you == null || ghost == null) return null;
-    return compareRuns(you, ghost,
-        pausedMs: widget.pausedMs, startMs: widget.startMs);
-  }
+  @override
+  String get identity => '${widget.sessionId}|${widget.ghostId}';
 
   @override
-  Widget build(BuildContext c) => FutureBuilder<GhostComparison?>(
-    future: _f,
-    builder: (c, s) => s.connectionState != ConnectionState.done
-        ? const SizedBox.shrink()
-        : s.hasError
-        ? _GhostReadFailed(onRetry: () {
-            _cache.remove(_key);
-            setState(() {
-              _f = _cache.putIfAbsent(_key, _load);
-            });
-          })
-        : GhostSummaryCard(s.data, hapticKey: _key),
-  );
+  Future<GhostComparison?> read() => _cache.putIfAbsent(identity, () async {
+    final request = widget;
+    final load = request.loadRoute;
+    if (load == null) return null;
+    final you = await load(request.sessionId);
+    final ghost = await load(request.ghostId);
+    if (you == null || ghost == null) return null;
+    return compareRuns(you, ghost,
+        pausedMs: request.pausedMs, startMs: request.startMs);
+  });
+
+  @override
+  Widget build(BuildContext c) => region((c, comparison, failed) => failed
+      ? _GhostReadFailed(onRetry: () {
+          _cache.remove(identity);
+          retry();
+        })
+      : GhostSummaryCard(comparison,
+          hapticKey: identity,
+          held: comparison == null && Shown.placeholder(c, model.key)));
 }
 
 /// The result card. [comparison] null draws the refusal: never a time that
@@ -827,7 +899,10 @@ class GhostSummaryCard extends StatefulWidget {
 
   /// Set: the win haptic plays once per key for the life of the process.
   final String? hapticKey;
-  const GhostSummaryCard(this.comparison, {super.key, this.hapticKey});
+  /// The read is still out: draw the card with no verdict on it.
+  final bool held;
+  const GhostSummaryCard(this.comparison,
+      {super.key, this.hapticKey, this.held = false});
 
   @override
   State<GhostSummaryCard> createState() => _GhostSummaryCardState();
@@ -870,7 +945,19 @@ class _GhostSummaryCardState extends State<GhostSummaryCard> {
   @override
   void initState() {
     super.initState();
-    // The win moment: one firm tap, once, when the card first shows a win.
+    _winHaptic();
+  }
+
+  // A held read draws this card with no comparison and keeps the same State
+  // when the comparison arrives, so the win is checked then too.
+  @override
+  void didUpdateWidget(GhostSummaryCard old) {
+    super.didUpdateWidget(old);
+    if (old.comparison == null && widget.comparison != null) _winHaptic();
+  }
+
+  // The win moment: one firm tap, once, when the card first shows a win.
+  void _winHaptic() {
     if (widget.comparison?.won == true && widget.comparison!.finalGapSec >= 1) {
       final k = widget.hapticKey;
       if (k != null && !_hapticDone.add(k)) return;
@@ -892,9 +979,12 @@ class _GhostSummaryCardState extends State<GhostSummaryCard> {
             const SizedBox(width: S.x3),
             Expanded(
               child: Text(
-                l?.ghostNoCompare ??
-                    'Not compared: this was not the same route as the ghost, '
-                        'or too little of it was covered.',
+                // Held, the card stands in with no verdict on it.
+                widget.held
+                    ? ''
+                    : l?.ghostNoCompare ??
+                        'Not compared: this was not the same route as the '
+                            'ghost, or too little of it was covered.',
                 style: F.body.copyWith(color: p.ink2),
               ),
             ),
@@ -1021,8 +1111,12 @@ class _GhostSummaryCardState extends State<GhostSummaryCard> {
           child: Row(
             children: [
               SizedBox(
-                width: 56,
-                child: Text(label, style: F.cap.copyWith(color: p.ink2)),
+                width: MediaQuery.textScalerOf(c).clamp(maxScaleFactor: 1.5).scale(56),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(label, style: F.cap.copyWith(color: p.ink2)),
+                ),
               ),
               Expanded(
                 child: SizedBox(
@@ -1058,11 +1152,15 @@ class _GhostSummaryCardState extends State<GhostSummaryCard> {
                 ),
               ),
               SizedBox(
-                width: 64,
-                child: Text(
-                  txt,
-                  textAlign: TextAlign.end,
-                  style: F.cap.copyWith(color: p.on(accent)),
+                width: MediaQuery.textScalerOf(c).clamp(maxScaleFactor: 1.5).scale(64),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Text(
+                    txt,
+                    textAlign: TextAlign.end,
+                    style: F.cap.copyWith(color: p.on(accent)),
+                  ),
                 ),
               ),
             ],

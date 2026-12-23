@@ -14,16 +14,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../coach/coach_config.dart';
 import '../../data/db.dart';
 import '../../ecg/ecg_controller.dart';
 import '../../ecg/ecg_models.dart';
 import '../../ecg/ecg_waveform_buffer.dart';
+import '../../integrations/ecg_report.dart';
+import '../../integrations/report_style.dart' show reportClock;
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
-import '../../state/clock_format.dart' show formatClockOf;
+import '../../state/clock_format.dart' show formatClockOf, use24HourClock;
+import '../../sync/reset_gate.dart';
 import '../../theme/theme_switcher.dart' show themedRoute;
+import '../activity/share.dart' show shareOrigin;
 import '../ui2.dart';
 import 'coach.dart';
 import 'home_screen.dart' show go, pad;
@@ -147,10 +152,25 @@ class _EcgHomeScreenState extends State<EcgHomeScreen> {
   }
 
   Future<void> _openDetail(BuildContext c, String id) async {
-    final data = await EcgDetailData.load(id);
-    if (!c.mounted || data == null) return;
+    final EcgDetailData? data;
+    try {
+      data = await EcgDetailData.load(id);
+    } catch (_) {
+      if (!c.mounted) return;
+      ScaffoldMessenger.of(c).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(c)?.ecgOpenFailed ??
+                'Could not open this reading.',
+          ),
+        ),
+      );
+      return;
+    }
+    final d = data;
+    if (!c.mounted || d == null) return;
     await Navigator.of(c).push(
-      themedRoute((_) => EcgDetailScreen(data: data), name: 'EcgDetailScreen'),
+      themedRoute((_) => EcgDetailScreen(data: d), name: 'EcgDetailScreen'),
     );
     if (mounted) await _load();
   }
@@ -559,7 +579,7 @@ class EcgCaptureBody extends StatelessWidget {
             status,
             key: const ValueKey('ecg-status'),
             style: F.head.copyWith(
-              color: s.phase == EcgCapturePhase.contactLost ? C.orange : p.ink,
+              color: s.phase == EcgCapturePhase.contactLost ? p.on(C.orange) : p.ink,
             ),
           ),
           if (measuring) ...[
@@ -828,8 +848,98 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
     );
   }
 
+  bool _sharing = false;
+
+  /// Readings with a share in progress, across screens: backing out and
+  /// reopening a reading must not start a second write to the same file.
+  static final _sharingIds = <String>{};
+
+  /// Readings being deleted, across screens: a share must not start while the
+  /// delete removes the reading and its report file.
+  static final _deletingIds = <String>{};
+
+  /// The reading as a PDF, handed to the share sheet. Read again from the
+  /// database first, so a reading deleted meanwhile is never shared. The
+  /// report is in English, like the health summary for a doctor.
+  Future<void> _share(BuildContext c) async {
+    final id = widget.data.reading.id;
+    if (_sharing || _deletingIds.contains(id) || !_sharingIds.add(id)) return;
+    setState(() => _sharing = true);
+    final origin = shareOrigin(c);
+    final messenger = ScaffoldMessenger.of(c);
+    final failed = AppLocalizations.of(c)?.healthReportFailed ??
+        'Could not build the report. Try again.';
+    // Read before the load: a reset at any point from here to the share
+    // sheet refuses, and the reading is never handed on once deleted.
+    final gen = ResetGate.generation;
+    try {
+      final fresh = await EcgDetailData.load(widget.data.reading.id);
+      if (fresh == null) throw StateError('The reading is no longer stored.');
+      final r = fresh.reading;
+      final f = await writeEcgReport(EcgReportData(
+        reading: r,
+        packets: fresh.packets,
+        categoryLabel: ecgCategoryLabel(null, r.category),
+        wristLabel: _wristLabel(null, r.wrist),
+        reasons: r.status == EcgReadingStatus.inconclusive ||
+                r.category == EcgCategory.unreadable
+            ? ecgReasonLabels(null, r.unreadableMask)
+            : const [],
+        generated: DateTime.now(),
+        context: await loadEcgReportContext(r),
+        // The app's 12/24-hour choice, with English AM/PM like the rest of
+        // the report.
+        clock: (t) => reportClock(t, use24h: use24HourClock),
+      ), resetGeneration: gen);
+      // Look the reading up first, then check the gate: a reset can begin
+      // while the lookup waits.
+      final stillStored = await LocalDb.ecgReading(r.id) != null;
+      if (!stillStored || ResetGate.changedSince(gen)) {
+        try {
+          await f.delete();
+        } catch (_) {}
+        return; // reset or deleted meanwhile: do not hand the record on
+      }
+      await Share.shareXFiles([XFile(f.path, mimeType: 'application/pdf')],
+          subject: 'ECG reading', sharePositionOrigin: origin);
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(content: Text(failed)));
+    } finally {
+      _sharingIds.remove(id);
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
+
   Future<void> _delete(BuildContext c) async {
-    await LocalDb.deleteEcgReading(widget.data.reading.id);
+    if (_sharingIds.contains(widget.data.reading.id)) return;
+    final l = AppLocalizations.of(c);
+    final ok = await showDialog<bool>(
+      context: c,
+      builder: (dc) => AlertDialog(
+        title: Text(l?.ecgDelete ?? 'Delete reading'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dc).pop(false),
+            child: Text(l?.ecgCancel ?? 'Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dc).pop(true),
+            child: Text(l?.ecgDelete ?? 'Delete reading'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !c.mounted) return;
+    // A share may have started while the dialog was open. From here on a
+    // share is refused until the reading and its report are gone.
+    final id = widget.data.reading.id;
+    if (_sharingIds.contains(id) || !_deletingIds.add(id)) return;
+    try {
+      await LocalDb.deleteEcgReading(id);
+      await deleteEcgReportsFor(widget.data.reading);
+    } finally {
+      _deletingIds.remove(id);
+    }
     if (c.mounted) Navigator.of(c).pop();
   }
 
@@ -920,7 +1030,9 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
                               child: Icon(
                                 LucideIcons.zoomOut,
                                 size: 20,
-                                color: p.ink2,
+                                color: _scale > 0
+                                    ? p.ink2
+                                    : p.ink3.withValues(alpha: .4),
                               ),
                             ),
                             const SizedBox(width: S.x3),
@@ -932,7 +1044,9 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
                               child: Icon(
                                 LucideIcons.zoomIn,
                                 size: 20,
-                                color: p.ink2,
+                                color: _scale < _scales.length - 1
+                                    ? p.ink2
+                                    : p.ink3.withValues(alpha: .4),
                               ),
                             ),
                           ],
@@ -940,7 +1054,12 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
                         const SizedBox(height: S.x2),
                         SizedBox(
                           height: 180,
-                          child: SingleChildScrollView(
+                          child: Semantics(
+                            image: true,
+                            label:
+                                '${l?.ecgSampleNote(r.sampleCount, kEcgSampleRateHz) ?? '${r.sampleCount} samples at $kEcgSampleRateHz Hz'} '
+                                '${l?.ecgMissingSegments ?? 'Missing segments'}: ${r.missingSegments}',
+                            child: SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             child: RepaintBoundary(
                               child: CustomPaint(
@@ -957,6 +1076,7 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
                                 ),
                               ),
                             ),
+                          ),
                           ),
                         ),
                         const SizedBox(height: S.x2),
@@ -1001,9 +1121,18 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
             ),
           ),
           const SizedBox(height: S.x4),
+          BigButton(
+            l?.ecgShareReport ?? 'Share as PDF for your doctor',
+            icon: LucideIcons.fileText,
+            color: C.blue,
+            soft: true,
+            busy: _sharing,
+            onTap: _sharing ? null : () => _share(c),
+          ),
+          const SizedBox(height: S.x4),
           ActionCard(
             l?.ecgAnalyzeNow ?? 'Analyze now',
-            l?.ecgBandReported ?? 'Band-reported result',
+            l?.ecgAnalyzeSub ?? 'Your coach reads the waveform.',
             l?.ecgAnalyzeNow ?? 'Analyze now',
             LucideIcons.sparkles,
             kCoachAccent,
@@ -1012,13 +1141,15 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
           const SizedBox(height: S.x4),
           Pressable(
             semanticLabel: l?.ecgDelete ?? 'Delete reading',
-            onTap: () => _delete(c),
+            // Not while this reading is being shared: the PDF would leave
+            // after the reading is gone.
+            onTap: _sharing ? null : () => _delete(c),
             child: Padding(
               padding: const EdgeInsets.all(S.x3),
               child: Text(
                 l?.ecgDelete ?? 'Delete reading',
                 textAlign: TextAlign.center,
-                style: F.body.copyWith(color: C.red),
+                style: F.body.copyWith(color: p.on(C.red)),
               ),
             ),
           ),

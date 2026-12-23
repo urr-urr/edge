@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../../l10n/date_text.dart';
 import '../../l10n/display_text.dart';
 // HEART-RATE ZONES — the ceiling, the two anchors, and (only sometimes) the
@@ -27,12 +29,12 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
-import '../../compute/hr_max.dart' show validManualZoneBounds;
+import '../../compute/hr_max.dart' show kHrHardCeilBpm, validManualZoneBounds;
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../../state/app_state.dart';
-import '../screens/home_screen.dart' show repoOf;
+import '../screens/detail_load.dart';
 import '../screens/journal_compose.dart' show OsTextField;
 import '../screens/metric_detail.dart' show detailScaffold;
 import '../ui2.dart';
@@ -168,46 +170,22 @@ class ZonesDetail extends StatefulWidget {
   State<ZonesDetail> createState() => _ZonesDetailState();
 }
 
-class _ZonesDetailState extends State<ZonesDetail> {
-  ZonesData? _d;
-  bool _loading = true;
-
-  /// The last read threw. A failed read is NOT "No zones yet": rendering it as
-  /// the empty state also invented an age (`d.age` null from the placeholder)
-  /// and told a user who HAD set one to go and set it.
-  bool _failed = false;
+class _ZonesDetailState extends DetailState<ZonesDetail, ZonesData> {
+  _ZonesDetailState() : super('zones');
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.data != null) {
-      _d = widget.data;
-      _loading = false;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-  }
-
-  Future<void> _load() async {
-    final repo = repoOf(context);
-    if (repo == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    try {
-      final d = await ZonesData.load(repo);
-      if (mounted) setState(() => (_d = d, _loading = false, _failed = false));
-    } catch (_) {
-      if (mounted) setState(() => (_loading = false, _failed = true));
-    }
-  }
+  ZonesData? get handed => widget.data;
+  @override
+  Future<ZonesData> read(LocalRepository repo) =>
+      ZonesData.load(repo);
 
   /// Five ascending bpm thresholds, one per zone's lower edge — an override
   /// that beats the computed karvonen/observed/tanaka set outright (see
   /// [manualZoneBoundsFromProfile]). Leaving all five fields blank clears it
   /// and falls straight back to the computed default; it is never discarded
   /// silently, only when the user asks for the computed set back.
-  Future<void> _editManualZones(BuildContext c, ZonesData d) async {
+  Future<void> _editManualZones(BuildContext c, ZonesData d,
+      {List<String>? seed}) async {
     final app = c.read<AppState>();
     final current = (app.user?['hr_zone_bounds'] as List?)
         ?.map((v) => (v as num).round())
@@ -218,9 +196,10 @@ class _ZonesDetailState extends State<ZonesDetail> {
     final ctrls = [
       for (var i = 0; i < 5; i++)
         TextEditingController(
-            text: current != null && current.length == 5
-                ? '${current[i]}'
-                : ''),
+            text: seed?[i] ??
+                (current != null && current.length == 5
+                    ? '${current[i]}'
+                    : '')),
     ];
     final l = AppLocalizations.of(c);
     final saved = await showModalBottomSheet<bool>(
@@ -236,7 +215,9 @@ class _ZonesDetailState extends State<ZonesDetail> {
             left: S.x5,
             right: S.x5,
             top: S.x5,
-            bottom: MediaQuery.of(s).viewInsets.bottom + S.x5),
+            bottom: S.x5 +
+                math.max(MediaQuery.of(s).viewInsets.bottom,
+                    MediaQuery.of(s).viewPadding.bottom)),
         // Five fields plus the number pad outgrow a phone screen, which hid
         // Save under the keyboard.
         child: SingleChildScrollView(
@@ -283,14 +264,25 @@ class _ZonesDetailState extends State<ZonesDetail> {
     ];
     if (bad.isNotEmpty) {
       sayUnreadable(c, bad);
-      return;
+      return _editManualZones(c, d, seed: [for (final x in ctrls) x.text]);
     }
+    // A refused prefs write rethrows from updateProfile; say so and put the
+    // typed numbers back instead of losing them.
+    Future<void> save(Object? bounds) async {
+      try {
+        await app.updateProfile({'hr_zone_bounds': bounds});
+      } catch (_) {
+        if (!c.mounted) return;
+        ScaffoldMessenger.of(c).showSnackBar(SnackBar(
+          content: Text(l?.wellnessCouldNotSave ?? 'Could not save. Try again.'),
+        ));
+        return _editManualZones(c, d, seed: [for (final x in ctrls) x.text]);
+      }
+      if (mounted) await load(LoadCause.background);
+    }
+
     final allBlank = typed.every((t) => t.blank);
-    if (allBlank) {
-      await app.updateProfile({'hr_zone_bounds': null});
-      if (mounted) await _load();
-      return;
-    }
+    if (allBlank) return save(null);
     if (typed.any((t) => t.blank)) {
       if (mounted) {
         ScaffoldMessenger.of(c).showSnackBar(SnackBar(
@@ -299,33 +291,46 @@ class _ZonesDetailState extends State<ZonesDetail> {
                   'was saved.'),
         ));
       }
-      return;
+      if (!c.mounted) return;
+      return _editManualZones(c, d, seed: [for (final x in ctrls) x.text]);
     }
     final vals = [for (final t in typed) t.value!.round()];
     if (!validManualZoneBounds(vals)) {
       if (mounted) {
         ScaffoldMessenger.of(c).showSnackBar(SnackBar(
-          content: Text(l?.activityZonesMustAscend ??
+          content: Text(vals.last > kHrHardCeilBpm
+              ? (l?.activityZonesTooHigh ??
+                  "The top threshold can't be above $kHrHardCeilBpm bpm. "
+                      'Nothing was saved.')
+              : l?.activityZonesMustAscend ??
               'Each zone must start higher than the last, at 30 bpm or '
                   'above. Nothing was saved.'),
         ));
       }
-      return;
+      if (!c.mounted) return;
+      return _editManualZones(c, d, seed: [for (final x in ctrls) x.text]);
     }
-    await app.updateProfile({'hr_zone_bounds': vals});
-    if (mounted) await _load();
+    return save(vals);
   }
 
+  // A measured ceiling and five zone rows, so both cards mount. The bpm edges
+  // are placeholders; the 28-day bars stay unset because their lengths are
+  // decorations the mask keeps.
   @override
-  Widget build(BuildContext c) {
+  ZonesData shape(ZonesData? last) => ZonesData(
+    ceilingBpm: 0,
+    source: 'observed',
+    zones: [
+      for (var z = 1; z <= 5; z++) (zone: z, name: 'Zone $z', lo: 0, hi: 0),
+    ],
+  );
+
+  @override
+  Widget detail(BuildContext c, ZonesData? value) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    final d = _d ?? const ZonesData();
     return detailScaffold(c, l?.activityZonesTitle ?? 'Heart-rate zones', [
-      if (_loading && _d == null) ...[
-        const SizedBox(height: S.x8),
-        const Center(child: CircularProgressIndicator()),
-      ] else if (_failed && _d == null) ...[
+      if (Shown.failed(c, model.key)) ...[
         const SizedBox(height: S.x2),
         StatusCard(
           l?.wellnessLoadFailedTitle ?? 'This could not be read',
@@ -337,12 +342,9 @@ class _ZonesDetailState extends State<ZonesDetail> {
                   'read that went wrong, not missing data.',
           fix: l?.homeTryAgain ?? 'Try again',
           icon: LucideIcons.databaseZap,
-          onFix: () {
-            setState(() => (_loading = true, _failed = false));
-            _load();
-          },
+          onFix: () => load(LoadCause.retry),
         ),
-      ] else ...[
+      ] else detailBody(c, (d) => [
         _ceiling(p, l, d),
         Section(l?.activityZonesYourZonesSection ?? 'Your zones', _zones(p, l, d)),
         const SizedBox(height: S.x2),
@@ -360,7 +362,7 @@ class _ZonesDetailState extends State<ZonesDetail> {
           ),
         ),
         ..._distribution(p, l, d),
-      ],
+      ]),
     ]);
   }
 
@@ -422,7 +424,7 @@ class _ZonesDetailState extends State<ZonesDetail> {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text('$bpm', style: F.n34.copyWith(color: p.on(C.red))),
+              Figure('$bpm', style: F.n34.copyWith(color: p.on(C.red))),
               const SizedBox(width: S.x2),
               Text(l?.activityZonesBpmUnit ?? 'bpm',
                   style: F.body.copyWith(color: p.ink3)),
@@ -568,7 +570,7 @@ class _ZonesDetailState extends State<ZonesDetail> {
   // ── TS-05 — drawn only when both anchors were measured ─────────────────────
   List<Widget> _distribution(P p, AppLocalizations? l, ZonesData d) {
     final mins = d.distMinutes;
-    if (mins == null) {
+    if (mins == null || mins.fold<int>(0, (a, b) => a + b) <= 0) {
       // NOT a chart with a caveat. The absence IS the honest state, so it says
       // what would have to be true for the chart to mean anything.
       return [
@@ -594,8 +596,6 @@ class _ZonesDetailState extends State<ZonesDetail> {
         ),
       ];
     }
-    final total = mins.fold<int>(0, (a, b) => a + b);
-    if (total <= 0) return const [];
     return [
       Section(
         l?.activityZonesIntensitySection ?? 'Where your intensity went',

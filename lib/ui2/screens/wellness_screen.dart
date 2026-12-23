@@ -21,23 +21,30 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../data/db.dart';
 import 'package:intl/intl.dart';
 
 import '../../data/day_label.dart';
+import '../../data/habit_schedule.dart';
 import '../../data/journal_fields.dart';
+import '../../data/local_repository.dart';
 import '../../data/med_store.dart';
+import '../../l10n/decimal_text.dart' show displayFixed;
 import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart' show displayDay;
 import '../../models/metric.dart' show whyFromNote;
+import '../../notify/habit_reminders.dart';
 import '../../state/app_state.dart';
 import '../../state/vitals_only.dart';
 import '../../state/prefs.dart';
 import '../../stress/breath_phases.dart';
 import '../ui2.dart';
 import 'action_effects.dart';
+import 'detail_load.dart';
 import 'calm_breathing.dart';
+import 'focus_timer.dart';
 import 'driver_breakdown.dart';
 import 'cycle_screen.dart';
 import 'home_screen.dart'
@@ -50,6 +57,7 @@ import 'home_screen.dart'
         staleReasonOf,
         syncOf,
         weekdayShortName;
+import '../profile/profile.dart' show OnOffSwitch, SetRow;
 import 'journal_compose.dart';
 import 'start_card.dart';
 import 'metric_detail.dart' show DayNav, MetricDetail, detailScaffold;
@@ -91,6 +99,7 @@ class WellnessScreen extends StatefulWidget {
   /// display labels are localized in `build`.
   static const tabs = ['Mind', 'Recovery', 'Habits', 'Medication', 'Cycle'];
 
+  static const int habitsTab = 2;
   static const int medsTab = 3;
 
   @override
@@ -110,6 +119,29 @@ Map<String, Map<String, JournalMetricValue>> habitWindow(
         if (e.key.compareTo(since) >= 0 && e.key.compareTo(until) <= 0)
           e.key: e.value,
     };
+
+// Fork: [logDate] is the day Mind and Habits show, picked or the log day, and
+// [fields] what is asked on it. [habits] are the ones still asked for,
+// [windowEnd] the last day of their strip, [retired] the ones the user ended,
+// with the days each was done on.
+typedef _WellnessData = ({
+  String logDate,
+  String windowEnd,
+  List<JournalFieldSpec> habits,
+  List<JournalFieldSpec> retired,
+  Map<String, int> retiredDays,
+  Map<String, dynamic> stress,
+  Map<String, dynamic> heart,
+  Map<String, dynamic> insights,
+  List<DriverFacts> drivers,
+  Map<String, JournalMetricValue> todayFields,
+  List<JournalFieldSpec> fields,
+  Map<String, Map<String, JournalMetricValue>> habitHistory,
+  List<Map<String, dynamic>> breathing,
+  List<MedDef> meds,
+  List<MedSlot> slots,
+  ({int taken, int of}) adherence,
+});
 
 class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   int _tab = 0;
@@ -145,53 +177,19 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   }
 
   void _pickDay(String day) {
-    setState(() => _pickedDay = day == _logDate ? null : day);
-    // build's stale-day check sees [_fieldsDate] != [_jDay] and reloads once;
-    // a failed tab skips that check, so it is asked here.
-    if (_failed) _load();
+    _pickedDay = day == _logDate ? null : day;
+    _load(LoadCause.day);
   }
 
-  bool _loading = true;
-
-  /// The last read threw. Shown as a retryable card rather than a spinner.
-  bool _failed = false;
+  late final _model = DetailLoad<_WellnessData>(
+      widget.sleepPlanOnly ? 'sleep_plan' : 'wellness');
 
   /// One journal write at a time. `putJournalMetrics` deletes the day and
   /// re-inserts it, so two quick taps both read the same day and the second
   /// erased the first.
   bool _writingField = false;
 
-  Map<String, dynamic> _stress = const {};
-
-  /// The day's heart bundle: Vitals only's overnight HRV, in the stress
-  /// score's place.
-  Map<String, dynamic> _heart = const {};
-  Map<String, dynamic> _insights = const {};
-
-  /// The four readiness inputs, each already carrying its reading, this user's
-  /// own centre and spread, the signed contribution and the MDC gate. Assembled
-  /// by [driverFacts] from three stored things; nothing here computes.
-  List<DriverFacts> _drivers = const [];
-  Map<String, JournalMetricValue> _todayFields = {};
-
-  /// The log day [_todayFields] was read for. A ROLLOVER change (or the clock
-  /// passing it) while this tab stays mounted moves [_logDate] away from it.
-  /// Fork: the day read, [_jDay] — a picked day stays put.
-  String? _fieldsDate;
-
-  /// Fork: the last day of the habit strip's window as last read.
-  String? _windowEnd;
-  List<JournalFieldSpec> _habits = const [];
-
-  /// Fork: habits no longer asked for, and on how many days each was done.
-  List<JournalFieldSpec> _retired = const [];
-  Map<String, int> _retiredDays = const {};
-  List<JournalFieldSpec> _fields = const [];
-  Map<String, Map<String, JournalMetricValue>> _habitHistory = const {};
-  List<Map<String, dynamic>> _breathing = const [];
-  List<MedDef> _meds = const [];
-  List<MedSlot> _slots = const [];
-  ({int taken, int of}) _adherence = (taken: 0, of: 0);
+  Map<String, int> _habitReminders = const {};
 
   @override
   void initState() {
@@ -202,7 +200,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     WellnessScreen.tabRequest.addListener(_onTabRequest);
     VitalsOnlyMode.instance.addListener(_onNoScores);
     journalFieldsRevision.addListener(_onJournal);
-    _load();
+    _load(LoadCause.initial);
   }
 
   /// Fork: a tick set on Today's check-in card, in the journal or by the coach.
@@ -225,6 +223,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
 
   @override
   void dispose() {
+    _model.dispose();
     _boundary?.cancel();
     journalFieldsRevision.removeListener(_onJournal);
     WellnessScreen.tabRequest.removeListener(_onTabRequest);
@@ -242,29 +241,36 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   /// and the check-in are armed ahead of time and never look at the dose or
   /// the day when they fire — so a dose ticked at 07:56 still buzzed at 08:00
   /// until the next resume re-armed them.
-  Future<void> _wrote() async {
+  Future<void> _wrote({bool remind = false}) async {
     if (!mounted) return;
-    unawaited(context.read<AppState>().refreshAiReminders());
+    final app = context.read<AppState>();
+    // A time saved with "Remind me" on is the user asking to be reminded:
+    // the master switch follows it, or the choice would do nothing.
+    unawaited(remind
+        ? app.enableMedicationReminders()
+        : app.refreshAiReminders());
     await _load();
   }
 
-  Future<void> _load() async {
-    final t = beginRead(#wellness);
+  Future<RefreshOutcome> _load(
+      [LoadCause cause = LoadCause.background]) async {
+    if (!mounted) return const RefreshSuperseded();
     final app = context.read<AppState>();
     final repo = app.repo;
-    final logDate = _logDate; // one read of the clock for every log-day query
+    final now = DateTime.now();
+    final date = todayLabel(now);
     // Fork: the picked day, or the log day. Mind and the habit ticks read and
     // write it; the strip below still covers the last fortnight.
-    final day = _pickedDay ?? logDate;
-    // Ten reads, any of which can throw (a malformed med schedule row, a
-    // locked database mid-migration). Uncaught, `_loading` never cleared and
-    // the sleep plan under the Sleep tab spun forever with no way out.
-    try {
+    final day = _pickedDay ?? logDayLabel(now, Prefs.logDayRollover);
+    final about = About.day(_model.key, date, [day]);
+    return _model.refresh(about, cause, () async {
       final db = await LocalDb.instance;
 
       final meds = await MedDb.defs(db);
-      final doses = await MedDb.dosesForDay(db, _date);
-      final adherence = await MedDb.adherenceWindow(db, days: 7);
+      final doses = await MedDb.dosesForDay(db, date);
+      // The snapshot is dated by one instant: slots and adherence end on the
+      // same day as the doses read above.
+      var adherence = await MedDb.adherenceWindow(db, days: 7, now: now);
       final breathing = await app.breathingHistory(limit: 5);
 
       var stress = const <String, dynamic>{};
@@ -274,7 +280,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       var driverRows = const <DriverFacts>[];
       var specs = const <JournalFieldSpec>[];
       if (repo != null) {
-        stress = await repo.getDayStress(_date);
+        stress = await repo.getDayStress(date);
         insights = await repo.getInsights();
         // `readiness_glassbox.breakdown`, NOT `.drivers` — drivers is already
         // filtered to the inputs that cleared the smallest-worthwhile-change
@@ -285,7 +291,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         final bd = gb?['breakdown'];
         // The baselines block: centre, spread, delta and MDC per input. Written
         // on every derive since long before anything read it.
-        final heart = heartDay = await repo.getDayHeart(_date);
+        final heart = heartDay = await repo.getDayHeart(date);
         final charts = <String, Object?>{};
         for (final k in driverChartKeys) {
           charts[k] = await repo.getChart(k);
@@ -308,7 +314,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       // Fork: up to the newest day the stepper offers (the calendar day), so a
       // tick on any day it can pick — today's included before the 04:00
       // rollover — lands inside the strip. Upstream ends it on the log day.
-      final windowEnd = todayLabel();
+      final windowEnd = date;
       final since = dayLabelBefore(windowEnd, _habitDays - 1) ?? windowEnd;
       final history = await LocalDb.journalMetricsByDay(sinceDaysEpoch: since);
       // Fork: retired habits, listed apart with what they came to.
@@ -319,39 +325,57 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       final retiredDays =
           await LocalDb.journalFieldDoneDays([for (final s in retired) s.key]);
 
-      if (!stillNewest(#wellness, t)) return;
-      setState(() {
-        _meds = meds;
-        _slots = slotsForDay(meds, _date, doses, now: DateTime.now());
-        _adherence = adherence;
-        _breathing = breathing;
-        _stress = stress;
-        _heart = heartDay;
-        _insights = insights;
-        _drivers = driverRows;
-        _todayFields = {...fields};
-        _fieldsDate = day;
-        _windowEnd = windowEnd;
+      final doneNow = DateTime.now();
+      final medNow = todayLabel(doneNow) == date ? doneNow : now;
+      if (medNow.hour != now.hour || medNow.minute != now.minute) {
+        adherence = await MedDb.adherenceWindow(db, days: 7, now: medNow);
+      }
+
+      return (
+        logDate: day,
+        windowEnd: windowEnd,
         // A habit is a custom field with a ceiling of one — a per-day yes/no.
         // That is exactly what journal_field_def already stores, which is why
         // there is no habit table.
-        _habits = [
+        habits: [
           for (final s in specs)
             if (s.custom && s.max == 1 && s.retiredOn == null) s,
-        ];
-        _retired = retired;
-        _retiredDays = retiredDays;
-        _fields = [for (final s in specs) if (s.askedOn(day)) s];
-        _habitHistory = habitWindow(history, since, windowEnd);
-        _loading = false;
-        _failed = false;
-      });
-    } catch (_) {
-      if (stillNewest(#wellness, t)) {
-        setState(() => (_loading = false, _failed = true));
-      }
-    }
+        ],
+        retired: retired,
+        retiredDays: retiredDays,
+        meds: meds,
+        slots: slotsForDay(meds, date, doses, now: medNow),
+        adherence: adherence,
+        breathing: breathing,
+        stress: stress,
+        heart: heartDay,
+        insights: insights,
+        drivers: driverRows,
+        todayFields: fields,
+        fields: [for (final s in specs) if (s.askedOn(day)) s],
+        habitHistory: habitWindow(history, since, windowEnd),
+      );
+    }, (_) {
+      // Only the winning read refreshes reminders. Preferences need not
+      // hold up the rest of the tab.
+      unawaited(_loadHabitReminders());
+      return about;
+    });
   }
+
+  // Outside the data-loading gate too: a running timer must stay reachable
+  // (and stoppable) when an unrelated read fails.
+  Widget _focusCard(BuildContext c, AppLocalizations? l) => ActionCard(
+        l?.focusTimerTitle ?? 'Focus timer',
+        l?.focusTimerMeta ??
+            'Buzzes your band and sends a notification at about the end time. Android may delay it in battery saving.',
+        l?.focusTimerStart ?? 'Start',
+        LucideIcons.timer,
+        C.teal,
+        onTap: () => Navigator.of(c).push(
+          MaterialPageRoute<void>(builder: (_) => const FocusTimerScreen()),
+        ),
+      );
 
   Widget _loadFailed(AppLocalizations? l) => StatusCard(
         l?.wellnessLoadFailedTitle ?? 'This could not be read',
@@ -360,58 +384,73 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                 'a read that went wrong, not missing data.',
         fix: l?.homeTryAgain ?? 'Try again',
         icon: LucideIcons.databaseZap,
-        onFix: () {
-          setState(() => (_loading = true, _failed = false));
-          _load();
-        },
+        onFix: () => _load(LoadCause.retry),
       );
 
-  bool _staleQueued = false;
   Timer? _boundary;
   int _boundaryFor = -1;
 
-  /// One-shot timer for the next log-day boundary so an idle tab reloads
-  /// when the day turns instead of waiting for the first edit.
+  /// Medication follows midnight even when habits roll over later.
   void _armBoundary(int rolloverMin) {
     _boundary?.cancel();
     final now = DateTime.now();
     var at = DateTime(now.year, now.month, now.day, 0, rolloverMin);
     if (!at.isAfter(now)) at = DateTime(now.year, now.month, now.day + 1, 0, rolloverMin);
+    final midnight = DateTime(now.year, now.month, now.day + 1);
+    if (midnight.isBefore(at)) at = midnight;
     _boundary = Timer(at.difference(now), () {
       if (!mounted) return;
       _boundaryFor = -1;
-      _load();
+      _load(LoadCause.timer);
       setState(() {});
     });
   }
 
   @override
   Widget build(BuildContext c) {
-    final l = AppLocalizations.of(c);
-    // Rebuilds when the rollover setting moves; a kept-alive tab then re-reads
-    // for the new log day instead of showing the old one.
     final rollover = c.select<AppState, int>((_) => Prefs.logDayRollover);
     if (rollover != _boundaryFor) {
       _boundaryFor = rollover;
       _armBoundary(rollover);
     }
-    // Fork: also when the calendar day moved past the strip's window (the
-    // stepper's newest day is the calendar day, and it turns at midnight).
-    if (!_loading && !_failed && !_staleQueued &&
-        _fieldsDate != null &&
-        (_fieldsDate != _jDay ||
-            (_windowEnd != null && _windowEnd != todayLabel()))) {
-      _staleQueued = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _staleQueued = false;
-        if (mounted) _load();
-      });
+    final active = _model.section(_model.key);
+    if (active?.about != About.day(_model.key, _date, [_jDay])) {
+      _load(LoadCause.dependencies);
     }
+    return ShownScope(source: _model, builder: _build);
+  }
+
+  // The tab's cards with nothing logged. Today's fields and medicines keep
+  // their definitions from the last value (structure the wearer set up, not
+  // readings); every reading, log and adherence count is empty.
+  _WellnessData _shape() => (
+    logDate: _jDay,
+    windowEnd: _date,
+    habits: _model.last?.habits ?? const [],
+    retired: const [],
+    retiredDays: const {},
+    stress: const {},
+    heart: const {},
+    insights: const {},
+    drivers: const [],
+    todayFields: const {},
+    fields: _model.last?.fields ?? const [],
+    habitHistory: const {},
+    breathing: const [],
+    meds: _model.last?.meds ?? const [],
+    slots: const [],
+    adherence: (taken: 0, of: 0),
+  );
+
+  Widget _build(BuildContext c) {
+    final l = AppLocalizations.of(c);
+    final data = Shown.data<_WellnessData>(c, _model.key);
+    final failed = Shown.failed(c, _model.key);
     if (widget.sleepPlanOnly) {
-      if (_loading) return const Center(child: CircularProgressIndicator());
-      return _failed ? _loadFailed(l) : _recovery(c);
+      return failed ? _loadFailed(l) : detailRegion<_WellnessData>(c,
+          _model.key, value: data, shape: _shape,
+          body: (data) => _recovery(c, data));
     }
-    final last = _breathing.isEmpty ? null : _breathing.first;
     // `select`, not `watch`: AppState ticks at ~1 Hz during a live session and
     // this screen only cares about the one bool.
     final showCycle =
@@ -444,80 +483,103 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           Expanded(child: ListView(
       padding: const EdgeInsets.fromLTRB(0, 0, 0, S.x16),
       children: [
-        for (final w in <Widget>[
-          SubTabs([for (final i in visible) labels[i]], visible.indexOf(tab),
-              (i) => setState(() => _tab = visible[i]),
-              color: C.domMind),
-          const SizedBox(height: S.x5),
-          // Mind and Habits are a record of a DAY, and the day is not always
-          // today: a habit done last night gets ticked this morning.
-          if (tab == 0 || tab == 2) ...[
-            DayNav(day: _jDay, days: _journalDays, onDay: _pickDay),
-            const SizedBox(height: S.x4),
-          ],
-          if (_loading)
-            const Center(child: CircularProgressIndicator())
-          else if (_failed)
-            _loadFailed(l)
-          else ...[
-            // Mind is the only tab here with something to START. The other
-            // four are logs and reviews, and a "begin" card over a medication
-            // list would be an invitation to nothing.
-            if (tab == 0) ...[
-              StartCard(
-                label: l?.wellnessStartASitting ?? 'START A SITTING',
-                // What the picker actually offers. Three, not the number of
-                // things on this tab.
-                count: kBreathPatterns.length,
-                noun: l?.wellnessExercisesNoun ?? 'exercises',
-                sub: last == null
-                    ? (l?.wellnessPickOneAndGo ?? 'Pick one and go')
-                    : (l?.wellnessLastMinutes(
-                            (_reading(last['seconds']) ?? 0) ~/ 60) ??
-                        'Last: ${(_reading(last['seconds']) ?? 0) ~/ 60} min'),
-                asset: 'mascot_wellness.png',
-                accent: C.domMind,
-                deep: C.teal,
-                // Sized so the CHARACTER matches Workout's, not the frame.
-                // Two corrections got us here: the asset carried ~30%
-                // transparent padding (cropped away), and what is left still
-                // has a soft halo above the head, so the figure is 87% of the
-                // frame height where the workout mascot is 100% of its own.
-                // 145 x 0.87 puts the character at ~126, the same as Workout.
-                // Not cropped tighter than this on purpose — the halo is nearly
-                // opaque, so trimming it slices a hard arc through the artwork.
-                // The 118 here was originally compensating for
-                // ~30% transparent padding baked into the asset, which made
-                // the art render a third smaller than the workout one at the
-                // same height. The asset is cropped to its own alpha bounds,
-                // so the height is the art's height and the two mascots read
-                // as the same size. Still slightly wider than tall (1.03 vs
-                // 0.93), and at 126 that is 130 px — narrower than the padded
-                // asset was, so the copy has more room than before, not less.
-                mascotHeight: 145,
-                onTap: () async {
-                  await Navigator.of(c).push(
-                    MaterialPageRoute<void>(
-                        builder: (_) => const CalmBreathing()),
-                  );
-                  await _load();
-                },
-              ),
-              const SizedBox(height: S.x4),
-            ],
-            [_mind, _recovery, _habitsTab, _medication, _cycle][tab](c),
-          ],
-        ])
-          if (w is StartCard)
-            w
-          else
-            Padding(
-                padding: const EdgeInsets.symmetric(horizontal: S.x4),
-                child: w),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: S.x4),
+          child: SubTabs([for (final i in visible) labels[i]], visible.indexOf(tab),
+              (i) => setState(() => _tab = visible[i]), color: C.domMind),
+        ),
+        const SizedBox(height: S.x5),
+        // Fork: Mind and Habits are a record of a DAY, and the day is not
+        // always today: a habit done last night gets ticked this morning.
+        if (tab == 0 || tab == 2)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x4),
+            child: DayNav(day: _jDay, days: _journalDays, onDay: _pickDay),
+          ),
+        if (tab == 4)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: S.x4),
+            child: CycleTab(),
+          )
+        else if (failed)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: S.x4),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _loadFailed(l),
+              if (tab == 0) ...[const SizedBox(height: S.x4), _focusCard(c, l)],
+            ]),
+          )
+        else
+          detailRegion<_WellnessData>(c, _model.key,
+              value: data, shape: _shape,
+              body: (data) => _body(c, tab, data)),
       ],
     )),
         ]),
       ),
+    );
+  }
+
+  Widget _body(BuildContext c, int tab, _WellnessData data) {
+    final l = AppLocalizations.of(c);
+    final last = data.breathing.firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Mind is the only tab here with something to START. The other
+        // four are logs and reviews, and a "begin" card over a medication
+        // list would be an invitation to nothing.
+        if (tab == 0) ...[
+          StartCard(
+            label: l?.wellnessStartASitting ?? 'START A SITTING',
+            // What the picker actually offers. Three, not the number of
+            // things on this tab.
+            count: kBreathPatterns.length,
+            noun: l?.wellnessExercisesNoun ?? 'exercises',
+            sub: last == null
+                ? (l?.wellnessPickOneAndGo ?? 'Pick one and go')
+                : (l?.wellnessLastMinutes(
+                        (_reading(last['seconds']) ?? 0) ~/ 60) ??
+                    'Last: ${(_reading(last['seconds']) ?? 0) ~/ 60} min'),
+            asset: 'mascot_wellness.png',
+            accent: C.domMind,
+            deep: C.teal,
+            // Sized so the CHARACTER matches Workout's, not the frame.
+            // Two corrections got us here: the asset carried ~30%
+            // transparent padding (cropped away), and what is left still
+            // has a soft halo above the head, so the figure is 87% of the
+            // frame height where the workout mascot is 100% of its own.
+            // 145 x 0.87 puts the character at ~126, the same as Workout.
+            // Not cropped tighter than this on purpose — the halo is nearly
+            // opaque, so trimming it slices a hard arc through the artwork.
+            // The 118 here was originally compensating for
+            // ~30% transparent padding baked into the asset, which made
+            // the art render a third smaller than the workout one at the
+            // same height. The asset is cropped to its own alpha bounds,
+            // so the height is the art's height and the two mascots read
+            // as the same size. Still slightly wider than tall (1.03 vs
+            // 0.93), and at 126 that is 130 px — narrower than the padded
+            // asset was, so the copy has more room than before, not less.
+            mascotHeight: 145,
+            onTap: () async {
+              await Navigator.of(c).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const CalmBreathing()),
+              );
+              await _load();
+            },
+          ),
+          const SizedBox(height: S.x4),
+        ],
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: S.x4),
+          child: switch (tab) {
+            0 => _mind(c, data),
+            2 => _habitsTab(c, data),
+            _ => _medication(c, data),
+          },
+        ),
+      ],
     );
   }
 
@@ -533,13 +595,13 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
 
   /// The heart read fell back to an older complete day: its HRV is not last
   /// night's, so neither the heading nor the card may say so.
-  bool get _hrvIsOlder {
-    final served = _heart['served_day'];
+  bool _hrvIsOlder(_WellnessData data) {
+    final served = data.heart['served_day'];
     return served is String && served != _date;
   }
 
-  Widget _hrvLastNight(AppLocalizations? l) {
-    final hrv = _heart['hrv'];
+  Widget _hrvLastNight(AppLocalizations? l, _WellnessData data) {
+    final hrv = data.heart['hrv'];
     final rmssd = _reading(hrv is Map ? hrv['rmssd'] : null);
     if (rmssd == null) {
       return StatusCard(
@@ -550,7 +612,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         icon: LucideIcons.activity,
       );
     }
-    final b = _heart['baselines'];
+    final b = data.heart['baselines'];
     final block = b is Map ? b['hrv'] : null;
     final z = usualZ(rmssd, block);
     final have = baselineNights(block).clamp(0, kUsualMinDays);
@@ -562,8 +624,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     // getDayHeart falls back to the latest complete day when today's is not
     // in yet: an older night's reading carries its own date, never "last
     // night" by implication.
-    final served = _heart['served_day'];
-    final sub = _hrvIsOlder ? '${_nightOf(served as String, l)} · $range' : range;
+    final served = data.heart['served_day'];
+    final sub = _hrvIsOlder(data) ? '${_nightOf(served as String, l)} · $range' : range;
     return SignalCard(
       LucideIcons.activity,
       C.green,
@@ -574,12 +636,12 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     );
   }
 
-  Widget _mind(BuildContext c) {
+  Widget _mind(BuildContext c, _WellnessData data) {
     final l = AppLocalizations.of(c);
     // Same rule as `_recovery`'s coach block, and for the same reason: this
     // runs inside `build`, so a leaf of the wrong type here costs the whole
     // screen rather than this one card. See [_reading].
-    final stress = _stress['stress'];
+    final stress = data.stress['stress'];
     final score = _reading(stress is Map ? stress['score'] : null);
     final level = stress is Map && stress['level'] is String
         ? stressLevelLabel(l, stress['level'] as String)
@@ -591,7 +653,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         // hero card above now — same destination, same last-sitting line, one
         // door instead of two.
         MoodPicker(
-          value: _todayFields['mood']?.value.round(),
+          value: data.todayFields['mood']?.value.round(),
           onChanged: (v) => _setField('mood', v?.toDouble()),
         ),
         const SizedBox(height: S.x4),
@@ -619,12 +681,14 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           );
         }),
         const SizedBox(height: S.x4),
+        _focusCard(c, l),
+        const SizedBox(height: S.x4),
         ActionCard(
           l?.wellnessWriteTheDayDown ?? 'Write the day down',
           // Named from the field specs the journal actually holds. The old
           // literal listed four fields and went stale the moment a custom one
           // was added.
-          _journalSubtitle(l),
+          _journalSubtitle(l, data),
           l?.wellnessOpen ?? 'Open',
           LucideIcons.notebookPen,
           C.blue,
@@ -639,10 +703,10 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         // is built from, last night's HRV, against your usual range.
         if (VitalsOnlyMode.instance.hides('stress'))
           Section(
-              _hrvIsOlder
+              _hrvIsOlder(data)
                   ? (l?.wellnessHrvLatestNight ?? 'Latest HRV')
                   : (l?.wellnessHrvLastNight ?? 'HRV last night'),
-              _hrvLastNight(l))
+              _hrvLastNight(l, data))
         else
         Section(
           l?.wellnessStressLastNight ?? 'Stress last night',
@@ -678,12 +742,12 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   }
 
   /// What the journal will actually ask you, read off its own field specs.
-  String _journalSubtitle(AppLocalizations? l) {
+  String _journalSubtitle(AppLocalizations? l, _WellnessData data) {
     // Not `.toLowerCase()`: these are user-entered/localized field labels
     // (acronyms like HRV, or nouns a language capitalizes) — lowercasing
     // them here would corrupt content the join has no business rewriting.
     final names = [
-      for (final f in _fields) f.custom ? f.label : localizedText(l, f.label),
+      for (final f in data.fields) f.custom ? f.label : localizedText(l, f.label),
     ];
     if (names.isEmpty) {
       return l?.wellnessJournalDefaultSubtitle ??
@@ -710,9 +774,9 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     if (repo == null || _writingField) return;
     // The shown values belong to another log day than a write would hit now:
     // re-read instead of toggling the wrong day.
-    if (_fieldsDate != null && _fieldsDate != _jDay) {
-      await _load();
-      if (!mounted || _failed) return;
+    if (_model.last?.logDate != _jDay) {
+      final outcome = await _load();
+      if (!mounted || outcome is! RefreshLoaded) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(AppLocalizations.of(context)?.wellnessDayChanged ??
               'The day changed while this was open. Reloaded; apply your edit again.')));
@@ -723,7 +787,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       // RE-READ THE DAY, do not write from the snapshot this tab loaded with.
       //
       // `postJournalMetrics` -> `putJournalMetrics` DELETES the whole day and
-      // re-inserts what it is handed, so writing a merge of `_todayFields` — a
+      // re-inserts what it is handed, so merging with the displayed fields — a
       // copy taken when the tab last loaded — silently deleted every journal
       // field written since. Open Wellness, go and write your journal from the
       // compose screen, come back without the tab reloading, tick one habit,
@@ -736,6 +800,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         }
       });
       await _wrote();
+    } on Object catch (_) {
+      _saveFailed();
     } finally {
       if (mounted) setState(() => _writingField = false);
     }
@@ -743,22 +809,22 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
 
   // ── RECOVERY ─────────────────────────────────────────────────────────────
 
-  Widget _recovery(BuildContext c) {
+  Widget _recovery(BuildContext c, _WellnessData data) {
     final l = AppLocalizations.of(c);
-    final coach = _insights['sleep_coach'];
+    final coach = data.insights['sleep_coach'];
     final coachMap = coach is Map ? coach.cast<String, dynamic>() : null;
     final needSec = _nested(coachMap, 'need', 'need_sec');
     final bedMin = _nested(coachMap, 'bedtime', 'bedtime_min_of_day');
     final wakeMin = _nested(coachMap, 'wake', 'wake_min_of_day');
     final napMin = _reading(coachMap?['nap_credit_min']);
     final strainMin = _reading(coachMap?['strain_bonus_min']);
-    final debtH = _nested(_insights, 'sleep_debt', 'debt_hours');
+    final debtH = _nested(data.insights, 'sleep_debt', 'debt_hours');
     // A WITHHELD rollup (algo-version change, unstamped, or over a week old)
     // arrives as `{'stale': reason}` with every key above missing. The
     // cold-start copy below would then tell a user with months of nights that
     // there are not enough of them yet, one tab over from Home saying the
     // insights are being rebuilt.
-    final stale = staleReasonOf(_insights);
+    final stale = staleReasonOf(data.insights);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -805,18 +871,18 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           // usual, no direction, no size, and no way to tell a move that
           // mattered from one inside the noise — all of which were already
           // being written on every derive and read by nothing.
-          _drivers.isEmpty && stale != null
+          data.drivers.isEmpty && stale != null
               ? driverAbsenceCard(c, stale: stale, onSync: syncOf(c))
-              : _drivers.isEmpty
+              : data.drivers.isEmpty
               ? StatusCard(
                   l?.wellnessNoDriversTitle ?? 'No recovery breakdown yet',
-                  whyFromNote(metricOf(_stress['readiness']).note) ??
+                  whyFromNote(metricOf(data.stress['readiness']).note) ??
                       (l?.wellnessNoDriversBody ??
                           'Needs enough nights to know what normal looks like '
                               'for you.'),
                   icon: LucideIcons.sparkles,
                 )
-              : DriverBreakdown(_drivers),
+              : DriverBreakdown(data.drivers),
         ),
         if (!VitalsOnlyMode.instance.on)
         Section(
@@ -891,21 +957,19 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     );
   }
 
-  // ── CYCLE ────────────────────────────────────────────────────────────────
-
-  /// Owns its own load: the tab is off for most users and its query touches two
-  /// tables plus 120 derived days, which nobody should pay for by opening Mind.
-  Widget _cycle(BuildContext c) => const CycleTab();
-
   // ── HABITS ───────────────────────────────────────────────────────────────
 
-  Widget _habitsTab(BuildContext c) {
+  Widget _habitsTab(BuildContext c, _WellnessData data) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
+    // The day the ticks land on (the viewed day, usually today). Used to dim a
+    // habit that is not scheduled on it. Local frame, like the strip.
+    final today = DateTime.tryParse(data.logDate) ?? DateTime.now();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final h in _habits)
+        // A habit is a custom yes/no journal field.
+        for (final h in data.habits)
           Padding(
             padding: const EdgeInsets.only(bottom: S.x3),
             child: Surface(
@@ -915,11 +979,61 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          h.label,
-                          style: F.body.copyWith(
-                            color: p.ink,
-                            fontWeight: FontWeight.w600,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              h.label,
+                              style: F.body.copyWith(
+                                color: p.ink,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (_habitReminders[h.key] case final m?)
+                              Text(
+                                formatMinuteOfDay(m),
+                                style: F.cap.copyWith(color: p.ink3),
+                              ),
+                            if (h.weekdays != kHabitEveryDay)
+                              Text(
+                                _daysLabel(c, habitDaysFromMask(h.weekdays)),
+                                style: F.cap.copyWith(
+                                  // Dimmed to the habit's own colour when the
+                                  // viewed day is not one it is due on, so "not
+                                  // today" reads without a second line of text.
+                                  color: h.scheduledOn(today)
+                                      ? p.ink3
+                                      : p.on(C.domMind),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Pressable(
+                        semanticLabel: l?.wellnessWhichDays ?? 'WHICH DAYS',
+                        onTap: () => _editHabitDays(c, h),
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: S.x3),
+                          child: Icon(
+                            LucideIcons.calendarDays,
+                            size: 18,
+                            color: h.weekdays != kHabitEveryDay
+                                ? p.on(C.domMind)
+                                : p.ink3,
+                          ),
+                        ),
+                      ),
+                      Pressable(
+                        semanticLabel: l?.wellnessRemindMe ?? 'Remind me',
+                        onTap: () => _editHabitReminder(c, h),
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: S.x3),
+                          child: Icon(
+                            LucideIcons.bellRing,
+                            size: 18,
+                            color: _habitReminders.containsKey(h.key)
+                                ? p.on(C.domMind)
+                                : p.ink3,
                           ),
                         ),
                       ),
@@ -940,7 +1054,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                         ),
                       ),
                       _Check(
-                        on: (_todayFields[h.key]?.value ?? 0) >= 1,
+                        on: (data.todayFields[h.key]?.value ?? 0) >= 1,
                         // onTap stays non-null even mid-write. `_setField`
                         // already refuses a re-entrant tick (its leading
                         // `if (_writingField) return`), so the second tap can't
@@ -951,7 +1065,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                         // sideways on every rapid tap.
                         onTap: () => _setField(
                           h.key,
-                          (_todayFields[h.key]?.value ?? 0) >= 1 ? null : 1,
+                          (data.todayFields[h.key]?.value ?? 0) >= 1 ? null : 1,
                         ),
                       ),
                     ],
@@ -960,17 +1074,19 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                   _HabitStrip(
                     days: [
                       for (final d in habitWindowDates(
-                          _windowEnd ?? todayLabel(), _habitDays))
+                          data.windowEnd, _habitDays))
                         (
                           date: d,
-                          done: (_habitHistory[d]?[h.key]?.value ?? 0) >= 1,
+                          done: (data.habitHistory[d]?[h.key]?.value ?? 0) >= 1,
+                          scheduled: h.scheduledOn(
+                              DateTime.tryParse(d) ?? DateTime.now()),
                         ),
                     ],
                     label: l?.wellnessDaysYouDidIt ?? 'Days you did it',
                     color: C.domMind,
                     // Fork: the outlined cell is the day the tick above
                     // writes (the stepper's), not always the last one.
-                    current: _fieldsDate ?? _jDay,
+                    current: data.logDate,
                     // Stays non-null while a write is in flight so the cells keep
                     // their label, button role and focus; `_setField` refuses a
                     // re-entrant write (`if (_writingField) return`), so a tap
@@ -1009,7 +1125,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           ),
         ),
         // Fork: what you are done with, last because it asks nothing of you.
-        if (_retired.isNotEmpty)
+        if (data.retired.isNotEmpty)
           Section(
             tr(c, 'Retired habits', 'Beendete Habits'),
             Surface(
@@ -1017,13 +1133,13 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                   horizontal: S.x4, vertical: S.x1),
               child: Column(
                 children: [
-                  for (var i = 0; i < _retired.length; i++) ...[
+                  for (final (i, h) in data.retired.indexed) ...[
                     if (i > 0) Divider(color: p.line, height: 1),
                     _RetiredHabitRow(
-                      habit: _retired[i],
-                      days: _retiredDays[_retired[i].key] ?? 0,
-                      onBack: () => _setHabitRetired(_retired[i], false),
-                      onRemove: () => _confirmRemoveHabit(_retired[i]),
+                      habit: h,
+                      days: data.retiredDays[h.key] ?? 0,
+                      onBack: () => _setHabitRetired(h, false),
+                      onRemove: () => _confirmRemoveHabit(h),
                     ),
                   ],
                 ],
@@ -1102,9 +1218,12 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   /// Fork: retire a habit as of the log day, or ask for it again. The log day,
   /// like the ticks: at 01:00 the day still being lived is yesterday's date.
   Future<void> _setHabitRetired(JournalFieldSpec h, bool retired) async {
-    final repo = context.read<AppState>().repo;
+    final app = context.read<AppState>();
+    final repo = app.repo;
     if (repo == null) return;
     await repo.setJournalFieldRetired(h.key, retired: retired, day: _logDate);
+    // Its reminders were armed for the days ahead.
+    unawaited(app.armHabitReminders());
     await _load();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -1139,6 +1258,33 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           MaterialPageRoute<void>(builder: (_) => const ActionEffectsScreen()),
         ),
       );
+
+  Future<void> _loadHabitReminders() async {
+    final raw = (await SharedPreferences.getInstance())
+        .getString(kHabitRemindersKey);
+    if (!mounted) return;
+    setState(() => _habitReminders = parseHabitReminders(raw));
+  }
+
+  Future<void> _editHabitReminder(BuildContext c, JournalFieldSpec h) async {
+    final current = _habitReminders[h.key];
+    final picked = await pickHabitReminder(c,
+        minuteOfDay: current ?? 21 * 60, on: current != null);
+    if (picked == null || !mounted) return;
+    try {
+      await context
+          .read<AppState>()
+          .setHabitReminder(h.key, picked.on ? picked.minuteOfDay : null);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))),
+        );
+      }
+      return;
+    }
+    await _load();
+  }
 
   /// Remove the habit, keep its history.
   ///
@@ -1192,6 +1338,11 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       );
       return;
     }
+    if (!mounted) return;
+    // Which weekdays it is expected on. Dismissing the picker keeps the
+    // every-day default, so the schedule never blocks finishing the add.
+    final days = await pickHabitDays(context);
+    if (!mounted) return;
     try {
       await repo.postCustomJournalField(
         JournalFieldSpec(
@@ -1201,14 +1352,16 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           unit: '',
           max: 1,
           step: 1,
+          weekdays: habitMaskFromDays(days ?? const []),
           custom: true,
         ),
       );
     } on StateError catch (_) {
       // Fork: the name of a retired habit. Adding it again means wanting it
-      // back, with the days it already has.
-      for (final was in _retired) {
+      // back, with the days it already has, due on the weekdays just picked.
+      for (final was in _model.last?.retired ?? const <JournalFieldSpec>[]) {
         if (was.key != customJournalFieldKey(name)) continue;
+        if (days != null) await repo.updateCustomJournalField(_due(was, days));
         if (mounted) await _setHabitRetired(was, false);
         return;
       }
@@ -1229,14 +1382,49 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     await _load();
   }
 
+  /// [h] due on the weekdays [days].
+  static JournalFieldSpec _due(JournalFieldSpec h, List<int> days) =>
+      JournalFieldSpec(
+        key: h.key,
+        label: h.label,
+        kind: h.kind,
+        unit: h.unit,
+        max: h.max,
+        step: h.step,
+        hasTime: h.hasTime,
+        weekdays: habitMaskFromDays(days),
+        custom: true,
+      );
+
+  /// Change which weekdays an existing habit is expected on. The key and the
+  /// recorded history are untouched — only the schedule moves.
+  Future<void> _editHabitDays(BuildContext c, JournalFieldSpec h) async {
+    final days = await pickHabitDays(c, days: habitDaysFromMask(h.weekdays));
+    if (days == null || !mounted) return;
+    final repo = context.read<AppState>().repo;
+    if (repo == null) return;
+    try {
+      await repo.updateCustomJournalField(_due(h, days));
+      if (!mounted) return;
+      // queued notifications + buzz slots were armed for the old days
+      unawaited(context.read<AppState>().armHabitReminders());
+      await _load();
+    } on Object catch (_) {
+      // A failed write must not leave the strip showing the new schedule as if
+      // it saved — surface it and keep the stored days, like every other habit
+      // write (`_setField`, `_markDose`).
+      _saveFailed();
+    }
+  }
+
   // ── MEDICATION ───────────────────────────────────────────────────────────
 
-  Widget _medication(BuildContext c) {
+  Widget _medication(BuildContext c, _WellnessData data) {
     final l = AppLocalizations.of(c);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_meds.isEmpty)
+        if (data.meds.isEmpty)
           StatusCard(
             l?.wellnessNothingScheduledTitle ?? 'Nothing scheduled',
             l?.wellnessNothingScheduledBody ?? 'Add what you take and when.',
@@ -1252,7 +1440,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           // of them used to render an empty `Surface`: added a medication, no
           // tracker, nothing said. Absence states its reason, and the schedule
           // itself is the reason, so it is what gets printed.
-          if (_slots.isEmpty) ...[
+          if (data.slots.isEmpty) ...[
             StatusCard(
               l?.wellnessNothingDueTodayTitle ?? 'Nothing due today',
               l?.wellnessNothingDueTodayBody ??
@@ -1264,7 +1452,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
               pad: const EdgeInsets.symmetric(vertical: S.x2),
               child: Column(
                 children: [
-                  for (final d in _meds)
+                  for (final d in data.meds)
                     for (final sch in d.schedule) _scheduleRow(c, d, sch),
                 ],
               ),
@@ -1274,7 +1462,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
               pad: const EdgeInsets.symmetric(horizontal: S.x4),
               child: Column(
                 children: [
-                  for (final s in _slots)
+                  for (final s in data.slots)
                     MedRow(
                       slot: s,
                       onTap: () => _markDose(s),
@@ -1294,7 +1482,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
             // would print "0 of 0 days" with an empty bar under it, which reads
             // as a failure; the reason is the honest answer until a dose has
             // actually come due.
-            _adherence.of == 0
+            data.adherence.of == 0
                 ? StatusCard(
                     l?.wellnessNothingToScoreTitle ?? 'Nothing to score yet',
                     l?.wellnessNothingToScoreBody ??
@@ -1303,8 +1491,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                   )
                 : Surface(
                     child: Consistency(
-                      _adherence.taken,
-                      _adherence.of,
+                      data.adherence.taken,
+                      data.adherence.of,
                       l?.wellnessTakenOfScheduled ??
                           'Taken, of those scheduled in the last seven days.',
                       C.blue,
@@ -1352,16 +1540,27 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     );
   }
 
+  void _saveFailed() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(AppLocalizations.of(context)?.wellnessCouldNotSave ??
+            'Could not save. Try again.')));
+  }
+
   Future<void> _markDose(MedSlot s) async {
-    final db = await LocalDb.instance;
-    await MedDb.mark(
-      db,
-      medKey: s.def.key,
-      date: s.date,
-      slotMin: s.slotMin,
-      taken: s.state != DoseState.taken,
-    );
-    await _wrote();
+    try {
+      final db = await LocalDb.instance;
+      await MedDb.mark(
+        db,
+        medKey: s.def.key,
+        date: s.date,
+        slotMin: s.slotMin,
+        taken: s.state != DoseState.taken,
+      );
+      await _wrote();
+    } on Object catch (_) {
+      _saveFailed();
+    }
   }
 
   /// A dose deliberately NOT taken.
@@ -1394,8 +1593,9 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       context: c,
       backgroundColor: p.card,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (sheet) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1442,7 +1642,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
             ),
             const SizedBox(height: S.x4),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -1463,6 +1663,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       c,
       minuteOfDay: s.slotMin,
       days: _daysFor(s),
+      remind: s.remind,
     );
     if (picked == null || !mounted) return;
     // Only THIS slot is rewritten. A medication with a morning and an evening
@@ -1471,6 +1672,10 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       for (final sch in s.def.schedule)
         if (sch.minuteOfDay != s.slotMin) sch,
     ];
+    final since = s.def.schedule
+        .where((sch) => sch.minuteOfDay == s.slotMin)
+        .firstOrNull
+        ?.since;
     final db = await LocalDb.instance;
     // One transaction: committed apart, a kill between the schedule write and
     // the dose move left past doses at the old minute, read as missed.
@@ -1486,7 +1691,15 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
           note: s.def.note,
           active: s.def.active,
           createdAt: s.def.createdAt,
-          schedule: [...rest, MedSchedule(picked.minuteOfDay, picked.days)],
+          schedule: [
+            ...rest,
+            MedSchedule(
+              picked.minuteOfDay,
+              picked.days,
+              remind: picked.remind,
+              since: since,
+            ),
+          ],
         ),
       );
       // Another slot already at the picked minute owns the doses there; merging
@@ -1500,7 +1713,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         );
       }
     });
-    await _wrote();
+    await _wrote(remind: picked.remind);
   }
 
   /// Remove the medication, keep the doses.
@@ -1545,9 +1758,9 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     await MedDb.addScheduledTime(
       await LocalDb.instance,
       name,
-      MedSchedule(picked.minuteOfDay, picked.days),
+      picked,
     );
-    await _wrote();
+    await _wrote(remind: picked.remind);
   }
 
   Future<String?> _askName(BuildContext c, String title, String hint) =>
@@ -1732,6 +1945,137 @@ String _daysLabel(BuildContext c, List<int> days) {
   return [for (final d in sorted) weekdayShortName(d, l)].join(', ');
 }
 
+/// Pick which weekdays a habit is expected on. Returns the selected
+/// `DateTime.weekday` values (1 = Monday), an empty list for every day, or null
+/// if dismissed. The same chip pattern as [pickMedSchedule]'s day row, so a
+/// habit schedule and a medication schedule read identically.
+Future<List<int>?> pickHabitDays(
+  BuildContext c, {
+  List<int> days = const [],
+}) async {
+  // An empty stored schedule (every day) opens with all seven lit, so turning
+  // days OFF is the gesture — the same as it already looks on the strip.
+  var picked = days.isEmpty ? {1, 2, 3, 4, 5, 6, 7} : days.toSet();
+  final p = P.of(c);
+  final l = AppLocalizations.of(c);
+  return showModalBottomSheet<List<int>>(
+    context: c,
+    backgroundColor: p.card,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) => SafeArea(
+      child: StatefulBuilder(
+        builder: (sheet, setSheet) => SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(S.x5, 0, S.x5, S.x5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        l?.wellnessWhichDays ?? 'WHICH DAYS',
+                        style: F.over.copyWith(color: p.ink3),
+                      ),
+                    ),
+                    // One tap to fill or clear the week, instead of seven. When
+                    // every day is already on it clears; otherwise it selects
+                    // all — the same toggle the label announces.
+                    Pressable(
+                      semanticLabel: picked.length == 7
+                          ? (l?.wellnessClearDays ?? 'Clear')
+                          : (l?.wellnessAllDays ?? 'All'),
+                      onTap: () => setSheet(() {
+                        if (picked.length == 7) {
+                          picked.clear();
+                        } else {
+                          picked = {1, 2, 3, 4, 5, 6, 7};
+                        }
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: S.x2, vertical: S.x1),
+                        child: Text(
+                          picked.length == 7
+                              ? (l?.wellnessClearDays ?? 'Clear')
+                              : (l?.wellnessAllDays ?? 'All'),
+                          style: F.cap.copyWith(color: p.on(C.domMind)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: S.x3),
+                Wrap(
+                  spacing: S.x2,
+                  runSpacing: S.x2,
+                  children: [
+                    for (var d = 1; d <= 7; d++)
+                      Semantics(
+                        selected: picked.contains(d),
+                        child: Pressable(
+                          semanticLabel: weekdayShortName(d, l),
+                          onTap: () => setSheet(() {
+                            picked.contains(d)
+                                ? picked.remove(d)
+                                : picked.add(d);
+                          }),
+                          child: Container(
+                            alignment: Alignment.center,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: S.x4,
+                              vertical: S.x2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: picked.contains(d)
+                                  ? p.wash(C.domMind)
+                                  : p.card2,
+                              borderRadius: R.rPill,
+                              border: Border.all(
+                                color: picked.contains(d)
+                                    ? p.on(C.domMind)
+                                    : p.line,
+                              ),
+                            ),
+                            child: Text(
+                              weekdayShortName(d, l),
+                              style: F.cap.copyWith(
+                                color: picked.contains(d)
+                                    ? p.on(C.domMind)
+                                    : p.ink2,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: S.x5),
+                BigButton(
+                  l?.actionSave ?? 'Save',
+                  color: C.domMind,
+                  // Nothing selected can't be saved: an empty result is stored
+                  // as "every day", which is the opposite of what the cleared
+                  // chips show. Clear stays available to pick a new subset.
+                  onTap: picked.isEmpty
+                      ? null
+                      : () => Navigator.of(sheet).pop(
+                            picked.length == 7
+                                ? <int>[]
+                                : (picked.toList()..sort()),
+                          ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /// Pick a time and the weekdays it repeats on. Returns null if dismissed.
 ///
 /// One sheet for BOTH the add flow and the edit path, because a schedule the
@@ -1742,9 +2086,11 @@ Future<MedSchedule?> pickMedSchedule(
   BuildContext c, {
   int minuteOfDay = 8 * 60,
   List<int> days = const [1, 2, 3, 4, 5, 6, 7],
+  bool remind = true,
 }) async {
   var minute = minuteOfDay;
   var picked = days.toSet();
+  var remindMe = remind;
   final p = P.of(c);
   final l = AppLocalizations.of(c);
   return showModalBottomSheet<MedSchedule>(
@@ -1754,7 +2100,7 @@ Future<MedSchedule?> pickMedSchedule(
     isScrollControlled: true,
     builder: (sheet) => SafeArea(
       child: StatefulBuilder(
-        builder: (sheet, setSheet) => Padding(
+        builder: (sheet, setSheet) => SingleChildScrollView(child: Padding(
           padding: const EdgeInsets.fromLTRB(S.x5, 0, S.x5, S.x5),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1808,7 +2154,9 @@ Future<MedSchedule?> pickMedSchedule(
                 runSpacing: S.x2,
                 children: [
                   for (var d = 1; d <= 7; d++)
-                    Pressable(
+                    Semantics(
+                      selected: picked.contains(d),
+                      child: Pressable(
                       semanticLabel: weekdayShortName(d, l),
                       onTap: () => setSheet(() {
                         picked.contains(d) ? picked.remove(d) : picked.add(d);
@@ -1839,7 +2187,7 @@ Future<MedSchedule?> pickMedSchedule(
                           ),
                         ),
                       ),
-                    ),
+                    )),
                 ],
               ),
               const SizedBox(height: S.x3),
@@ -1853,18 +2201,52 @@ Future<MedSchedule?> pickMedSchedule(
                 style: F.cap.copyWith(color: p.ink3),
               ),
               const SizedBox(height: S.x4),
+              Pressable(
+                semanticLabel: l?.wellnessRemindMe ?? 'Remind me',
+                onTap: () => setSheet(() => remindMe = !remindMe),
+                child: Container(
+                  padding: const EdgeInsets.all(S.x4),
+                  decoration: BoxDecoration(color: p.card2, borderRadius: R.rMd),
+                  child: Row(
+                    children: [
+                      Icon(LucideIcons.bellRing, size: 17, color: p.ink3),
+                      const SizedBox(width: S.x3),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l?.wellnessRemindMe ?? 'Remind me',
+                              style: F.body.copyWith(color: p.ink),
+                            ),
+                            Text(
+                              l?.wellnessRemindMeSub ??
+                                  'A notification, and a buzz on the band when it is connected.',
+                              style: F.cap.copyWith(color: p.ink3),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: S.x3),
+                      OnOffSwitch(on: remindMe),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: S.x4),
               BigButton(
                 l?.actionSave ?? 'Save',
                 color: C.domMind,
                 onTap: picked.isEmpty
                     ? null
                     : () => Navigator.of(sheet).pop(
-                        MedSchedule(minute, picked.toList()..sort()),
+                        MedSchedule(minute, picked.toList()..sort(),
+                            remind: remindMe),
                       ),
               ),
             ],
           ),
-        ),
+        )),
       ),
     ),
   );
@@ -2109,8 +2491,10 @@ class _HabitStrip extends StatelessWidget {
     this.current,
   });
 
-  /// Oldest first, today last — [habitWindowDates] order.
-  final List<({String date, bool done})> days;
+  /// Oldest first, today last — [habitWindowDates] order. `scheduled` is
+  /// whether the habit is due that weekday; unscheduled days are shown muted
+  /// and counted toward neither the numerator nor the denominator.
+  final List<({String date, bool done, bool scheduled})> days;
   final String label;
   final Color color;
 
@@ -2125,29 +2509,41 @@ class _HabitStrip extends StatelessWidget {
   Widget build(BuildContext c) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    final have = days.where((d) => d.done).length;
-    final n = days.length;
+    // Count only the days the habit is actually due on, so a Mon/Wed/Fri habit
+    // reads "3 / 3", not "3 / 14". An every-day habit has every day scheduled,
+    // so this is unchanged for it.
+    final have = days.where((d) => d.scheduled && d.done).length;
+    final n = days.where((d) => d.scheduled).length;
+    // The strip still spans the whole window; only the count is schedule-aware.
+    final len = days.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('$have', style: F.n24.copyWith(color: p.ink)),
+        Text.rich(TextSpan(
+          text: '$have',
+          style: F.n24.copyWith(color: p.ink),
+          children: [
+            TextSpan(text: ' / $n', style: F.cap.copyWith(color: p.ink3)),
+          ],
+        )),
         const SizedBox(height: S.x2),
         Row(
           children: [
-            for (var i = 0; i < n; i++)
+            for (var i = 0; i < len; i++)
               Expanded(
                 child: Padding(
-                  padding: EdgeInsets.only(right: i == n - 1 ? 0 : 2),
+                  padding: EdgeInsets.only(right: i == len - 1 ? 0 : 2),
                   child: _HabitCell(
                     done: days[i].done,
                     today: current == null
-                        ? i == n - 1
+                        ? i == len - 1
                         : days[i].date == current,
+                    scheduled: days[i].scheduled,
                     color: color,
                     // Reuses the header tick's own strings rather than adding
                     // new ones; the day label names which date a tap writes.
-                    semanticLabel: '${days[i].date}. '
-                        '${days[i].done ? (l?.actionDone ?? 'Done') : (l?.wellnessMarkDone ?? 'Mark done')}',
+                    semanticLabel: DateFormat.MMMEd(l?.localeName)
+                        .format(DateTime.parse(days[i].date)),
                     onTap: () => onToggle(days[i].date, days[i].done),
                   ),
                 ),
@@ -2165,12 +2561,18 @@ class _HabitCell extends StatelessWidget {
   const _HabitCell({
     required this.done,
     required this.today,
+    required this.scheduled,
     required this.color,
     required this.semanticLabel,
     required this.onTap,
   });
   final bool done;
   final bool today;
+
+  /// Whether the habit is due this weekday. An unscheduled day is drawn as a
+  /// thinner, faded bar so the strip's rhythm (which days it is due on) is
+  /// visible, while staying tappable for a backfill on a day off.
+  final bool scheduled;
   final Color color;
   final String semanticLabel;
   final VoidCallback onTap;
@@ -2180,9 +2582,11 @@ class _HabitCell extends StatelessWidget {
     final p = P.of(c);
     final bar = AnimatedContainer(
       duration: motion(c, Motion.base),
-      height: 10,
+      height: scheduled ? 10 : 4,
       decoration: BoxDecoration(
-        color: done ? p.on(color) : p.track,
+        color: done
+            ? p.on(color)
+            : (scheduled ? p.track : p.track.withValues(alpha: 0.4)),
         borderRadius: const BorderRadius.all(Radius.circular(3)),
         // Today reads as an outlined cell until it is ticked, so the current
         // day is findable in the strip without a separate marker.
@@ -2198,7 +2602,10 @@ class _HabitCell extends StatelessWidget {
       height: 44,
       child: Center(child: bar),
     );
-    return Pressable(semanticLabel: semanticLabel, onTap: onTap, child: cell);
+    return Semantics(
+      checked: done,
+      child: Pressable(semanticLabel: semanticLabel, onTap: onTap, child: cell),
+    );
   }
 }
 
@@ -2231,24 +2638,33 @@ class JournalFindings extends StatefulWidget {
   State<JournalFindings> createState() => _JournalFindingsState();
 }
 
-class _JournalFindingsState extends State<JournalFindings> {
-  List<Map<String, dynamic>> _rows = const [];
-  Map<String, dynamic> _weekday = const {};
-  bool _loading = true;
-  // Bumped per [_load]: a mode flip mid-load starts a second one, and only
-  // the newest may commit (the older weekday test ran on the other series).
-  int _loadGen = 0;
+typedef _Findings = ({
+  List<Map<String, dynamic>> rows,
+  Map<String, dynamic> weekday,
+});
+
+/// Vitals only hides scores, so the weekday test runs on HRV, not recovery.
+class _JournalFindingsState extends DetailState<JournalFindings, _Findings> {
+  // The findings card with nothing found yet: no row or weekday figure is
+  // carried over.
+  @override
+  _Findings shape(_Findings? last) => (rows: const [], weekday: const {});
+
+  _JournalFindingsState() : super('journal-findings');
+
+  @override
+  _Findings? get handed => widget.rows == null
+      ? null
+      : (rows: widget.rows!, weekday: widget.weekday ?? const {});
+
+  String get _series => VitalsOnlyMode.instance.on ? 'rmssd' : 'readiness';
+
+  @override
+  List<Object> get filters => [_series];
 
   @override
   void initState() {
     super.initState();
-    if (widget.rows != null) {
-      _rows = widget.rows!;
-      _weekday = widget.weekday ?? const {};
-      _loading = false;
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-    }
     VitalsOnlyMode.instance.addListener(_onVitalsOnly);
   }
 
@@ -2258,63 +2674,59 @@ class _JournalFindingsState extends State<JournalFindings> {
     super.dispose();
   }
 
-  /// Settings › Vitals only flipped while this screen is open: the insight
-  /// rows filter at build, but the weekday test ran on the other mode's
-  /// series, so it is re-run (a fixture just rebuilds).
   void _onVitalsOnly() {
-    if (!mounted) return;
     if (widget.rows != null) {
       setState(() {});
-      return;
-    }
-    setState(() {
-      _weekday = const {};
-      _loading = true;
-    });
-    _load();
-  }
-
-  Future<void> _load() async {
-    final gen = ++_loadGen;
-    final repo = context.read<AppState>().repo;
-    if (repo == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    try {
-      final j = await repo.getJournalInsights(range: '90d');
-      // Vitals only: the weekday test runs on HRV, not on recovery.
-      final key = VitalsOnlyMode.instance.on ? 'rmssd' : 'readiness';
-      final w = await repo.getWeekdayEffect(key: key);
-      if (!mounted || gen != _loadGen) return;
-      setState(() {
-        _rows = [
-          for (final e in (j['numeric_insights'] as List? ?? const []))
-            if (e is Map) e.cast<String, dynamic>(),
-        ];
-        _weekday = {...w, 'key': key};
-        _loading = false;
-      });
-    } catch (_) {
-      if (mounted && gen == _loadGen) setState(() => _loading = false);
+    } else {
+      load(LoadCause.filter);
     }
   }
 
   @override
-  Widget build(BuildContext c) {
+  Future<_Findings> read(LocalRepository repo) async {
+    final key = _series;
+    final insights = await repo.getJournalInsights(range: '90d');
+    final weekday = await repo.getWeekdayEffect(key: key);
+    return (
+      rows: [
+        for (final e in (insights['numeric_insights'] as List? ?? const []))
+          if (e is Map) e.cast<String, dynamic>(),
+      ],
+      weekday: {...weekday, 'key': key},
+    );
+  }
+
+  @override
+  Widget detail(BuildContext c, _Findings? data) {
     final l = AppLocalizations.of(c);
     final title = l?.wellnessWhatYouLogScreenTitle ?? 'What you log';
-    if (_loading) {
-      return detailScaffold(c, title, const [
-        SizedBox(height: S.x8),
-        Center(child: CircularProgressIndicator()),
+    if (Shown.failed(c, model.key)) {
+      return detailScaffold(c, title, [
+        StatusCard(
+          l?.wellnessLoadFailedTitle ?? 'This could not be read',
+          l?.wellnessLoadFailedBody ??
+              'Reading your stored data failed. Nothing was deleted, this is '
+                  'a read that went wrong, not missing data.',
+          fix: l?.homeTryAgain ?? 'Try again',
+          icon: LucideIcons.databaseZap,
+          onFix: () => load(LoadCause.retry),
+        ),
       ]);
     }
-    final p = P.of(c);
+    return detailScaffold(c, title, [
+      detailRegion<_Findings>(c, model.key,
+          value: data,
+          shape: () => shape(model.last),
+          body: (data) => _findings(c, data)),
+    ]);
+  }
+
+  Widget _findings(BuildContext c, _Findings data) {
+    final l = AppLocalizations.of(c);
     // Vitals only: a finding against a score (recovery) goes; the ones
     // against HRV, resting HR and sleep efficiency stay in its place.
     final rows = [
-      for (final r in _rows)
+      for (final r in data.rows)
         if (!VitalsOnlyMode.instance.hides('${r['outcome']}')) r,
     ];
     final doses = [
@@ -2326,13 +2738,21 @@ class _JournalFindingsState extends State<JournalFindings> {
         if (r['binary'] == true) r,
     ];
     // A fixture's weekday result carries no key: it is the recovery test.
-    final weekdayKey = '${_weekday['key'] ?? 'readiness'}';
-    return detailScaffold(c, title, [
+    final weekdayKey = '${data.weekday['key'] ?? 'readiness'}';
+    // Held, the cards stand in with no claim on them: the analysis has not
+    // said that nothing separated or that no weekday stands out.
+    final held = Shown.placeholder(c, model.key);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const SizedBox(height: S.x2),
       if (rows.isEmpty)
         StatusCard(
-          l?.wellnessNothingSeparatedTitle ?? 'Nothing separated itself yet',
-          VitalsOnlyMode.instance.on
+          held
+              ? ''
+              : l?.wellnessNothingSeparatedTitle ??
+                  'Nothing separated itself yet',
+          held
+              ? ''
+              : VitalsOnlyMode.instance.on
               ? (l?.wellnessNothingSeparatedBodyVitals ??
                   'Everything you log is tested against your HRV, resting '
                       'heart rate and sleep efficiency. Nothing has cleared '
@@ -2359,7 +2779,7 @@ class _JournalFindingsState extends State<JournalFindings> {
           l?.wellnessLinkNeverCause ??
               'A link on your own days — never a cause. The days you do a '
                   'thing are days you were already that kind of day.',
-          style: F.over.copyWith(color: p.ink3, height: 1.5),
+          style: F.over.copyWith(color: P.of(c).ink3, height: 1.5),
         ),
       ],
       // A recovery result is never shown in Vitals only, even for the
@@ -2367,7 +2787,9 @@ class _JournalFindingsState extends State<JournalFindings> {
       if (!VitalsOnlyMode.instance.hides(weekdayKey))
         Section(
           l?.wellnessWhichDayOfWeek ?? 'Which day of the week',
-          _weekdayCard(c, hrv: weekdayKey == 'rmssd'),
+          held
+              ? StatusCard('', '', icon: LucideIcons.calendarDays)
+              : _weekdayCard(c, data.weekday, hrv: weekdayKey == 'rmssd'),
         ),
     ]);
   }
@@ -2462,18 +2884,18 @@ class _JournalFindingsState extends State<JournalFindings> {
       final against = l?.wellnessAgainstDaysYouDidNot(n) ??
           'Against the $n days you did not';
       return '$against'
-          '${d == null ? '' : ' · d ${d.abs().toStringAsFixed(1)}'}. $when';
+          '${d == null ? '' : ' · d ${displayFixed(d.abs(), 1)}'}. $when';
     }
     final lo = (r['rho_low'] as num?)?.toDouble();
     final hi = (r['rho_high'] as num?)?.toDouble();
     final rho = (r['rho'] as num?)?.toDouble();
     final ci = (lo == null || hi == null)
         ? ''
-        : ' (${l?.wellnessRangeTo(lo.toStringAsFixed(2), hi.toStringAsFixed(2)) ?? '${lo.toStringAsFixed(2)} to ${hi.toStringAsFixed(2)}'})';
+        : ' (${l?.wellnessRangeTo(displayFixed(lo, 2), displayFixed(hi, 2)) ?? '${displayFixed(lo, 2)} to ${displayFixed(hi, 2)}'})';
     final base = rho == null
         ? ''
-        : (l?.wellnessRankCorrelation(rho.toStringAsFixed(2), ci) ??
-            'Rank correlation ${rho.toStringAsFixed(2)}$ci. ');
+        : (l?.wellnessRankCorrelation(displayFixed(rho, 2), ci) ??
+            'Rank correlation ${displayFixed(rho, 2)}$ci. ');
     // MT-06's own ceiling, said where the finding is: `at_min` is the LAST
     // occurrence, so timing cannot tell two coffees from five, and a late
     // stressful day produces both the late coffee and the bad night.
@@ -2499,7 +2921,7 @@ class _JournalFindingsState extends State<JournalFindings> {
   }
 
   String _amount(double v, String unit) {
-    final n = v >= 10 ? v.round().toString() : v.toStringAsFixed(1);
+    final n = v >= 10 ? v.round().toString() : displayFixed(v, 1);
     return unit.isEmpty ? n : '$n $unit';
   }
 
@@ -2510,9 +2932,9 @@ class _JournalFindingsState extends State<JournalFindings> {
   /// second one is what pays for having looked at seven days and reported the
   /// worst. Without it this is a machine for manufacturing weekday
   /// superstitions.
-  Widget _weekdayCard(BuildContext c, {required bool hrv}) {
+  Widget _weekdayCard(BuildContext c, Map<String, dynamic> weekday, {required bool hrv}) {
     final l = AppLocalizations.of(c);
-    if (_weekday['present'] != true) {
+    if (weekday['present'] != true) {
       return StatusCard(
         l?.wellnessNotEnoughWeeksTitle ?? 'Not enough weeks yet',
         l?.wellnessNotEnoughWeeksBody ??
@@ -2521,7 +2943,7 @@ class _JournalFindingsState extends State<JournalFindings> {
         icon: LucideIcons.calendarDays,
       );
     }
-    if (_weekday['meaningful'] != true) {
+    if (weekday['meaningful'] != true) {
       return StatusCard(
         l?.wellnessNoDayStandsOutTitle ?? 'No day of the week stands out',
         l?.wellnessNoDayStandsOutBody ??
@@ -2530,9 +2952,9 @@ class _JournalFindingsState extends State<JournalFindings> {
         icon: LucideIcons.calendarDays,
       );
     }
-    final day = (_weekday['peak_weekday'] as num?)?.toInt() ?? 1;
-    final delta = (_weekday['peak_delta'] as num?)?.toDouble() ?? 0;
-    final n = (_weekday['n_by_weekday'] as Map?)?['$day'];
+    final day = (weekday['peak_weekday'] as num?)?.toInt() ?? 1;
+    final delta = (weekday['peak_delta'] as num?)?.toDouble() ?? 0;
+    final n = (weekday['n_by_weekday'] as Map?)?['$day'];
     final direction = delta > 0
         ? (l?.wellnessHigher ?? 'higher')
         : (l?.wellnessLower ?? 'lower');
@@ -2588,3 +3010,93 @@ const _kWeekdayNames = [
 ];
 
 String _weekdayName(int weekday) => _kWeekdayNames[(weekday - 1).clamp(0, 6)];
+
+/// A habit's reminder: the time, and whether it is on. Saving with it off
+/// takes the reminder away.
+Future<({bool on, int minuteOfDay})?> pickHabitReminder(
+  BuildContext c, {
+  int minuteOfDay = 21 * 60,
+  bool on = true,
+}) {
+  var minute = minuteOfDay;
+  var remindMe = true;
+  final p = P.of(c);
+  final l = AppLocalizations.of(c);
+  return showModalBottomSheet<({bool on, int minuteOfDay})>(
+    context: c,
+    backgroundColor: p.card,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) => SafeArea(
+      child: StatefulBuilder(
+        builder: (sheet, setSheet) => SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(S.x5, 0, S.x5, S.x5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  l?.wellnessRemindMe ?? 'Remind me',
+                  style: F.head.copyWith(color: p.ink),
+                ),
+                const SizedBox(height: S.x1),
+                Text(
+                  l?.wellnessRemindMeSub ??
+                      'A notification, and a buzz on the band when it is connected.',
+                  style: F.cap.copyWith(color: p.ink3),
+                ),
+                const SizedBox(height: S.x4),
+                // Same grammar as the alarm ("Wecker") editor: SetRows in a
+                // Surface — a coloured icon chip, the value on the right, an
+                // inline switch — rather than flat grey boxes, so putting a
+                // habit's time looks like setting an alarm.
+                Surface(
+                  pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                  child: Column(children: [
+                    SetRow(
+                      LucideIcons.clock,
+                      C.blue,
+                      l?.wellnessChangeTheTime ?? 'Change the time',
+                      value: formatMinuteOfDay(minute),
+                      chevron: false,
+                      onTap: () async {
+                        final at = await showTimePicker(
+                          context: sheet,
+                          initialTime: TimeOfDay(
+                            hour: (minute ~/ 60) % 24,
+                            minute: minute % 60,
+                          ),
+                        );
+                        if (at != null) {
+                          setSheet(() => minute = at.hour * 60 + at.minute);
+                        }
+                      },
+                    ),
+                    if (on) ...[
+                      Divider(color: p.line, height: 1),
+                      SetRow(
+                        LucideIcons.bellRing,
+                        C.orange,
+                        l?.wellnessRemindMe ?? 'Remind me',
+                        toggle: remindMe,
+                        onTap: () => setSheet(() => remindMe = !remindMe),
+                      ),
+                    ],
+                  ]),
+                ),
+                const SizedBox(height: S.x4),
+                BigButton(
+                  l?.actionSave ?? 'Save',
+                  color: C.domMind,
+                  onTap: () => Navigator.of(sheet)
+                      .pop((on: remindMe, minuteOfDay: minute)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}

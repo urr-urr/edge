@@ -8,7 +8,7 @@
 //   * One explicit connection state machine (`ble_state.dart`); the
 //     flutter_blue_plus `connectionState` stream is the SOURCE OF TRUTH for
 //     connected/disconnected — we never set "connected" by hand.
-//   * A single in-flight guard (`_opLock`) so connect/reconnect/disconnect can
+//   * A single in-flight guard (`_opChain`) so connect/reconnect/disconnect can
 //     NEVER overlap (the classic flaky-connect bug).
 //   * A per-connection `_Session` that owns the device, characteristics, the
 //     three reassemblers, EVERY stream subscription, and the heartbeat timer —
@@ -51,6 +51,7 @@ import '../sync/sync_policy.dart';
 import 'adapters/_registry.dart';
 import 'android_native_name.dart';
 import 'ble_state.dart';
+import 'step_counter_probe.dart';
 
 part 'transport.dart';
 
@@ -311,6 +312,56 @@ Sample? sampleFromGen5Historical(Gen5HistoricalRecord? g) {
     // no ground truth exists, so this is carried for diagnostics only and is
     // not persisted (see Sample.spo2CandidateRaw).
     spo2CandidateRaw: g.spo2CandidateRaw,
+  );
+}
+
+/// Map one decoded gen4 (R24) historical record to a band-agnostic [Sample].
+///
+/// [inner] is the same buffer [r] was decoded from; its v24 tail, when
+/// present, carries the temperature candidate and the band's sleep flag.
+@visibleForTesting
+Sample sampleFromGen4Historical(R24 r, Uint8List inner) {
+  final v24 = parseV24Status(inner);
+  return Sample(
+    tsEpoch: r.tsEpoch,
+    counter: r.counter,
+    hr: r.hr,
+    rrIntervalsMs: List<int>.from(r.rrIntervalsMs),
+    // NULL, not 0: a decoder that emitted no gravity vector said the
+    // accel is ABSENT, and 0 g is a reading no wrist can produce (which
+    // is exactly why a run of them reads as a perfectly still one).
+    ax: r.accelG.isNotEmpty ? r.accelG[0] : null,
+    ay: r.accelG.length > 1 ? r.accelG[1] : null,
+    az: r.accelG.length > 2 ? r.accelG[2] : null,
+    spo2RedRaw: r.spo2RedRaw,
+    spo2IrRaw: r.spo2IrRaw,
+    // stored raw under the column it's always had. nothing reads it as a
+    // temperature — that's what the deprecation is warning about.
+    // ignore: deprecated_member_use
+    skinTempRaw: r.skinTempRaw,
+    // gen4 ambient-light ADC (u16 @inner[70]). Decoded on every
+    // historical record since forever and thrown away here — this was
+    // the ONLY hole left in SD-04: the column, the Sample field and the
+    // write all exist, but the live drain never handed the value over,
+    // so `ambient_raw` was NULL on every row the band ever delivered.
+    // 0 is the ADC-ABSENT sentinel (records.dart emits `optical ? u16@70
+    // : 0` for unconfirmed versions) and is mapped to NULL at the write
+    // in `_queueDecodedOneHz` — do not "fix" it by zero-filling here.
+    ambientRaw: r.ambientRaw,
+    // v24 u16 @72, the temperature candidate (relative). Null for any
+    // record without the v24 tail; never filled from skinTempRaw.
+    skinTempCand: v24?.temperatureCandidateRaw,
+    // Same field, same offset, same omission on this side: the record's
+    // sub-second was decoded and thrown away here too.
+    tsSubsec: r.tsSubsec,
+    // The 4.0's own coarse sleep flag, v24 inner[80] bits 4-5. Same
+    // 2-bit code as gen5's sleepStateRawNibble (0 wake, 1 still,
+    // 2 sleep, 3 up), so it lands in the same column and feeds the same
+    // band_offset end-of-night trim that gen5 already gets. It was
+    // decoded by protocol and never stored, so the trim never ran for a
+    // 4.0. Null for any record without the v24 tail. Corroboration
+    // only, never a stage: see Sample.bandSleepState.
+    bandSleepState: v24?.activityState.index,
   );
 }
 
@@ -1461,7 +1512,7 @@ class BleEngine {
 
   // Single in-flight guard. Every connect/disconnect/reconnect serialises through
   // this so two attempts can never race on the same peripheral.
-  Future<void> _opLock = Future.value();
+  final WriteChain _opChain = WriteChain();
 
   final SeqAllocator _seq = SeqAllocator();
 
@@ -1511,6 +1562,19 @@ class BleEngine {
   /// reset by a successful arm.
   int _autoConnectArmFailures = 0;
 
+  /// Which arm of the OS pending connect is current. A superseded reconnect
+  /// loop (the supervisor restarts one it judges wedged) wakes up later and
+  /// used to disconnect() unconditionally, cancelling the pending connect its
+  /// replacement had just armed on the same band. Only the current arm may
+  /// cancel it.
+  int _osArmSeq = 0;
+
+  /// Upper bounds on the two platform calls made under the op lock. They are
+  /// chained on one queue, so a call that never returns would hold every later
+  /// transport operation behind it, reconnects included.
+  static const Duration _osArmCallTimeout = Duration(seconds: 30);
+  static const Duration _osCancelCallTimeout = Duration(seconds: 15);
+
   /// Arm a flutter_blue_plus `autoConnect` pending connection and wait for the
   /// OS to complete it. Unlike the direct `connect(autoConnect:false)` retry
   /// loop (which needs our Dart timer alive to fire the next attempt), an armed
@@ -1559,7 +1623,23 @@ class BleEngine {
     } catch (_) {/* adapter state unavailable — fall through to the arm */}
     try {
       // Arm under the op lock so it can't overlap a connect/disconnect.
-      await _locked(() => device.connect(autoConnect: true, mtu: null));
+      await _locked(() async {
+        try {
+          await device
+              .connect(autoConnect: true, mtu: null)
+              .timeout(_osArmCallTimeout);
+        } on TimeoutException {
+          // The platform call can still finish arming after we stopped
+          // waiting for it, and nothing would be watching that connect.
+          // Cancelled HERE, before the op lock is released: a cleanup queued
+          // behind this one could land after a direct connect another caller
+          // had queued meanwhile, and drop that connection instead.
+          try {
+            await device.disconnect().timeout(_osCancelCallTimeout);
+          } catch (_) {}
+          rethrow;
+        }
+      });
       _autoConnectArmFailures = 0;
     } catch (e) {
       // Bounded backoff before handing back the failure. The reconnect loop's
@@ -1574,6 +1654,8 @@ class BleEngine {
       await Future.delayed(delay);
       return false;
     }
+    final armSeq = ++_osArmSeq;
+    final armedAt = DateTime.now();
     _log('OS autoConnect armed for $remoteId — waiting (max '
         '${wait.inMinutes} min) for the band to reappear.');
     final done = Completer<bool>();
@@ -1595,12 +1677,24 @@ class BleEngine {
     poll.cancel();
     deadline.cancel();
     if (!ok) {
-      // Cancel the pending autoConnect — an unsupervised OS connect later
-      // (no subscriptions, no heartbeat) would just confuse the band.
+      final waited = DateTime.now().difference(armedAt).inSeconds;
+      var cancelled = false;
       try {
-        await _locked(() => device.disconnect());
+        await _locked(() async {
+          // Checked here, not before queueing: this call can sit behind the arm
+          // of a newer loop, and by the time it runs that arm is the live one.
+          if (armSeq != _osArmSeq) return;
+          cancelled = true;
+          // Cancel the pending autoConnect — an unsupervised OS connect later
+          // (no subscriptions, no heartbeat) would just confuse the band.
+          await device.disconnect().timeout(_osCancelCallTimeout);
+        });
       } catch (_) {}
-      _log('OS autoConnect window ended without a link — cancelled.');
+      _log(cancelled
+          ? 'OS autoConnect window ended without a link after ${waited}s '
+              '— cancelled.'
+          : 'OS autoConnect window of a superseded loop ended after '
+              '${waited}s — a newer arm is live, not cancelling it.');
     } else {
       _log('OS autoConnect completed — running the normal setup path.');
     }
@@ -1640,6 +1734,10 @@ class BleEngine {
   // (we keep ACKing HISTORY_END markers as they arrive, even after the first
   // HISTORY_COMPLETE — a later strap-triggered offload reuses it).
   DrainController? _drain;
+
+  /// Counts of the gen5 on-chip step counter across the current offload, logged
+  /// with the offload summary. See [StepCounterProbe].
+  final StepCounterProbe _stepProbe = StepCounterProbe();
 
   // ── live HR / IMU ownership (#287) ──────────────────────────────────────────
   // Desired state comes from the app's owner set through [liveOwners] and is
@@ -1757,6 +1855,7 @@ class BleEngine {
       };
 
   @visibleForTesting
+  void debugSetPhase(BleConnState p) => _setPhase(p);
   void debugBeginConnectSetup() => _connectSetup = true;
 
   /// Feed a decoded control frame straight into the state absorber.
@@ -2249,6 +2348,11 @@ class BleEngine {
   /// [DeviceState.batteryPackPct]. An older one arriving later is the past,
   /// whatever the freshness gate says.
   int? _batteryPackEventTs;
+  // Newest ts seen (applied or not) for charging / wrist flag events, or the
+  // moment live state last set them. A replayed OFF older than this is stale.
+  int? _chargingMark;
+  int? _wristMark;
+  static int _nowSec() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   /// Why the last running haptics pattern stopped (HAPTICS_TERMINATED(100),
   /// `expired`, `error` or `user_double_tap`. The double tap is the
@@ -2497,6 +2601,12 @@ class BleEngine {
   // said" apart from "we correctly, silently rejected some as implausible
   // (stale-clock block) and never tallied them." See _handleSyncMarker.
   int _burstDroppedAtStart = 0;
+  // _crcFailuresData at HISTORY_START: a CRC-failed frame is archived
+  // nowhere, so a burst that saw one must not be ACKed (see HISTORY_END).
+  int _burstCrcAtStart = 0;
+  // CRC failures on the 'data' role only: a corrupt live/command frame
+  // carried no history record, so it must not refuse a burst.
+  int _crcFailuresData = 0;
   // Same snapshot for `_recordGate.droppedBelowFloor`: the trim gate needs to
   // know whether THIS burst's drops were all below the absolute floor, and the
   // gate's own counters span the whole connection.
@@ -2606,8 +2716,8 @@ class BleEngine {
     // then version milestones that help confirm which path dominates the drain.
     final shouldLogMilestone =
         count <= 3 || count == 10 || count == 50 || count == 100;
-    final key = 'v$version#$count';
-    if (!shouldLogMilestone || !_historicalOpticalDebugKeys.add(key)) return;
+    if (!shouldLogMilestone) return;
+    if (!_historicalOpticalDebugKeys.add('v$version#$count')) return;
 
     if (version == Record.r24 || version == Record.r12) {
       _log(
@@ -2689,6 +2799,7 @@ class BleEngine {
     if (p != BleConnState.listening) {
       state.batteryPackPct = null;
       _batteryPackEventTs = null;
+      _chargingMark = _wristMark = null;
     }
     if (p == BleConnState.idle || p == BleConnState.error) {
       state.hrBroadcast = null;
@@ -2838,17 +2949,7 @@ class BleEngine {
 
   /// Run [body] under the single in-flight guard. Chains onto the existing op so
   /// callers can never start two transport operations concurrently.
-  Future<T> _locked<T>(Future<T> Function() body) {
-    final completer = Completer<T>();
-    _opLock = _opLock.then((_) async {
-      try {
-        completer.complete(await body());
-      } catch (e, st) {
-        completer.completeError(e, st);
-      }
-    });
-    return completer.future;
-  }
+  Future<T> _locked<T>(Future<T> Function() body) => _opChain.add(body);
 
   // scan()/_scanLocked() moved to transport.dart (M2 §15) — the device-blind
   // radio half, reachable as a `part of` extension on this class.
@@ -2875,7 +2976,18 @@ class BleEngine {
         syncClockLost: state.syncClockLost,
         bondRefusals: state.bondRefusals,
         bandFirmware: state.firmware,
+        liveHrRecent: liveHrIsRecent(
+            _liveHrMono == null ? null : _monotonicSecs() - _liveHrMono!),
       );
+
+  /// Monotonic time of the last live heart rate from the band on this link,
+  /// for [bandStatus] only. Cleared when the link tears down and when another
+  /// band connects, so a reading never speaks for a later link or band.
+  double? _liveHrMono;
+
+  /// Fires once [kLiveHrFresh] after the last live heart rate, so a status
+  /// screen that is open re-reads [bandStatus] when the reading goes stale.
+  Timer? _liveHrExpiry;
 
   /// Read past pre-init/resetting states without an unbounded startup await.
   static const Duration _blockerProbe = Duration(seconds: 2);
@@ -2925,7 +3037,7 @@ class BleEngine {
   final Map<String, String> _advertisedGeneration = {};
 
   // ── connect ────────────────────────────────────────────────────────────────────
-  /// Idempotent connect. Serialised through [_opLock] so it can never overlap
+  /// Idempotent connect. Serialised through [_opChain] so it can never overlap
   /// another connect/disconnect. Returns true on a fully-ready link.
   Future<bool> connect(BluetoothDevice device, {String? generationHint}) =>
       _locked(() async {
@@ -2942,6 +3054,8 @@ class BleEngine {
     // cursor). Foreground engines preempt instead — awaiting the preempted
     // engine's teardown so two FBP ops never overlap. See [_claimBand].
     if (!await _claimBand(device.remoteId.str)) return false;
+    // A bounce's teardown is still dropping the old radio link; let it finish.
+    await _bounceTeardown;
     // Any prior session is dead to us now — tear it down before a new one.
     await _teardownSession(intentional: true);
     try {
@@ -3193,6 +3307,9 @@ class BleEngine {
       if (bandChanged) {
         state.strapNeedsReboot = false;
         state.syncClockLost = false;
+        _liveHrMono = null;
+        _liveHrExpiry?.cancel();
+        _liveHrExpiry = null;
       }
       _frameCorruption = FrameCorruptionDetector();
       _crcFailuresThisSession = 0;
@@ -3231,12 +3348,16 @@ class BleEngine {
       // banked. The startless HISTORY_END is expected, not hypothetical: the
       // historyEnd branch has its own `history_end_while_not_syncing` terminal.
       _burstDroppedAtStart = 0;
+      _burstCrcAtStart = _crcFailuresData;
       _burstDroppedBelowFloorAtStart = 0;
       // Re-seed the counter-regression watch from the durable counter_hw
       // cursor so a reboot is caught even across the reconnect it usually
       // causes, instead of only within a single unbroken connection.
       _counterRegression = CounterRegressionDetector(
         seedCounter: await cursorReader?.call('counter_hw'),
+        // gen4's 1 Hz kind is v24, gen5's is v18; a band only sends its own,
+        // and the generation is not always known this early.
+        seedKinds: const {Record.r24, 18},
       );
       _firmwareDecoder = FirmwareAwareR24Decoder();
       // The cursor reads above can park through a link drop; its teardown has
@@ -3264,9 +3385,8 @@ class BleEngine {
         // 10 s stays for foreground (cheap there, and the responsive case is
         // where a firmware-side idle policy would first show).
         if (_backgrounded) {
-          final last = _lastLinkValidAt;
-          if (last != null &&
-              DateTime.now().difference(last) < const Duration(seconds: 60)) {
+          if (stampWithin(_lastLinkValidAt, DateTime.now(),
+              const Duration(seconds: 60))) {
             return;
           }
         }
@@ -3640,17 +3760,33 @@ class BleEngine {
       // continues, and when present its bytes are collected as diagnostics
       // without ever becoming a requirement.
       Future<bool> requiredRegistration(String role) async {
-        try {
-          await gatt.subscribe(role);
-          return true;
-        } catch (e) {
-          _log('[BOOT gen5] required notification registration failed '
-              '($role): $e — connection failed.');
-          if (e is FlutterBluePlusException && isLinkAuthRefusal(e.code)) {
-            _recordBondRefusal();
+        for (var retry = 0;; retry++) {
+          try {
+            await gatt.subscribe(role);
+            return true;
+          } catch (e) {
+            final wait = registrationAuthRetryDelay(
+              retry: retry,
+              code: e is FlutterBluePlusException ? e.code : null,
+            );
+            if (wait != null && session.connected && _session == session) {
+              _log('[BOOT gen5] registration of $role refused ($e) — link '
+                  'encryption may still be settling, retrying in place '
+                  '(${retry + 1}/$kRegistrationAuthRetries).');
+              if (!await _bootstrapPause(
+                  session, wait, 'the encryption retry')) {
+                return false;
+              }
+              continue;
+            }
+            _log('[BOOT gen5] required notification registration failed '
+                '($role): $e — connection failed.');
+            if (e is FlutterBluePlusException && isLinkAuthRefusal(e.code)) {
+              _recordBondRefusal();
+            }
+            await _failConnect();
+            return false;
           }
-          await _failConnect();
-          return false;
         }
       }
 
@@ -4255,13 +4391,7 @@ class BleEngine {
     }
     if (silence.inSeconds > kLivenessFuseSeconds) {
       _log('No data for >${kLivenessFuseSeconds}s — bouncing the link.');
-      unawaited(
-        _teardownSession(intentional: false).then((_) {
-          _setPhase(
-            BleConnState.idle,
-          ); // surfaces 'disconnected' → caller reconnects
-        }),
-      );
+      _bounceLink();
       return;
     }
     if (shouldPauseMaintenanceTraffic(
@@ -4330,6 +4460,15 @@ class BleEngine {
     }
   }
 
+  /// True while [last] is less than [window] before [now]. A negative elapsed
+  /// (wall clock stepped back) counts as due, like BackfillPolicy does.
+  @visibleForTesting
+  static bool stampWithin(DateTime? last, DateTime now, Duration window) {
+    if (last == null) return false;
+    final e = now.difference(last);
+    return !e.isNegative && e < window;
+  }
+
   DateTime? _lastBatteryPollAt;
 
   /// Last LINK_VALID heartbeat actually sent — drives the backgrounded 60 s
@@ -4344,11 +4483,9 @@ class BleEngine {
   /// so the read AppState does right after connecting isn't immediately
   /// followed by a duplicate from the first keep-alive tick.
   Future<void> _pollBatteryIfDue({bool force = false}) async {
-    final last = _lastBatteryPollAt;
     if (!force &&
-        last != null &&
-        DateTime.now().difference(last).inSeconds <
-            kBatteryPollIntervalSeconds) {
+        stampWithin(_lastBatteryPollAt, DateTime.now(),
+            const Duration(seconds: kBatteryPollIntervalSeconds))) {
       return;
     }
     // KNOWN DEVIATION from the pinned idle contract (no idle polling loop —
@@ -4764,6 +4901,7 @@ class BleEngine {
         // detector below, alongside RecordGate.dropped for plausibility
         // rejections.
         _crcFailuresTotal++;
+        if (role == 'data') _crcFailuresData++;
         _crcFailuresThisSession++;
       }
       if (_frameCorruption.feed(frame.valid)) {
@@ -4855,6 +4993,9 @@ class BleEngine {
       _setHpsTerminal(_HpsTerminalKind.disconnected, drain: _drain);
     }
     _drain?.onLinkDown();
+    // Release callers parked on the dead link now; the locked teardown below
+    // can sit behind a connect()/arm that is itself parked on one of these.
+    _awaiter.failAll();
     if (!wasIntentional) {
       final reason = session.device.disconnectReason;
       _feedReconnectDetectors(
@@ -4878,7 +5019,10 @@ class BleEngine {
     // callback (we are inside one of the very subscriptions being cancelled);
     // the disconnect() teardown issues is a no-op on an already-dead link.
     unawaited(
-      Future<void>(() async {
+      // Under [_locked] so a reconnect's connect() can't claim the band while
+      // this teardown is still awaiting, then have the release below drop the
+      // NEW claim.
+      _locked(() async {
         if (_session != session) return; // a connect already replaced us
         await _teardownSession(intentional: false);
         // A claim held with no link is a stale claim (see [BandClaimPolicy]);
@@ -4901,12 +5045,15 @@ class BleEngine {
   /// disconnects inside 8 s of setup latch the re-pair guide on any platform.
   void _feedReconnectDetectors({required bool timedOut}) {
     final now = DateTime.now();
-    final sinceArm = _armTime == null
-        ? null
-        : now.difference(_armTime!).inMilliseconds / 1000.0;
-    final sinceBond = _bondTime == null
-        ? null
-        : now.difference(_bondTime!).inMilliseconds / 1000.0;
+    // A negative delta (wall clock stepped back) is unknown, not "quick".
+    double? since(DateTime? t) {
+      if (t == null) return null;
+      final d = now.difference(t);
+      return d.isNegative ? null : d.inMilliseconds / 1000.0;
+    }
+
+    final sinceArm = since(_armTime);
+    final sinceBond = since(_bondTime);
     if (_marginalRadio.connectionEnded(
       wasArmed: liveEnabled,
       secondsSinceArm: sinceArm,
@@ -5355,8 +5502,17 @@ class BleEngine {
         owner: owner,
       );
 
-  Future<bool> _sendGetDataRange({_Session? owner}) =>
-      _send(Cmd.getDataRange, _offloadPayload, owner: owner);
+  Future<bool> _sendGetDataRange({_Session? owner}) {
+    // Until this request is answered, the window in [state] is an earlier
+    // one's (it is only ever replaced, never cleared, so the support report
+    // keeps it); see [DeviceState.dataRangeFresh]. Published, so a reader
+    // drops the old window now rather than on the next unrelated change.
+    if (state.dataRangeFresh) {
+      state.dataRangeFresh = false;
+      onState(state);
+    }
+    return _send(Cmd.getDataRange, _offloadPayload, owner: owner);
+  }
   /// [beforeTransport]: see [_write] — where a request becomes the one the
   /// band's traffic can answer.
   Future<bool> _sendHistoricalData({
@@ -5637,7 +5793,10 @@ class BleEngine {
       final e = parseEvent(frame.inner, profile: profile);
       if (e != null) {
         _handleEventInfo(e);
-        onEvent?.call(e.eventId, e.tsEpoch, _innerHex(frame.inner), profile);
+        // A frame with no timestamp is handled above but never forwarded: the
+        // sinks store and replay-check by ts, and a null must not become 0.
+        final ts = e.tsEpoch;
+        if (ts != null) onEvent?.call(e.eventId, ts, _innerHex(frame.inner), profile);
       }
     }
     final entry = _session?.entry ?? kWhoopGen4;
@@ -6045,39 +6204,7 @@ class BleEngine {
       final r = _firmwareDecoder.decode(decodeTarget);
       if (r != null) {
         _logHistoricalOptics(r);
-        sample = Sample(
-          tsEpoch: r.tsEpoch,
-          counter: r.counter,
-          hr: r.hr,
-          rrIntervalsMs: List<int>.from(r.rrIntervalsMs),
-          // NULL, not 0: a decoder that emitted no gravity vector said the
-          // accel is ABSENT, and 0 g is a reading no wrist can produce (which
-          // is exactly why a run of them reads as a perfectly still one).
-          ax: r.accelG.isNotEmpty ? r.accelG[0] : null,
-          ay: r.accelG.length > 1 ? r.accelG[1] : null,
-          az: r.accelG.length > 2 ? r.accelG[2] : null,
-          spo2RedRaw: r.spo2RedRaw,
-          spo2IrRaw: r.spo2IrRaw,
-          // stored raw under the column it's always had. nothing reads it as a
-          // temperature — that's what the deprecation is warning about.
-          // ignore: deprecated_member_use
-          skinTempRaw: r.skinTempRaw,
-          // gen4 ambient-light ADC (u16 @inner[70]). Decoded on every
-          // historical record since forever and thrown away here — this was
-          // the ONLY hole left in SD-04: the column, the Sample field and the
-          // write all exist, but the live drain never handed the value over,
-          // so `ambient_raw` was NULL on every row the band ever delivered.
-          // 0 is the ADC-ABSENT sentinel (records.dart emits `optical ? u16@70
-          // : 0` for unconfirmed versions) and is mapped to NULL at the write
-          // in `_queueDecodedOneHz` — do not "fix" it by zero-filling here.
-          ambientRaw: r.ambientRaw,
-          // v24 u16 @72, the temperature candidate (relative). Null for any
-          // record without the v24 tail; never filled from skinTempRaw.
-          skinTempCand: parseV24Status(decodeTarget)?.temperatureCandidateRaw,
-          // Same field, same offset, same omission on this side: the record's
-          // sub-second was decoded and thrown away here too.
-          tsSubsec: r.tsSubsec,
-        );
+        sample = sampleFromGen4Historical(r, decodeTarget);
       }
     } else if (recType == Record.r10) {
       final r = parseR10Lite(frame.inner);
@@ -6110,6 +6237,8 @@ class BleEngine {
       );
       return;
     }
+    final stepCounter = sample.stepCount;
+    if (stepCounter != null) _stepProbe.observe(stepCounter);
     // PLAUSIBILITY GATE + FRONTIER (RecordGate, shared with the detectors).
     // Drop records whose unix is implausible vs wall-clock and (when known) the
     // strap's own GET_DATA_RANGE window — a previous owner's wandering-clock
@@ -6241,19 +6370,67 @@ class BleEngine {
         onState(state);
       }
     }
+    // Charging and wrist flags get the same freshness gate as battery_pct: a
+    // replayed event (any kind, including the BATTERY_LEVEL whose pct was
+    // refused above) is history, not the strap's state now. Poll/HELLO
+    // replies carry no ts_epoch and always pass.
+    // A replayed OFF is still taken when newer than the last flag event we
+    // applied: clearing claims nothing, and gen4 has no other way to learn it
+    // was unplugged while away. A replayed ON never applies.
+    final flagTs = (f['ts_epoch'] as num?)?.toInt();
+    final liveFlags = BatteryPolicy.acceptsEventReading(
+        flagTs, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    bool takeFlag(Object? v, int? mark) =>
+        liveFlags ||
+        (v == false && flagTs != null && (mark == null || flagTs >= mark));
+    // Watermark = newest ts seen, applied or not, so a replayed ON that was
+    // dropped still stops an older replayed OFF from sticking. Live/poll
+    // reads (no ts) stamp now.
+    int? advance(int? mark) {
+      final t = flagTs ?? _nowSec();
+      return mark == null || t > mark ? t : mark;
+    }
+
     if (f.containsKey('charging')) {
-      state.charging = f['charging'] as bool;
-      // Carry the EVENT's own strap timestamp alongside the flag. The strap
-      // dumps its buffered event log on connect and re-sends events it has
-      // already delivered, so a chargingOn frame is not evidence that the puck
-      // went on just now — only its timestamp is. Consumers that treat the
-      // transition as live (DeviceAlerts) gate on this; see #179.
-      state.chargingTs = (f['ts_epoch'] as num?)?.toInt();
-      onState(state);
+      final take = takeFlag(f['charging'], _chargingMark);
+      // A dropped replayed ON newer than what we applied (an old OFF that
+      // landed first) leaves that OFF stale: unknown beats wrong.
+      final staleOn = !take &&
+          f['charging'] == true &&
+          flagTs != null &&
+          (_chargingMark == null || flagTs >= _chargingMark!);
+      _chargingMark = advance(_chargingMark);
+      if (staleOn && state.charging == false) {
+        state.charging = null;
+        state.chargingTs = null;
+        onState(state);
+      }
+      if (take) {
+        state.charging = f['charging'] as bool;
+        // Carry the EVENT's own strap timestamp alongside the flag. The strap
+        // dumps its buffered event log on connect and re-sends events it has
+        // already delivered, so a chargingOn frame is not evidence that the
+        // puck went on just now, only its timestamp is. Consumers that treat
+        // the transition as live (DeviceAlerts) gate on this; see #179.
+        state.chargingTs = flagTs;
+        onState(state);
+      }
     }
     if (f.containsKey('on_wrist')) {
-      state.wristOn = f['on_wrist'] as bool;
-      onState(state);
+      final take = takeFlag(f['on_wrist'], _wristMark);
+      final staleOn = !take &&
+          f['on_wrist'] == true &&
+          flagTs != null &&
+          (_wristMark == null || flagTs >= _wristMark!);
+      _wristMark = advance(_wristMark);
+      if (staleOn && state.wristOn == false) {
+        state.wristOn = null;
+        onState(state);
+      }
+      if (take) {
+        state.wristOn = f['on_wrist'] as bool;
+        onState(state);
+      }
     }
     if (f.containsKey('clock_epoch')) {
       _absorbClockEpoch(f['clock_epoch'] as int);
@@ -6299,6 +6476,7 @@ class BleEngine {
         _strapHistoryNewestTs = newest;
         state.dataRangeOldest = oldest;
         state.dataRangeNewest = newest;
+        state.dataRangeFresh = true;
         onState(state);
         // A rejected read is not a range seen: the ledger row is written only
         // for the value we actually adopted. Through the same best-effort
@@ -6341,6 +6519,7 @@ class BleEngine {
       state.batteryPct = h.batteryPct ?? state.batteryPct;
       if (h.batteryPct != null) _batterySession = _session;
       state.wristOn = h.wristOn ?? state.wristOn;
+      _wristMark = _nowSec();
       onState(state);
     }
     // gen5's GET_HELLO (opcode 145) has its own layout, now decoded in full
@@ -6374,6 +6553,7 @@ class BleEngine {
         }
         state.charging = h.charging;
         state.wristOn = h.wristOn;
+        _chargingMark = _wristMark = _nowSec();
         state.hrBroadcast = h.hrBroadcast;
         state.firmware = h.firmwareVersion;
         onState(state);
@@ -6407,7 +6587,14 @@ class BleEngine {
       if (hr > 0) {
         state.liveHr = hr;
         state.liveHrAt = DateTime.now().millisecondsSinceEpoch;
+        _liveHrMono = _monotonicSecs();
+        _liveHrExpiry?.cancel();
+        _liveHrExpiry = Timer(kLiveHrFresh, () {
+          _liveHrExpiry = null;
+          onState(state);
+        });
         state.wristOn = (f['wearing'] as bool?) ?? state.wristOn;
+      _wristMark = _nowSec();
         onState(state);
       }
     }
@@ -6857,13 +7044,9 @@ class BleEngine {
         _log(
           '[SYNC] HighFreq prompt received — scheduling a one-shot historical refresh.',
         );
-        unawaited(
-          _startHistoricalRefresh(
-            trigger: BackfillTrigger.strap,
-            reason: 'high_freq_prompt',
-            refreshRange: true,
-          ),
-        );
+        // through the policy so the strap floor / empty-streak backoff apply
+        // and the periodic timer sees the stamp instead of doubling up
+        unawaited(_triggerBackfill(BackfillTrigger.strap));
         return;
       case EventId.highFreqSyncEnabled:
         _log('[SYNC] HighFreq sync enabled event received.');
@@ -7118,11 +7301,7 @@ class BleEngine {
       _log('[SYNC] short-count burst ALSO failed to commit — bouncing the '
           'link so the next session retries from a clean batch.');
       if (!_sessionIsStale(session)) {
-        unawaited(
-          _teardownSession(intentional: false).then((_) {
-            _setPhase(BleConnState.idle);
-          }),
-        );
+        _bounceLink();
       }
       return;
     }
@@ -7318,11 +7497,7 @@ class BleEngine {
         // bigger if we keep appending to the same buffer. A reconnect drops
         // the buffer, and the band re-delivers from its un-advanced cursor.
         if (!_sessionIsStale(session)) {
-          unawaited(
-            _teardownSession(intentional: false).then((_) {
-              _setPhase(BleConnState.idle); // caller's reconnect loop takes over
-            }),
-          );
+          _bounceLink();
         }
         return;
       case TrimAckVerdict.blockedNoDurableProgress:
@@ -7390,11 +7565,7 @@ class BleEngine {
             }
           }
           if (!_sessionIsStale(session)) {
-            unawaited(
-              _teardownSession(intentional: false).then((_) {
-                _setPhase(BleConnState.idle);
-              }),
-            );
+            _bounceLink();
           }
           return;
         }
@@ -7506,6 +7677,7 @@ class BleEngine {
       // live traffic from here.
       _historyAwaitingFirstStart = false;
       _burstDroppedAtStart = _recordGate.dropped;
+      _burstCrcAtStart = _crcFailuresData;
       _burstDroppedBelowFloorAtStart = _recordGate.droppedBelowFloor;
       _burstSerial++;
       d?.rearm();
@@ -7586,12 +7758,24 @@ class BleEngine {
       // advisory-only behaviour until a gen4 capture settles it. That is the
       // whole content of [BandEntry.burstCountGateEnforced]; do not flip it.
       final gateEnforced = session.entry.burstCountGateEnforced;
-      final validated = expected == null ||
-          !gateEnforced ||
-          d.validateBurst(
-            expectedPacketCount: expected,
-            droppedThisBurst: droppedThisBurst,
-          );
+      // gen4's count gate is advisory, but a CRC-failed frame is a definite
+      // loss that is stored nowhere: ACKing would trim it from flash. Refuse
+      // through the same bounded path (15 failures -> stuck, data kept). The
+      // baseline moves only at HISTORY_START, so a bare END re-offer stays
+      // refused until the band re-sends the burst.
+      final crcLoss = !gateEnforced && _crcFailuresData > _burstCrcAtStart;
+      if (crcLoss) {
+        d.consecutiveValidationFailures++;
+      } else if (!gateEnforced) {
+        d.consecutiveValidationFailures = 0;
+      }
+      final validated = !crcLoss &&
+          (expected == null ||
+              !gateEnforced ||
+              d.validateBurst(
+                expectedPacketCount: expected,
+                droppedThisBurst: droppedThisBurst,
+              ));
       // The band computed `expected` for the window that just closed; count
       // members arriving after this marker (re-offer-cycle chatter) must not
       // inflate the tally a re-validation of this same burst judges.
@@ -8049,6 +8233,42 @@ class BleEngine {
         '${_recordGate.dropped} dropped). Still listening for live records.',
       );
       _setHpsTerminal(_HpsTerminalKind.success, drain: d);
+      // The band handed over everything it had and it is all durable: nothing
+      // exists past the frontier as of now. A strap that went quiet at wake
+      // never moves the data edge again, and this is how Home learns the
+      // night is over without waiting out the 12 h give-up (recoveryStateOf).
+      // Written before _noteStored so the derive it schedules reads it.
+      //
+      // Stamped in the STRAP's clock, the frame rec_ts and the wake are in:
+      // a strap running 30 min behind the phone would otherwise make a full
+      // sync at 03:00 look 30 min past a "wake" that is only its newest
+      // record (#448). No strap↔wall correlation yet, no marker.
+      final frontier = _recordGate.frontierTs;
+      final newest = _sessionNewestUnix;
+      final clock = _clockRef;
+      // Re-checked here: the ledger writes above parked this handler, and a
+      // replacement session must not lend it its frontier and clock.
+      if (!_sessionIsStale(session) &&
+          _historyTaskGen == taskGen &&
+          DrainedEmptyPolicy.shouldStamp(
+            tailDurable: tailDurable,
+            hasClockRef: clock != null,
+            bufferedRecords: d.bufferedRecords,
+            frontierSec: frontier,
+            newestSec: newest,
+            gapSec: LocalDb.kDrainedEmptyGapSec,
+          )) {
+        await _bestEffortLedgerWrite(() async {
+          await LocalDb.noteDrainedEmpty(
+            atSec: DateTime.now().millisecondsSinceEpoch ~/ 1000 -
+                clock!.driftSec,
+            frontierSec: frontier,
+          );
+          // An empty drain banks nothing, so no derive is guaranteed to
+          // re-read the night; restate it here (a cheap DB-only pass).
+          await LocalDb.refreshComputeFreshness();
+        });
+      }
       _noteStored();
       await _onOffloadFinished();
     }
@@ -8444,6 +8664,8 @@ class BleEngine {
       '[SYNC] OFFLOAD SUMMARY: records=${report.records} '
       'batches=${report.batches} complete=${report.complete}',
     );
+    final stepLine = _stepProbe.takeSummary();
+    if (stepLine != null) _log('[SYNC] strap step counter: $stepLine');
     return report;
   }
 
@@ -9478,7 +9700,8 @@ class BleEngine {
     if (_liveApplied.hr) {
       final hrAtMs = state.liveHrAt;
       final hrDelivering = hrAtMs != null &&
-          DateTime.now().millisecondsSinceEpoch - hrAtMs < 60 * 1000;
+          DateTime.now().millisecondsSinceEpoch - hrAtMs <
+              kLiveHrFresh.inMilliseconds;
       if (!hrDelivering) {
         await _send(Cmd.toggleRealtimeHr, const [0x01], owner: session);
       }
@@ -9515,6 +9738,25 @@ class BleEngine {
     _log('Disconnected.');
   });
 
+  /// Tear the link down and surface idle so the caller's reconnect loop runs.
+  /// Idle goes out BEFORE the teardown's awaits (like [_onLinkDown]): the
+  /// session is already detached by then, so a replacement that claims the
+  /// engine mid-teardown sets its own phase afterwards instead of being
+  /// stomped, and the disconnected transition (pedometer / HR trace cleanup)
+  /// is never skipped.
+  void _bounceLink() {
+    final td = _teardownSession(intentional: false);
+    _bounceTeardown = td;
+    unawaited(td.whenComplete(() {
+      if (identical(_bounceTeardown, td)) _bounceTeardown = null;
+    }));
+    _setPhase(BleConnState.idle);
+  }
+
+  /// The in-flight teardown of a bounced (still alive) link. [connect] waits
+  /// for it: its trailing device.disconnect() must not land on the new link.
+  Future<void>? _bounceTeardown;
+
   /// Tear down the current session: cancel every subscription + timer, drop the
   /// BLE link, null all per-connection state. Called for BOTH intentional
   /// disconnect and (via [_onLinkDown]) an OS-driven drop.
@@ -9523,6 +9765,14 @@ class BleEngine {
     if (session == null) return;
     session.intentionalClose = intentional;
     _linkDownAt = _monotonicSecs();
+    // The band's window describes this link's drain; the next link has to
+    // ask again before anything reads it as current. The values stay for the
+    // support report; see [DeviceState.dataRangeFresh]. Published here, when
+    // it flips: not every teardown is followed by a phase change that would.
+    if (state.dataRangeFresh) {
+      state.dataRangeFresh = false;
+      onState(state);
+    }
     // SYNCHRONOUSLY, before any await: see `_Session.closing`. Ingress freezes
     // here — the receive guards drop anything for a closing session, and the
     // notification subscriptions are cancelled before anything is awaited —
@@ -9598,6 +9848,10 @@ class BleEngine {
     // debounce timer so it doesn't fire into a dead connection.
     _deriveTimer?.cancel();
     _deriveTimer = null;
+    // Live HR freshness describes this link only.
+    _liveHrExpiry?.cancel();
+    _liveHrExpiry = null;
+    _liveHrMono = null;
     if (_firstPending != null) {
       _firstPending = null;
       onDataStored?.call();
@@ -9633,6 +9887,9 @@ class BleEngine {
     // permanently downgraded live streams on the evidence of a session that
     // never armed the raw flood.
     _armTime = null;
+    // Same for `_bondTime`: a reconnect that dies before its own handshake
+    // would otherwise count as a quick post-bond timeout off the old stamp.
+    _bondTime = null;
     await session.teardown();
     // ALWAYS drop the radio link, not just on an intentional disconnect. Every
     // self-initiated bounce (liveness fuse, ACK-exhausted, commit-failed) tears

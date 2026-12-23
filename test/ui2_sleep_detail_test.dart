@@ -13,6 +13,7 @@ import 'package:openstrap_edge/data/local_repository.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/models/metric.dart';
 import 'package:openstrap_edge/ui2/screens/screens.dart';
+import 'package:openstrap_edge/ui2/screens/sleep_load.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
 import 'package:openstrap_edge/state/prefs.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -564,6 +565,33 @@ void main() {
       expect(stepped.day, '2026-05-19');
       expect(stepped.latestDay, '2026-05-22');
     });
+
+    test('failed timeline still loads history independently', () async {
+      final repo = _FailingTimelineRepo();
+      final failed = <SleepSection>[];
+      final loaded = <SleepSection>[];
+      final data = await SleepData.load(
+        repo,
+        onSection: (s, _) => loaded.add(s),
+        onSectionFailed: failed.add,
+      );
+      expect(failed, [SleepSection.signals]);
+      expect(loaded, [SleepSection.dates, SleepSection.night]);
+      expect(data.tstHistory, [420]);
+    });
+
+    test('failed history still emits signals independently', () async {
+      final repo = _FailingHistoryRepo();
+      final failed = <SleepSection>[];
+      final loaded = <SleepSection>[];
+      await SleepData.load(
+        repo,
+        onSection: (s, _) => loaded.add(s),
+        onSectionFailed: failed.add,
+      );
+      expect(failed, [SleepSection.history]);
+      expect(loaded, [SleepSection.dates, SleepSection.night, SleepSection.signals]);
+    });
   });
 
   group('sleepScrubTempDelta', () {
@@ -575,6 +603,35 @@ void main() {
     test('zero carries no sign it does not have', () {
       expect(sleepScrubTempDelta(0), '±0.0');
       expect(sleepScrubTempDelta(-0.04), '±0.0');
+    });
+  });
+
+  group('sleepScrubTempSmoothed', () {
+    List<Map<String, num>> series(List<(int, num)> pts) =>
+        [for (final (t, v) in pts) {'t': t, 'v': v}];
+
+    test('medians the window, so a lone spike does not jump the reading', () {
+      // Five 5-min samples; the one at t=600 is a spike. The median ignores it.
+      final s = series([(0, 1), (300, 2), (600, 20), (900, 3), (1200, 2)]);
+      expect(sleepScrubTempSmoothed(s, 600), 2);
+    });
+
+    test('an even count averages the two middle samples', () {
+      // Around t=0 the 900 s window takes t=0,300,600,900 -> [1,2,20,3].
+      final s = series([(0, 1), (300, 2), (600, 20), (900, 3), (1200, 2)]);
+      expect(sleepScrubTempSmoothed(s, 0), 2.5);
+    });
+
+    test('a lone sample in range returns itself, out of range is null', () {
+      final s = series([(0, 7)]);
+      expect(sleepScrubTempSmoothed(s, 0), 7);
+      expect(sleepScrubTempSmoothed(s, 950), isNull);
+    });
+
+    test('no samples and a non-list are null, never imputed', () {
+      expect(sleepScrubTempSmoothed(series([(0, 1)]), 100000), isNull);
+      expect(sleepScrubTempSmoothed(null, 0), isNull);
+      expect(sleepScrubTempSmoothed('nope', 0), isNull);
     });
   });
 
@@ -878,4 +935,27 @@ class _HeldOverRepo extends LocalRepository {
   Future<List<Map<String, dynamic>>> sleepWindows(
           {int days = 60, String? before}) async =>
       [];
+}
+
+class _FailingTimelineRepo extends _HeldOverRepo {
+  @override
+  Future<Map<String, dynamic>> getDayTimeline(String date) async =>
+      throw StateError('timeline boom');
+
+  @override
+  Future<Map<String, dynamic>> getChart(String metric,
+          {int? from, int? to, Set<String> signals = const {}}) async =>
+      metric == 'sleep'
+          ? {
+              'points': [
+                {'t': 1000, 'v': 420},
+              ],
+            }
+          : {};
+}
+
+class _FailingHistoryRepo extends _HeldOverRepo {
+  @override
+  Future<Map<String, dynamic>> getInsights() async =>
+      throw StateError('insights boom');
 }

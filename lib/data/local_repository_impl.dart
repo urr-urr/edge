@@ -18,10 +18,11 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import '../compute/staging_provenance.dart';
 import '../compute/crossday_pipeline.dart' show strainTargetAsOf;
+import '../compute/substrate.dart' show monotonizeBeatAxis, plausibleRrOrNull;
 import '../compute/derivation_engine.dart';
 import '../compute/findings.dart' show servedReadiness;
 import '../compute/hr_max.dart';
@@ -85,15 +86,29 @@ class LocalRepositoryImpl extends LocalRepository {
   @override
   Future<void> discardActivity(ActivitySuggestion suggestion) async {
     await ActivityStore(await LocalDb.instance).discard(suggestion);
-    // Fork: not awaited, here and below. The review waits up to 90 s for a
-    // running analysis, and the cards stayed locked for that long; the list
-    // they are drawn from is already right.
-    unawaited(onActivitiesChanged?.call());
+    _activitiesChangedInBackground();
+  }
+
+  /// Starts the post-decision review (cross-day rollup) without making the
+  /// caller wait for it. The decision itself is already committed when this
+  /// runs; the review can sit behind a heavy derive for up to a minute and a
+  /// half, and the review screen used to hold the confirmed card on screen —
+  /// with its buttons silently disabled — for that whole time (#1173). The
+  /// review bumps `insightsRevision` when it lands, so screens still catch up.
+  void _activitiesChangedInBackground() {
+    final changed = onActivitiesChanged;
+    if (changed == null) return;
+    // Future.sync: a callback that throws before returning its future must
+    // not escape either — the decision is already committed (#1174 review).
+    unawaited(Future<void>.sync(changed).catchError((Object e) {
+      debugPrint('[activity-review] post-decision refresh: $e');
+    }));
   }
 
   @override
   Future<void> confirmActivity(ActivitySuggestion suggestion, {
     int? startTs, int? endTs, String? workoutType,
+    List<ActivitySuggestion> mergeWith = const [],
   }) async {
     final start = startTs ?? suggestion.startTs;
     final end = endTs ?? suggestion.endTs;
@@ -101,26 +116,32 @@ class LocalRepositoryImpl extends LocalRepository {
       await _writeManualSession(startTs: start, endTs: end,
         type: workoutType ?? suggestion.sport ?? 'other',
         validateAgainstId: 'suggestion:${suggestion.id}',
-        sessionId: 'suggestion:${suggestion.id}', suggestion: suggestion);
-      await HealthExporter.exportWorkoutId('suggestion:${suggestion.id}');
+        sessionId: 'suggestion:${suggestion.id}', suggestion: suggestion,
+        mergeWith: mergeWith);
+      // Best-effort and never throws; the session row is committed above. Not
+      // awaited: on iOS it queues behind any HealthKit write already holding
+      // the workout lock, and the confirm must not wait on that (#1173).
+      unawaited(HealthExporter.exportWorkoutId('suggestion:${suggestion.id}'));
     } else {
-      // DB write + Health write in one critical section: a concurrently
-      // running per-day export must not read the pre-confirm state and write
-      // the nap after a removal, and vice versa.
+      // The DB write stays inside the nap Health lock: a concurrently running
+      // per-day export must not read the pre-confirm state.
       await HealthNapExporter.shared.synchronized(() async {
         await ActivityStore(await LocalDb.instance).confirm(suggestion,
           startTs: start, endTs: end,
           edited: start != suggestion.startTs || end != suggestion.endTs);
-        // A nap the user just confirmed goes to Apple Health right away (iOS);
-        // the exporter re-checks the row and the main-sleep overlap itself.
-        await HealthNapExporter.exportConfirmedNap(
-          dayId: dayLabelOf(DateTime.fromMillisecondsSinceEpoch(start * 1000)),
-          startTs: start,
-          endTs: end,
-        );
       });
+      // A nap the user just confirmed goes to Apple Health right away (iOS),
+      // but the confirm does not wait for the HealthKit write (#1174 review).
+      // exportNap takes the same lock and re-reads the row, its end and the
+      // main-sleep overlap at write time, so a removal or edit that lands
+      // first wins; a failed write is queued for the per-day pass to retry.
+      unawaited(HealthNapExporter.exportConfirmedNap(
+        dayId: dayLabelOf(DateTime.fromMillisecondsSinceEpoch(start * 1000)),
+        startTs: start,
+        endTs: end,
+      ));
     }
-    unawaited(onActivitiesChanged?.call());
+    _activitiesChangedInBackground();
   }
 
   // ── helpers ────────────────────────────────────────────────────────────────
@@ -218,10 +239,17 @@ class LocalRepositoryImpl extends LocalRepository {
   /// this class read the same artifact (`getDayHeart`, the sleep-debt block,
   /// the load block …). Gating one caller would have left the other five
   /// serving the numbers the gate exists to withhold.
-  Future<Map<String, dynamic>?> _crossDay() async {
-    final a = await _crossDayArtifact();
-    if (a == null) return null;
-    return crossDayStaleReason(a, _todayLocalLabel()) == null ? a : null;
+  Future<Map<String, dynamic>?> _crossDay() {
+    Future<Map<String, dynamic>?> load() async {
+      final a = await _crossDayArtifact();
+      if (a == null) return null;
+      return crossDayStaleReason(a, _todayLocalLabel()) == null ? a : null;
+    }
+
+    final memo = Zone.current[_dayBundleMemo]
+        as Map<String, Future<Map<String, dynamic>?>>?;
+    // NUL can't occur in a day label, so this key never collides with one.
+    return memo == null ? load() : (memo['\u0000crossday'] ??= load());
   }
 
   /// The stored artifact, UNGATED — only `_crossDay` and `getInsights` may
@@ -290,6 +318,26 @@ class LocalRepositoryImpl extends LocalRepository {
   Future<Map<String, dynamic>?> _bundleForDate(String date) async =>
       await _bundle(date) ??
       (_isTodayLabel(date) ? await _latestBundle() : null);
+
+  /// Readiness for a day drill-down. Today's own day serves what the ring and
+  /// the chart serve: the frozen headline when pinned, nothing while the night
+  /// is held (#448). The raw bundle scalar drifts with every later re-derive
+  /// and carries a partial-night number while held.
+  Future<num?> _dayReadiness(Map<String, dynamic> b) async {
+    final raw = _scalar(b, 'readiness');
+    final today = _todayLocalLabel();
+    if (b['date'] != today) return raw;
+    final pin = await LocalDb.headlinePinFor(today);
+    if (pin != null) return pin;
+    final fresh = await _freshness('today');
+    final recheckAt = (fresh?['overnight_recheck_at'] as num?)?.toInt();
+    if (recheckAt != null &&
+        _nowSec() < recheckAt &&
+        fresh?['today_day']?.toString() == today) {
+      return null;
+    }
+    return raw;
+  }
 
   /// THE read seam for the compact curve format: every bundle this class serves
   /// comes through here, so downstream readers keep seeing plain [{t,v}] lists
@@ -497,6 +545,15 @@ class LocalRepositoryImpl extends LocalRepository {
     final provisionalRhr = nightSettling ? _scalar(todayBundle, 'rhr') : null;
     final provisionalRmssd =
         nightSettling ? _scalar(todayBundle, 'rmssd') : null;
+    // Respiratory rate and skin temperature too, so all four vitals turn grey
+    // together instead of two staying blank until the night settles. Only a
+    // measured value travels: an absent one keeps its reason on the settled key.
+    final provisionalResp = nightSettling && todayBundle != null
+        ? _respObj(todayBundle)
+        : null;
+    final provisionalSkin = nightSettling && todayBundle != null
+        ? await _skinTempBlock(todayBundle)
+        : null;
     if (b == null && wakeFeatures == null) {
       return {
         'daily': const {},
@@ -693,6 +750,13 @@ class LocalRepositoryImpl extends LocalRepository {
       // returns null when there is no `resp_rate` scalar, which is the real
       // condition, and it falls back to 0.5 when rsa is missing.
       if (sleepBundle != null) 'resp': ?_respObj(sleepBundle),
+      if (provisionalResp?['value'] != null)
+        'resp_provisional': {...provisionalResp!, 'provisional': true},
+      // As is: the block's own `provisional` already means "settle band not
+      // measured yet" (skinTempText words it), so the key carries this one.
+      if (provisionalSkin?['value'] != null ||
+          provisionalSkin?['dev_c'] != null)
+        'skin_temp_provisional': provisionalSkin,
       'hrv': hrv,
       'skin_temp': sleepBundle != null
           ? await _skinTempBlock(sleepBundle)
@@ -1011,7 +1075,7 @@ class LocalRepositoryImpl extends LocalRepository {
       'served_day': served,
       'hr': hrCurve, // [{t, v}] — detail_cards reads e['v']
       'resting_hr': _scalar(b, 'rhr')?.round(),
-      'recovery': _scalar(b, 'readiness'),
+      'recovery': await _dayReadiness(b),
       'avg_hr': _avgHr(hrCurve),
       'max_hr': _sub(b, 'hr_stats')?['max'] ?? _maxHr(hrCurve),
       'hrv': {
@@ -1114,10 +1178,16 @@ class LocalRepositoryImpl extends LocalRepository {
       String date) async {
     const none = (nn: <double>[], rawBeats: 0, cleanFraction: 0.0);
     final row = await LocalDb.dayResult(date);
-    final w = row == null ? null : jsonDecode(row['window_json'] as String? ?? '{}');
+    if (row == null) return none;
+    Object? w;
+    try {
+      w = jsonDecode(row['window_json'] as String? ?? '{}');
+    } catch (_) {
+      return none;
+    }
     if (w is! Map) return none;
-    final on = w['onset_ms'] as num?, off = w['offset_ms'] as num?;
-    if (on == null || off == null || off <= on) return none;
+    final on = w['onset_ms'], off = w['offset_ms'];
+    if (on is! num || off is! num || off <= on) return none;
     // rr_ts_ms == rec_ts * 1000, so `rec_ts >= ceil(on/1000)` and
     // `rec_ts <= floor(off/1000)` is the same set of beats as bounding on
     // rr_ts_ms directly — no beat either side of the window sneaks in.
@@ -1125,15 +1195,28 @@ class LocalRepositoryImpl extends LocalRepository {
       fromRecTs: (on / 1000).ceil(),
       toRecTs: (off / 1000).floor(),
     );
+    // Beat time is `beat_ts_ms` first, `rr_ts_ms` (the whole-second staircase)
+    // only where it is NULL, same as derive_prepare. Order is the query's
+    // (detection order) and is the rhythm, so it is never sorted: a modelled
+    // beat time that runs backwards is only clamped, see [monotonizeBeatAxis].
     final ts = <double>[], rr = <double>[];
     for (final r in rows) {
-      final t = r['rr_ts_ms'] as num?, v = r['rr_ms'] as num?;
+      final t = (r['beat_ts_ms'] ?? r['rr_ts_ms']) as num?;
+      final raw = r['rr_ms'] as num?;
+      // Plausibility first, like derive_prepare: a refused beat must not sit on
+      // the axis and clamp the beats after it, and rawBeats matches the bundle.
+      final v = raw == null ? null : plausibleRrOrNull(raw);
       if (t == null || v == null) continue;
       ts.add(t.toDouble());
-      rr.add(v.toDouble());
+      rr.add(v);
     }
-    if (rr.length < 2) return none;
-    final c = ana.correctRr(rr, rrTsMs: ts);
+    if (rr.length < 2) {
+      monotonizeBeatAxis(ts);
+      return none;
+    }
+    // A night is ~29k beats and correctRr sorts a sliding window per beat, so
+    // it runs off the UI isolate like the other compute paths here.
+    final c = await Isolate.run(() => nightBeatsCompute(ts, rr));
     return (nn: c.nn, rawBeats: rr.length, cleanFraction: c.cleanFraction);
   }
 
@@ -1999,7 +2082,7 @@ class LocalRepositoryImpl extends LocalRepository {
     final b = await _bundleForDate(date);
     if (b == null) return const {};
     return {
-      'readiness': _scalar(b, 'readiness'),
+      'readiness': await _dayReadiness(b),
       'resting_hr': _scalar(b, 'rhr')?.round(),
     };
   }
@@ -2683,8 +2766,9 @@ class LocalRepositoryImpl extends LocalRepository {
       // Heart-rate recovery (bpm drop in 60 s) backfilled during derivation.
       'hrr60': (r['hrr_bpm'] as num?)?.round(),
       // Submax VO2max estimate (ml/kg/min), backfilled from one completed km
-      // route split — see `_submaxVo2maxFromSplits`. ESTIMATE tier; null on
-      // any session without a qualifying steady bout, never fabricated.
+      // route split or a few consecutive steady ones — see
+      // `_submaxVo2maxFromSplits`. ESTIMATE tier; null on any session without
+      // a qualifying steady bout, never fabricated.
       // Served empty, not stored empty, for a session that carries weight now:
       // one banked while it was a hike, then retyped to a ruck or given a
       // pack, was worked out as if unloaded. Retyping it back serves it again.
@@ -2745,7 +2829,10 @@ class LocalRepositoryImpl extends LocalRepository {
         final raw = rawBySession[w['id']];
         final b = banked[w['id']];
         if (b != null && (s?['covered'] ?? s?['n'] ?? 0) < b) continue;
-        if (s != null && (s['n'] ?? 0) != 0) {
+        // Same abstention as the peak: an all-junk window has no mean either.
+        final sqlMaxOk =
+            s != null && (s['max_hr'] ?? 0) >= kHrFloorBpm;
+        if (s != null && (s['n'] ?? 0) != 0 && sqlMaxOk) {
           w['avg_hr'] = (s['avg_hr'] as num).round();
         }
         // Peak: smoothed-from-raw (authoritative, matches the detail screen);
@@ -2756,14 +2843,23 @@ class LocalRepositoryImpl extends LocalRepository {
         if (smax != null) {
           w['max_hr'] = smax;
         } else if (s != null && (s['n'] ?? 0) != 0) {
-          w['max_hr'] ??= (s['max_hr'] as num).toInt();
+          // The SQL max is ceiling-bounded only: an all-junk window comes back
+          // as 0 (all above the ceiling) or a sub-floor value (all junk low).
+          // Neither is a reading; leave it null like the detail screen.
+          final sqlMax = (s['max_hr'] as num).toInt();
+          if (sqlMax >= kHrFloorBpm) w['max_hr'] ??= sqlMax;
         }
         // Trough: same treatment. Raw pruned → the floor-bounded SQL min.
         final smin = raw == null ? null : smoothedMinHr(raw, age: age);
         if (smin != null) {
           w['min_hr'] = smin;
         } else if (s != null && (s['n'] ?? 0) != 0) {
-          w['min_hr'] = (s['min_hr'] as num).toInt();
+          // Floor-bounded only: all-junk-low comes back 0, all-junk-high is
+          // above the ceiling. Neither is a reading; leave it null.
+          final sqlMin = (s['min_hr'] as num).toInt();
+          if (sqlMin >= kHrFloorBpm && sqlMin <= hrCeilingForAge(age)) {
+            w['min_hr'] = sqlMin;
+          }
         }
       }
     } catch (_) {
@@ -3067,7 +3163,7 @@ class LocalRepositoryImpl extends LocalRepository {
   Future<_ZoneAnchors> _zoneAnchors() async {
     try {
       return _ZoneAnchors(
-        observedCeilingBpm: (await _observedCeiling())?.bpm,
+        observedCeilingBpm: (await LocalDb.observedHrCeiling())?.bpm,
         restingHrHistory: await LocalDb.trailingSeriesValues('rhr', 28),
       );
     } catch (_) {
@@ -3408,20 +3504,23 @@ class LocalRepositoryImpl extends LocalRepository {
     // Clear the OLD Health window before the retimed row overwrites it — the
     // caller's subsequent exportWorkoutId only deletes inside the NEW window,
     // so a narrowed/moved retime would otherwise leave the previous sample
-    // stranded outside it.
+    // stranded outside it. The delete and the row write share one lock hold,
+    // so no export can read the old row in between and write it back.
+    //
+    // A retimed session keeps its id, so the OLD row is replaced rather than
+    // orphaned — including its GPS route, which still belongs to it.
+    Future<Map<String, dynamic>> write() => _writeManualSession(
+          startTs: startTs,
+          endTs: endTs,
+          existing: existing,
+          validateAgainstId: id,
+        );
     final oldStart = (existing['start_ts'] as num?)?.toInt();
     final oldEnd = (existing['end_ts'] as num?)?.toInt();
     if (oldStart != null && oldEnd != null) {
-      await HealthExporter.deleteWorkoutWindow(oldStart, oldEnd);
+      return HealthExporter.retimeWorkout(oldStart, oldEnd, write);
     }
-    // A retimed session keeps its id, so the OLD row is replaced rather than
-    // orphaned — including its GPS route, which still belongs to it.
-    return _writeManualSession(
-      startTs: startTs,
-      endTs: endTs,
-      existing: existing,
-      validateAgainstId: id,
-    );
+    return write();
   }
 
   static bool _hasBankedScore(Map<String, dynamic> row) =>
@@ -3472,6 +3571,7 @@ class LocalRepositoryImpl extends LocalRepository {
     String? sessionId,
     String source = 'manual',
     ActivitySuggestion? suggestion,
+    List<ActivitySuggestion> mergeWith = const [],
   }) async {
     // Re-check at the write seam. The form validates live, but its snapshot of
     // saved spans can be stale by the time save is tapped (a background derive
@@ -3549,31 +3649,47 @@ class LocalRepositoryImpl extends LocalRepository {
     // trace all band on the SAME ceiling this write did — `putSession` is
     // INSERT-OR-REPLACE, so omitting it would blank an edit's existing stamp.
     row['device_family'] = deviceFamily;
+    var wrote = true;
     if (suggestion != null) {
-      await ActivityStore(await LocalDb.instance).confirm(suggestion,
-        startTs: startTs, endTs: endTs, session: row);
+      wrote = await ActivityStore(await LocalDb.instance).confirm(suggestion,
+        startTs: startTs, endTs: endTs, session: row, mergeWith: mergeWith);
     } else {
       await LocalDb.putSession(row);
     }
 
-    // ponytail: row and stamp are two txns; a stop between them leaves
-    // the stamp missing; the rescore no-change branch only adds missing stamps,
-    // so a stale old-window wearable stamp can persist (over-mask only).
-    await _stampSessionSensor(row['id'] as String, hrRows);
-
-    // Retire the fragment(s) this window supersedes, so the athlete isn't
-    // asked "did you work out?" about the session they just logged.
-    try {
-      final sug = await LocalDb.activeWorkoutSuggestions();
-      for (final id in supersededSuggestionIds(
-        sug,
-        startSec: startTs,
-        endSec: endTs,
-      )) {
-        await LocalDb.dismissWorkoutSuggestion(id);
+    if (wrote) {
+      // ponytail: row and stamp are two txns; a stop between them leaves
+      // the stamp missing; the rescore no-change branch only adds missing stamps,
+      // so a stale old-window wearable stamp can persist (over-mask only).
+      await _stampSessionSensor(row['id'] as String, hrRows,
+          window: (startTs, endTs));
+    } else {
+      final existingStamp = await (await LocalDb.instance).query(
+          'session_sensor',
+          where: 'session_id = ?',
+          whereArgs: [row['id']],
+          limit: 1);
+      if (existingStamp.isEmpty) {
+        await _stampSessionSensor(row['id'] as String, hrRows,
+            window: (startTs, endTs));
       }
-    } catch (_) {
-      /* suggestion cleanup is best-effort — the session is already saved */
+    }
+    if (wrote && suggestion == null) {
+
+      // Retire the fragment(s) this window supersedes, so the athlete isn't
+      // asked "did you work out?" about the session they just logged.
+      try {
+        final sug = await LocalDb.activeWorkoutSuggestions();
+        for (final id in supersededSuggestionIds(
+          sug,
+          startSec: startTs,
+          endSec: endTs,
+        )) {
+          await LocalDb.dismissWorkoutSuggestion(id);
+        }
+      } catch (_) {
+        /* suggestion cleanup is best-effort — the session is already saved */
+      }
     }
 
     return {
@@ -4115,13 +4231,20 @@ class LocalRepositoryImpl extends LocalRepository {
     }
   }
 
-  /// Submax VO2max (see `ana.vo2maxSubmaxEstimate`) from ONE completed km
-  /// split of this session's route — a real known distance held over a real
-  /// known duration, with the split's own average HR.
+  /// Share of a joined stretch's 10 s bins that must hold an HR sample
+  /// (`rmath.hrStatsInWindow`). An internal choice.
+  static const double _vo2maxStretchMinHrCoverage = 0.8;
+
+  /// Submax VO2max (see `ana.vo2maxSubmaxEstimate`) from completed km splits
+  /// of this session's route — a real known distance held over a real known
+  /// duration, with the splits' own average HR. One km when one lasts the
+  /// minimum bout (the longest such km), else the fewest consecutive steady
+  /// kms that do ([rmath.selectSteadyBout]). Before, a run faster than
+  /// 5:00/km throughout never had a km long enough and got no estimate.
   ///
-  /// ponytail: picks the LONGEST full (1000 m) split rather than detecting a
-  /// genuinely steady-pace segment within it (warm-up/surge/fade all still
-  /// land inside the chosen km and blur its average). The %HRR gate in
+  /// ponytail: still works on whole km splits rather than detecting a
+  /// genuinely steady-pace segment within them (warm-up/surge/fade all still
+  /// land inside a chosen km and blur its average). The %HRR gate in
   /// `vo2maxSubmaxEstimate` is what actually catches most of the damage that
   /// causes; upgrade to a pace-variance-gated sub-window if the %HRR band
   /// keeps admitting bouts that don't look steady on the recorded curve.
@@ -4135,9 +4258,12 @@ class LocalRepositoryImpl extends LocalRepository {
   }) async {
     try {
       if (!await LocalDb.sessionHasRoute(id)) return null;
-      final rows = await LocalDb.routePoints(id);
-      if (rows.length < 2) return null;
-      final points = [for (final r in rows) RoutePoint.fromRow(r)];
+      // Clipped to the session's exact window, without the route screen's
+      // pad: after a workout is shortened, points outside its window must not
+      // make kms (single or joined) it no longer holds, and a 5 s overhang
+      // could still complete the last one.
+      final points = await _sessionRoutePoints(id, exactWindow: true);
+      if (points == null) return null;
       final hr = [
         for (final r in hrRows)
           HrSample(
@@ -4151,29 +4277,53 @@ class LocalRepositoryImpl extends LocalRepository {
       // divide a duration by, so its "speed" is just noise.
       // Running pace only: a walked or hiked km is not a valid bout for the
       // estimate, and the slowest km of a mixed session must not be one.
-      final full = [
-        for (final s in splits)
-          if (s.meters >= 999 &&
-              s.durationSec > 0 &&
-              s.meters / s.durationSec >= ana.vo2maxRunThresholdMps)
-            s
-      ];
-      if (full.isEmpty) return null;
-      full.sort((a, b) => b.durationSec.compareTo(a.durationSec));
-      final best = full.first;
-      if (best.avgHr == null || best.durationSec <= 0) return null;
+      // One km lasting the minimum bout is used as before; a session faster
+      // than that throughout is rated on the fewest consecutive steady kms
+      // that reach it (`selectSteadyBout`).
+      final bout = rmath.selectSteadyBout(
+        splits,
+        minSpeedMps: ana.vo2maxRunThresholdMps,
+        minDurationSec: ana.vo2maxMinBoutSec,
+      );
+      if (bout == null) return null;
 
+      // Two windows. The rounded sum of the splits' durations is the one a
+      // single-km estimate has always been scored on, grade included, and it
+      // stays. A joined stretch is cut at the splits' own crossing instants:
+      // summing rounded durations drifts, and the stretch would then be cut
+      // short of the kms it is meant to cover.
       var edgeMs = points.first.tsMs;
+      var exactEdgeMs = points.first.tsMs;
+      int? startMs, exactStartMs;
       for (final s in splits) {
-        final startMs = edgeMs;
+        if (s.index == bout.firstIndex) {
+          startMs = edgeMs;
+          exactStartMs = s.startTsMs ?? edgeMs;
+        }
         edgeMs += s.durationSec * 1000;
-        if (s.index != best.index) continue;
-        final net = _netElevation(points, startMs, edgeMs);
-        final grade = net == null ? null : net / best.meters * 100;
+        exactEdgeMs = s.endTsMs ?? exactEdgeMs + s.durationSec * 1000;
+        if (s.index != bout.lastIndex || startMs == null) continue;
+        final joined = bout.lastIndex > bout.firstIndex;
+        final fromMs = joined ? exactStartMs! : startMs;
+        final toMs = joined ? exactEdgeMs : edgeMs;
+        // A joined stretch must have HR across it: a km's average can rest on
+        // a single sample, and joining kms would let that km weigh as much as
+        // a fully covered one. The one-km choice keeps its old rule (no
+        // coverage gate), so every estimate made before is still made.
+        var avgHr = bout.avgHr;
+        if (joined) {
+          final st = rmath.hrStatsInWindow(hr, fromMs, toMs);
+          if (st == null || st.coverage < _vo2maxStretchMinHrCoverage) {
+            return null;
+          }
+          avgHr = st.meanHr;
+        }
+        final net = _netElevation(points, fromMs, toMs);
+        final grade = net == null ? null : net / bout.meters * 100;
         final m = ana.vo2maxSubmaxEstimate(
-          speedMps: best.meters / best.durationSec,
-          avgHrBpm: best.avgHr!,
-          boutDurationSec: best.durationSec,
+          speedMps: bout.speedMps,
+          avgHrBpm: avgHr,
+          boutDurationSec: bout.durationSec,
           restingHrBpm: restingHrBpm,
           hrMaxBpm: hrMaxBpm,
           gradePercent: grade,
@@ -4187,11 +4337,11 @@ class LocalRepositoryImpl extends LocalRepository {
   }
 
   /// Elevation change across [fromMs, toMs] — LAST altitude minus FIRST, over
-  /// the whole kilometre.
+  /// the whole stretch (one or more kilometres).
   ///
   /// NOT a summed ascent with a deadband. GPS altitude error is tens of metres
   /// pointwise and there is no barometer anywhere in this stack, so a
-  /// point-to-point sum is mostly integrated noise; the net over a km is the
+  /// point-to-point sum is mostly integrated noise; the net over whole kms is the
   /// only elevation figure the fix actually supports. Null — never 0 — when
   /// either end carried no altitude, because 0 reads as "flat".
   static double? _netElevation(
@@ -4216,8 +4366,13 @@ class LocalRepositoryImpl extends LocalRepository {
   /// seconds, so the very first and last fix can land a hair outside it.
   static const int _routeClipPadSec = 5;
 
-  @override
-  Future<WorkoutRoute?> getWorkoutRoute(String id) async {
+  /// The session's stored route, clipped to its CURRENT window (± a small
+  /// pad), or null when fewer than two points remain. Shared by the route
+  /// screen and the VO2max estimate so both describe the same session.
+  /// [exactWindow] drops the pad (the VO2max bout is scored against the
+  /// window itself); the route screen keeps it for edge fixes.
+  Future<List<RoutePoint>?> _sessionRoutePoints(String id,
+      {bool exactWindow = false}) async {
     final rows = await LocalDb.routePoints(id);
     if (rows.length < 2) return null;
     var points = [for (final r in rows) RoutePoint.fromRow(r)];
@@ -4236,8 +4391,9 @@ class LocalRepositoryImpl extends LocalRepository {
     final startTs = (session?['start_ts'] as num?)?.toInt();
     final endTs = (session?['end_ts'] as num?)?.toInt();
     if (startTs != null && endTs != null && endTs > startTs) {
-      final lo = (startTs - _routeClipPadSec) * 1000;
-      final hi = (endTs + _routeClipPadSec) * 1000;
+      final pad = exactWindow ? 0 : _routeClipPadSec;
+      final lo = (startTs - pad) * 1000;
+      final hi = (endTs + pad) * 1000;
       final clipped = [
         for (final p in points)
           if (p.tsMs >= lo && p.tsMs <= hi) p,
@@ -4247,6 +4403,13 @@ class LocalRepositoryImpl extends LocalRepository {
       if (clipped.length < 2) return null;
       points = clipped;
     }
+    return points;
+  }
+
+  @override
+  Future<WorkoutRoute?> getWorkoutRoute(String id) async {
+    final points = await _sessionRoutePoints(id);
+    if (points == null) return null;
 
     // 1 Hz HR over the route's own time window (± a small pad), for zone
     // colouring and per-split average HR.
@@ -4368,6 +4531,10 @@ class LocalRepositoryImpl extends LocalRepository {
   @override
   Future<void> postCustomJournalField(JournalFieldSpec spec) =>
       LocalDb.putJournalFieldDef(spec);
+
+  @override
+  Future<void> updateCustomJournalField(JournalFieldSpec spec) =>
+      LocalDb.updateJournalFieldDef(spec);
 
   @override
   Future<void> deleteCustomJournalField(String key) =>
@@ -5399,6 +5566,16 @@ Map<String, dynamic>? stressSummaryForToday(
       ? (bundle['stress'] as Map).cast<String, dynamic>()
       : const <String, dynamic>{};
   return blk.isEmpty ? null : blk;
+}
+
+/// Pure body of [LocalRepositoryImpl.getNightBeats]'s correction step, top
+/// level so the isolate closure captures only the two lists.
+@visibleForTesting
+({List<double> nn, double cleanFraction}) nightBeatsCompute(
+    List<double> ts, List<double> rr) {
+  monotonizeBeatAxis(ts);
+  final c = ana.correctRr(rr, rrTsMs: ts);
+  return (nn: c.nn, cleanFraction: c.cleanFraction);
 }
 
 // ── Live spot-check / breathing compute (run under Isolate.run, off the UI) ────

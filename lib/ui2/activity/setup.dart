@@ -23,6 +23,7 @@ import '../grammar.dart';
 import '../screens/home_screen.dart' show unitsOf;
 import '../theme.dart';
 import 'catalogue.dart';
+import 'favorites.dart';
 import 'ghost.dart';
 import 'live.dart';
 import 'routines.dart';
@@ -74,7 +75,14 @@ const kIntervalPresets = <(int, int, int)>[
 class _ActivitySetupState extends State<ActivitySetup> {
   late bool private = widget.a.private;
 
-  // Interval config — only read for Track.interval. Defaults match the old
+  /// Whether this session runs as work/rest intervals. On by default for a
+  /// sport that IS intervals (HIIT, Jump rope); opt-in for anything else, so
+  /// you can overlay rounds on a run or a ride without it being its own sport
+  /// (requested). Everything below reads this flag, not the track.
+  late bool _interval = widget.a.track == Track.interval;
+
+  // Interval config — read whenever [_interval] is on, whatever the track.
+  // Defaults match the old
   // hardcoded 45/30/8 CrossFit assumption, which every interval activity
   // (Jump rope, Kettlebell, HIIT, Circuit training too) used to be stuck
   // with regardless of what it actually was.
@@ -109,9 +117,21 @@ class _ActivitySetupState extends State<ActivitySetup> {
   /// Buzz the band at every work/rest change (see [Prefs.intervalBuzz]).
   bool _buzz = Prefs.getBool(Prefs.intervalBuzz, true);
 
+  static bool _canFavoriteFor(ActivitySetup w) =>
+      w.host.onStart != null && activityByName(w.a.typeKey) != null;
+
+  bool get _canFavorite => _canFavoriteFor(widget);
+
+  void _onFavorites() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    if (_canFavorite) {
+      FavoriteActivities.instance.addListener(_onFavorites);
+    }
     // Open where the last interval session left off.
     final last = parseIntervalPlan(Prefs.getString(Prefs.intervalLast, ''));
     if (last != null) {
@@ -119,6 +139,28 @@ class _ActivitySetupState extends State<ActivitySetup> {
       _restSec = last.$2;
       _rounds = last.$3;
     }
+  }
+
+  @override
+  void didUpdateWidget(ActivitySetup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final was = _canFavoriteFor(oldWidget);
+    final now = _canFavorite;
+    if (was != now) {
+      if (now) {
+        FavoriteActivities.instance.addListener(_onFavorites);
+      } else {
+        FavoriteActivities.instance.removeListener(_onFavorites);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_canFavorite) {
+      FavoriteActivities.instance.removeListener(_onFavorites);
+    }
+    super.dispose();
   }
 
   bool _starting = false;
@@ -135,14 +177,19 @@ class _ActivitySetupState extends State<ActivitySetup> {
     if (_starting) return;
     setState(() => _starting = true);
     final start = widget.host.onStart;
-    final ok = start == null || await start(widget.a);
+    bool ok;
+    try {
+      ok = start == null || await start(widget.a);
+    } catch (_) {
+      ok = false;
+    }
     if (!mounted) return;
     setState(() {
       _starting = false;
       _refused = !ok;
     });
     if (!ok) return;
-    final interval = widget.a.track == Track.interval;
+    final interval = _interval;
     if (interval) {
       Prefs.setString(Prefs.intervalLast, '$_workSec,$_restSec,$_rounds');
     }
@@ -203,6 +250,9 @@ class _ActivitySetupState extends State<ActivitySetup> {
     final est = a.kcal(widget.weightKg, _estimateMin);
     final units = unitsOf(c);
 
+    final canFavorite = _canFavorite;
+    final isFav = canFavorite && FavoriteActivities.instance.isFavorite(a);
+
     return Scaffold(
       backgroundColor: p.bg,
       body: SafeArea(
@@ -210,10 +260,23 @@ class _ActivitySetupState extends State<ActivitySetup> {
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: S.x4),
-              child: NavBar(a.displayName(c)),
+              child: NavBar(
+                a.displayName(c),
+                trailing: canFavorite
+                    ? FavoriteStarButton(
+                        activity: a,
+                        favorite: isFav,
+                        onTap: () => FavoriteActivities.instance.toggle(a),
+                      )
+                    : null,
+              ),
             ),
             Expanded(
               child: ListView(
+                // Short list: build all of it, so the Start button exists for
+                // the guide's anchor even when a long label or large text
+                // pushes it below the fold.
+                cacheExtent: 2000,
                 padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
                 children: [
                   Center(
@@ -356,7 +419,28 @@ class _ActivitySetupState extends State<ActivitySetup> {
                     ]),
                   ),
                 ],
-                if (a.track == Track.interval) ...[
+                // A measured/route sport (a run, a ride) can be run as
+                // intervals — opt in here, and the work/rest/rounds config
+                // below appears. Only where liveFor hosts the overlay: a toggle
+                // on strength/laps/match would do nothing (AGENTS.md §4.1).
+                // Interval sports skip the toggle: for them it is always on and
+                // the config shows straight away.
+                if (intervalOverlayAvailable(a)) ...[
+                  const SizedBox(height: S.x4),
+                  Surface(
+                    pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                    child: _toggle(
+                        p,
+                        LucideIcons.timer,
+                        l?.activitySetupAddIntervalsLabel ?? 'Add intervals',
+                        l?.activitySetupAddIntervalsDetail ??
+                            'Run this as timed work and rest rounds',
+                        _interval,
+                        () => setState(() => _interval = !_interval),
+                        l),
+                  ),
+                ],
+                if (_interval) ...[
                   const SizedBox(height: S.x4),
                   Surface(
                     pad: const EdgeInsets.symmetric(
@@ -460,13 +544,15 @@ class _ActivitySetupState extends State<ActivitySetup> {
                     icon: LucideIcons.circleAlert,
                   ),
                 ],
-                const SizedBox(height: S.x8),
-                BigButton(l?.activitySetupStart ?? 'Start',
-                    icon: LucideIcons.play,
-                    color: a.color,
-                    onTap: _starting ? null : _start),
                 ],
               ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x4),
+              child: BigButton(l?.activitySetupStart ?? 'Start',
+                  icon: LucideIcons.play,
+                  color: a.color,
+                  onTap: _starting ? null : _start),
             ),
           ],
         ),
@@ -534,8 +620,8 @@ class _ActivitySetupState extends State<ActivitySetup> {
           counterButton(p, LucideIcons.minus, p.ink2,
               l?.activityLiveDecrease(label) ?? '$label down', down,
               size: 32),
-          SizedBox(
-              width: 56,
+          ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 56),
               child: Text(value,
                   textAlign: TextAlign.center,
                   style: F.body.copyWith(color: p.ink))),
@@ -547,9 +633,9 @@ class _ActivitySetupState extends State<ActivitySetup> {
 
   Widget _toggle(P p, IconData i, String n, String s, bool on,
           VoidCallback onTap, AppLocalizations? l) =>
-      Pressable(
-        semanticLabel:
-            '$n, ${on ? (l?.stateOn ?? 'On') : (l?.stateOff ?? 'Off')}',
+      Semantics(
+        toggled: on,
+        child: Pressable(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: S.x3),
@@ -586,5 +672,5 @@ class _ActivitySetupState extends State<ActivitySetup> {
             ),
           ]),
         ),
-      );
+      ));
 }

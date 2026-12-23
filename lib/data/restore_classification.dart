@@ -80,6 +80,7 @@ const kRestoreClassification = <String, RestoreClass>{
   'live_step_calibration_run': RestoreClass.merge,
   'sync_cursor': RestoreClass.merge,
   'alarm_schedule': RestoreClass.localOnly,
+  'alarms': RestoreClass.merge,
   'notifications': RestoreClass.merge,
   'notif_fired': RestoreClass.localOnly,
   'notif_slots': RestoreClass.localOnly,

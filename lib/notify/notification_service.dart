@@ -169,6 +169,7 @@ class NotificationService {
   static const int idAlarmLatchFailed = 2007; // immediate ("alarm not confirmed")
   static const int idAlarmNightCheck = 2008; // scheduled daily, one-shot 19:00
   static const int idStillness = 2200; // provisional one-shot ("time to move", issue #123)
+  static const int idFocusTimer = 2210; // one-shot the user starts: focus timer end
   static const int idCheckIn = 2201; // daily ("how was today?" → the journal)
 
   /// Slot band [idMedsBase .. idMedsBase + maxMedSlots) — one ONE-SHOT per
@@ -180,6 +181,44 @@ class NotificationService {
   /// notification in the app turned off. Re-armed on each foreground pass.
   static const int idMedsBase = 2300;
   static const int maxMedSlots = 12;
+
+  /// Slot band [idHabitsBase .. idHabitsBase + maxHabitSlots) — one ONE-SHOT
+  /// per upcoming habit reminder, armed from the times the user set on their
+  /// own habits (see `habit_reminders.dart`). iOS keeps only 64 pending
+  /// requests and drops the rest silently, and the other bands can fill most
+  /// of them (water 40 + medication 12 + the other standing reminders). So the
+  /// habit band takes what the others leave: [habitSlotBudget] asks the OS how
+  /// many are pending and hands back the room under [pendingLimit], at most
+  /// [maxHabitSlots].
+  static const int idHabitsBase = 2400;
+  static const int maxHabitSlots = 12;
+  static const int pendingLimit = 64;
+
+  /// Room for habit reminders given [otherPending] requests outside the habit
+  /// band. Pure, so the arithmetic is testable without the OS.
+  static int habitBudgetFor(int otherPending) =>
+      (pendingLimit - otherPending).clamp(0, maxHabitSlots);
+
+  /// The habit budget for a pending list [ids]: everything pending outside the
+  /// habit band, plus a slot held back for each fixed standing reminder that
+  /// is not pending right now (the focus timer, the check-in and the rest are
+  /// armed on their own schedule, later than this pass). Without that held
+  /// back, a full water and medication band would leave the habit band the
+  /// last 12 and the next one-shot would have nowhere to go.
+  static int habitBudgetFromPending(Set<int> ids) {
+    final others = ids.where((id) => !isHabitSlot(id)).length;
+    final notYetArmed = schedulableIds.where((id) => !ids.contains(id)).length;
+    return habitBudgetFor(others + notYetArmed);
+  }
+
+  /// [habitBudgetFromPending] from the live pending list. When the list cannot
+  /// be read the answer is the conservative 4 (what is left with every other
+  /// band full), never the full band.
+  Future<int> habitSlotBudget() async {
+    final ids = await pendingIds();
+    if (ids == null) return 4;
+    return habitBudgetFromPending(ids);
+  }
 
   /// Slot band [idWaterBase .. idWaterBase + maxWaterSlots) — one daily-repeating
   /// OS notification per hydration slot, armed by
@@ -222,6 +261,8 @@ class NotificationService {
   ///     issue #123 never fired: the cancel on every foreground resume was the
   ///     visible half, but `scheduleOnce` had been dropping it at this gate
   ///     before the cancel ever mattered.
+  ///   • [idFocusTimer] — armed only when the user starts a focus timer, at the
+  ///     end time of the length they chose; cancelled when they stop it.
   ///   • [idCheckIn] — armed only while `NotificationPrefs.checkInEnabled` is
   ///     on (opt-in, off by default), at a time derived from the user's own
   ///     bedtime, and NOT armed for a day whose self-report is already
@@ -229,6 +270,8 @@ class NotificationService {
   ///   • the medication band ([isMedSlot]) — armed only while
   ///     `NotificationPrefs.medsEnabled` is on, at the times in the user's own
   ///     `med_def` schedule, and only for a dose still upcoming.
+  ///   • the habit band ([isHabitSlot]) — armed only for a habit the user
+  ///     gave a reminder time, at that time, and not for today once ticked.
   ///   • [idWindDown] — armed only from a LEARNED bedtime (Sleep Coach), never
   ///     a population fallback, and only while `windDownEnabled` is on.
   ///   • [idMorningBrief] — armed by `aiReminderPlan` only for a user with a
@@ -244,6 +287,7 @@ class NotificationService {
     idMorningBrief,
     idWindDown,
     idStillness,
+    idFocusTimer,
     idCheckIn,
     idAlarmNightCheck,
   };
@@ -258,11 +302,18 @@ class NotificationService {
   static bool isMedSlot(int id) =>
       id >= idMedsBase && id < idMedsBase + maxMedSlots;
 
+  /// Whether [id] is one of the habit-reminder slots.
+  static bool isHabitSlot(int id) =>
+      id >= idHabitsBase && id < idHabitsBase + maxHabitSlots;
+
   /// The gate itself — see [schedulableIds]. Public because
   /// [NotificationCenter.scheduleAiReminders] filters its plan through it
   /// rather than arming a slot and having it refused one line later.
   static bool maySchedule(int id) =>
-      schedulableIds.contains(id) || isWaterSlot(id) || isMedSlot(id);
+      schedulableIds.contains(id) ||
+      isWaterSlot(id) ||
+      isMedSlot(id) ||
+      isHabitSlot(id);
 
   AndroidNotificationChannel _channelFor(NotifCategory c) => switch (c) {
         NotifCategory.health => _healthChannel,
@@ -304,7 +355,7 @@ class NotificationService {
     await ensureTimezone();
 
     const AndroidInitializationSettings android =
-        AndroidInitializationSettings('@mipmap/launcher_icon');
+        AndroidInitializationSettings('@drawable/ic_stat_openstrap');
     const DarwinInitializationSettings darwin = DarwinInitializationSettings(
       requestAlertPermission: false,
       requestBadgePermission: false,
@@ -390,6 +441,16 @@ class NotificationService {
 
     if (!allowPrompt) return hasPermission();
 
+    // Two callers prompting at once make Android throw
+    // permissionRequestInProgress; share the one in-flight request.
+    return _inFlightRequest ??= _requestPermission(request).whenComplete(
+      () => _inFlightRequest = null,
+    );
+  }
+
+  Future<bool>? _inFlightRequest;
+
+  Future<bool> _requestPermission(Future<bool> Function()? request) async {
     bool granted;
     if (request != null) {
       granted = await request();
@@ -517,7 +578,7 @@ class NotificationService {
         channelDescription: ch.description,
         importance: _importanceFor(c),
         priority: _priorityFor(c),
-        icon: '@mipmap/launcher_icon',
+        icon: '@drawable/ic_stat_openstrap',
         // Device alerts reuse FIXED ids (idLowBattery/idCharging), so a re-post
         // is an UPDATE of a card the user is already looking at — it shouldn't
         // buzz again. Android only, and deliberately NOT load-bearing: the flag
@@ -554,10 +615,12 @@ class NotificationService {
       // share an id, and `show` REPLACES: one of them vanished silently.
       // e.osId overrides only for a caller that also cancels by id (see
       // NotificationEvent.osId).
+      final id = e.osId ?? await NotificationIds.instance.idFor(e);
+      final loc = await _osLocalizations();
       await _plugin.show(
-        e.osId ?? await NotificationIds.instance.idFor(e),
-        await osText(e.title),
-        e.body.isEmpty ? null : await osText(e.body),
+        id,
+        osTextIn(loc, e.title),
+        e.body.isEmpty ? null : osTextIn(loc, e.body),
         _details(e.category),
         payload: e.route,
       );
@@ -626,10 +689,11 @@ class NotificationService {
           when = nextCalendarDay(when);
         }
       }
+      final loc = await _osLocalizations();
       await _plugin.zonedSchedule(
         id,
-        await osText(title),
-        await osText(body),
+        osTextIn(loc, title),
+        osTextIn(loc, body),
         when,
         _details(category),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -655,10 +719,11 @@ class NotificationService {
       if (!_maySchedule(id)) return;
       if (!await ensurePermission(allowPrompt: false)) return;
       await ensureTimezone();
+      final loc = await _osLocalizations();
       await _plugin.zonedSchedule(
         id,
-        await osText(title),
-        await osText(body),
+        osTextIn(loc, title),
+        osTextIn(loc, body),
         _nextInstanceOf(hour, minute, weekday: weekday),
         _details(category),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -696,10 +761,11 @@ class NotificationService {
       if (!_maySchedule(id)) return false;
       if (!await ensurePermission(allowPrompt: false)) return false;
       final when = tz.TZDateTime.from(at, tz.local);
+      final loc = await _osLocalizations();
       await _plugin.zonedSchedule(
         id,
-        await osText(title),
-        await osText(body),
+        osTextIn(loc, title),
+        osTextIn(loc, body),
         when,
         _details(category),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -824,9 +890,8 @@ class NotificationService {
   /// survives a full reset fires days later, about data that is gone. The
   /// per-id [cancel] cannot reach them, because the ids live in the
   /// preferences the reset is clearing at the same time.
-  Future<void> cancelAll() async {
-    try {
-      await _plugin.cancelAll();
-    } catch (_) {}
-  }
+  ///
+  /// Throws when the plugin call fails, so the one caller (the reset) can tell
+  /// a cleared slate from one that may still hold notifications.
+  Future<void> cancelAll() => _plugin.cancelAll();
 }

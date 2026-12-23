@@ -2033,8 +2033,8 @@ import 'vendor_sleep.dart';
 // compared against @72. The ambient check now measures @72 against ambient.
 // gen4's 40-count settle band was measured on @68, so there is no settled
 // fraction or settled mean for @72 until one is measured: the nightly mean is
-// the raw one and readiness's temperature driver is refused for gen4. (Fork:
-// measured since 148.)
+// the raw one and readiness's temperature driver is refused for gen4. (Since
+// the analytics pin carries #123, `gen4_u16_72` has its own band: see 154.)
 // 146 → 147: three sleep fixes and one analytics pin. Analytics moves to
 // e3836c2 (main, with the vo2max figures, #124-#126): the personal profile can no longer pull the arousal gate below
 // tonight's own (a night with hr well above the usual for a few hours on a still
@@ -2047,27 +2047,85 @@ import 'vendor_sleep.dart';
 // showed up twice, in the night's total and as "other sleep". Naps the user
 // typed or tapped are never dropped. Sleep stages, wake, TST, efficiency, sleep
 // debt and the naps list move; stored day output only.
-// 147 → 148 (Edge+ FORK, not upstream's 148): breathing rate and temperature
-// were missing on most nights of a WHOOP 4.0.
-//   1. Analytics moves to 856a1f2 (main, 12 Dec 2026). The u16@72 temperature
-//      gets its measured settle band back (#123), so readiness uses the
-//      temperature driver on a settled gen4 night again and a night half off
-//      the wrist no longer enters the baseline. The breathing rate is no longer
-//      withheld for every night with a low sleeping heart rate, only where a
-//      peak could be the alias of a faster one (#127). Lomb-Scargle lands on
-//      every labelled bin (#115): spectral numbers move in the last digits.
-//   2. A night whose rough stretches outvoted its clean ones reads the
-//      breathing rate from the windows with a clear breathing peak
-//      (clear_breathing.dart). Only nights that had no rate gain one.
-//   3. The readiness breakdown shows its temperature row when the composite
-//      used the driver (`skin_temp_in_readiness`), as upstream does since 157.
-// resp_rate, skin_temp_*, readiness and the breakdown move; stored day output
-// only.
-// MERGING OpenStrap/edge: take upstream's number when it is above this one,
-// else this one + 1. Two builds must not store different numbers under one
-// version, which is why the constant carries the comment below: it makes git
-// stop at this line.
-const int kAlgoVersion = 148; // Fork: see 147 → 148 before merging.
+// 147 → 148: protocol and analytics repin to main (5ee83a8, 0989edb). Gen4 skin
+// temperature gets its measured u16@72 settle band back, so gen4 readiness
+// score and confidence move. Respiratory rate stops withholding low heart rate
+// nights and calls a peak on the alias limit ambiguous. Baselines re-seed after
+// a level shift, sleep cycles keep the hrv series when none are found, the
+// relative ODI waits for an hour of observed time, and calories and auto
+// detect treat an unusable profile or missing resting hr as absent. Lomb-Scargle
+// bins land on every labelled bin. Stored day output only.
+// 148 → 149: protocol and analytics repin to main (a08804b, e84aae2). The night
+// hrv shape keeps the last beat when it lands on an exact bin multiple, and
+// sleep cycle lengths refuse near-duplicate onsets, so hrv shape and cycle
+// outputs move on stored days. Stored day output only.
+// 149 → 150: analytics repin to main (5d2899f). Sleep cycle rmssd is absent
+// when the ectopy drop leaves under half the pairs, and the temperature
+// circadian IS/IV need two days of epochs (gated on minutes) instead of
+// reporting a fake 1.0 from one. Stored day output only; the freeze fixtures
+// do not exercise either case, so only their stamps move.
+// 150 → 151: analytics repin to main (e47ddca). The hr-led sleep window fallback
+// counts a sample as low only when the sample itself is valid, so smoothing no
+// longer fills dropouts and pushes run edges past the last real sample. Stored
+// day output only; the freeze fixtures do not hit a dropout inside a low run, so
+// only their stamps move.
+// 151 → 152: the sleep staging rr slice now includes beats inside the search
+// window's last second, like the hr slice always did, so the rmssd gate can see
+// a few more beats at the window end. Staged output on stored nights can move;
+// the freeze fixtures do not put a beat in that second, so only their stamps
+// move.
+// 152 → 153: protocol and analytics repin to main (32b5604, 4011a04). The
+// advanced stager's rr sort now keeps tied beats in arrival order (rr ts is
+// whole seconds, List.sort is unstable), so the successive differences the rmssd
+// gate reads are no longer shuffled; and sleep cycles gate on raw observed
+// minutes, not the smoothed series. Staged sleep (light/deep/rem seconds) on
+// stored nights can move; protocol's changes (advertising name fallback, opcode
+// 45 in dangerousCmds) touch no stored number. Stored day output only.
+// 153 → 154: a workout's submax VO2max is no longer limited to one km that
+// lasts 300 s. A run faster than 5:00/km throughout is rated on the fewest
+// consecutive steady full kms that reach 300 s (`selectSteadyBout`,
+// gps/route_math.dart), so such sessions gain a `vo2max_estimate` and the
+// standing VO2max built from them can move. Sessions with a km of 300 s keep
+// the estimate they had, except that a longest km without HR now falls back
+// to the next qualifying km instead of giving none. The route is now clipped
+// to the session's exact current window (the route screen keeps a 5 s pad),
+// so a shortened workout no longer rates kms outside it. No day metric
+// changes.
+// 154 → 155: the WHOOP 4.0's own sleep flag (v24 inner[80] bits 4-5, the same
+// 2-bit code as gen5) is now stored in `band_sleep_state` on every gen4 decode
+// path (live drain, raw replay, raw-hex substrate), so the band-state
+// end-of-night trim (analytics band_offset.dart) runs on gen4 nights as it
+// already did on gen5. Gen4 sleep end, TST and the stages after the trimmed
+// lie-in can move on nights decoded after this build; nights stored before it
+// have no flag and do not move. gen5 output unchanged.
+// 155 → 156: edge#1382. A day with no night of its own (no sleep, or one under
+// 3 h) now runs workout detection against the resting HR its strain already
+// uses, the typed value or the median of the prior nights, instead of skipping
+// it. `workout_suggestions` on such a day goes from null to the detected
+// bouts; a day with its own night, and a day with no resting HR from anywhere,
+// are unchanged. The freeze fixtures' days all have a night, so only their
+// stamps move.
+// 156 → 157: the cross-day readiness breakdown's temperature row follows the
+// readiness composite's own decision instead of the device family. The
+// analytics pin has carried #123 since 148, so gen4 nights (handed over as
+// `gen4_u16_72`) get a settled fraction and readiness has used the driver on
+// settled nights, while the breakdown hid it for every gen4 night; and gen5 has
+// no settle band, so readiness has never used its temperature, while the
+// breakdown showed it. The engine now stores, per cross-day record,
+// `skin_temp_in_readiness`: true only when the composite produced a score and
+// listed `temp` in `inputs_used`. The breakdown shows the row only then.
+// Readiness itself does not move; the breakdown payload can (gen4 settled
+// nights gain the row; gen5 nights, unsettled or short nights and short
+// baselines lose it).
+// Edge+ (FORK) at 157: upstream's number and pins, plus one thing of its own. A
+// night the breathing estimator withholds because its rough stretches outvote
+// the clean ones reads the rate from the windows with a clear breathing peak
+// (clear_breathing.dart). Only nights that had no rate gain one, so the freeze
+// goldens are upstream's. Edge+ 0.13.0-plus.18 stored days as 148 with the pin
+// of 12 Dec; they derive again like any older day.
+// MERGING OpenStrap/edge: take upstream's number and its goldens. Only a change
+// to the fork's own rule needs a number of its own: this one + 1.
+const int kAlgoVersion = 157;
 
 /// First algo version whose gen4 skin temp comes from u16@72. Older gen4 (or
 /// unstamped) days hold u16@68 counts and stay out of baselines and records.
@@ -2328,10 +2386,7 @@ bool stripLegacyGen4Temp(Map<String, dynamic> payload, num? algoVersion) {
 // REPIN @ b92686a: analytics main, #113 merge (hmm stager and lutealFlags moved
 // in from edge, code unchanged), no kAlgoVersion bump: WHOOP output is the
 // same.
-// Fork: REPIN @ 856a1f2: analytics main, #123 (gen4 u16@72 settle band), #127
-// (breathing rate at a low heart rate), #115 and #128 (faster Lomb-Scargle), for
-// the fork's v148.
-const String kAnalyticsPin = '856a1f2e18a5f6df6ef6260b0cb824a947bec9e9';
+const String kAnalyticsPin = '4011a04b7d94e563f3143d8c5adf99896443f4e9';
 // Repinned to analytics main's tip, which carries BOTH PR #72 (hrv_freq
 // Welch gap guard) and PR #73 (overreachingConjunction rhr quantum guard) —
 // the two independent kAlgoVersion bumps above (93 and 94). Verified both
@@ -2397,7 +2452,7 @@ const String kAnalyticsPin = '856a1f2e18a5f6df6ef6260b0cb824a947bec9e9';
 // parseV24Status (the v24 tail) and the Polar Loop file protocol (#111), without
 // the huami start-date and gen5 type-gate changes that landed on main after it.
 // Gen4 skin temperature moves to its u16@72 in this bump: see kAlgoVersion 146.
-const String kProtocolPin = 'd05b4dfb2c23fae2574e31f380ce1aa256efc010';
+const String kProtocolPin = '32b5604cba7295aecb643c2d1105d50f0f89b8a6';
 
 // Fold idempotency, the minimum-nights warm-up, and legacy-payload handling
 // all live in SleepProfilePolicy (pure, unit-tested) — see
@@ -2522,11 +2577,20 @@ extension RecoveryStateWire on RecoveryState {
 ///
 /// A night the user says they woke from ([userWakeSec], fork) is never "in
 /// progress": final once the record reaches that wake, provisional until then.
+///
+/// [drainedEmptyAtSec] is when a connected drain last found the band holding
+/// nothing past this row's edge ([LocalDb.drainedEmptyAtFor]). A strap that
+/// went quiet at wake never moves the edge again, but a drain that comes back
+/// empty [kWakeConfirmMarginSec] after the wake proves there was nothing more
+/// to come, so it confirms the wake exactly as the edge would have. It only
+/// confirms: settling (and so the readiness pin) still waits on
+/// [overnightSettled], unchanged.
 RecoveryState? recoveryStateOf({
   required int? wakeSec,
   required int dataEdgeSec,
   int? nowSec,
   int? userWakeSec,
+  int? drainedEmptyAtSec,
 }) {
   if (overnightSettled(
       sleepOffsetSec: wakeSec,
@@ -2537,7 +2601,10 @@ RecoveryState? recoveryStateOf({
   }
   if (wakeSec == null) return null;
   if (userWakeSec != null) return RecoveryState.provisional;
-  return dataEdgeSec >= wakeSec + kWakeConfirmMarginSec
+  final confirmEdge = drainedEmptyAtSec != null && drainedEmptyAtSec > dataEdgeSec
+      ? drainedEmptyAtSec
+      : dataEdgeSec;
+  return confirmEdge >= wakeSec + kWakeConfirmMarginSec
       ? RecoveryState.provisional
       : RecoveryState.nightInProgress;
 }
@@ -4152,6 +4219,7 @@ class DerivationEngine {
     bool heavy = false,
     bool force = false,
     Set<String> editedDays = const {},
+    void Function(int total)? onDaysPlanned,
     void Function(String day, int index, int total)? onDayDone,
     void Function(int failedDays, String? error)? onOutcome,
   }) async {
@@ -4481,6 +4549,10 @@ class DerivationEngine {
         onDayDone?.call(dayId, completed, orderedDays.length);
       }
 
+      // How many days this pass will compute, before the first one finishes
+      // ([onDayDone] only counts days that are done, so on a one-day pass a
+      // listener would otherwise learn the total at the very end).
+      onDaysPlanned?.call(orderedDays.length);
       await _runDayPool(orderedDays, processDay);
       // BEFORE the prune below: a day still owed a strain score is re-scored
       // while its raw exists (and the prune holds it if this fails).
@@ -4752,8 +4824,16 @@ class DerivationEngine {
           final prepared = await _prepareTargetDay(dayId);
           if (prepared != null) {
             _diag['prepared_days'] = (_diag['prepared_days'] as int) + 1;
-            await _derivePreparedDay(prepared, profile, dataNowSec, history);
+            final complete =
+                await _derivePreparedDay(prepared, profile, dataNowSec, history);
             done++;
+            if (!complete &&
+                (_secondHalfFailed.contains(dayId) ||
+                    ((await LocalDb.dayResult(dayId))?['partial'] as num?)
+                            ?.toInt() ==
+                        1)) {
+              failures++;
+            }
             _diag['done_days'] = done;
           } else {
             _diag['skipped_days'] = (_diag['skipped_days'] as int) + 1;
@@ -5315,7 +5395,7 @@ class DerivationEngine {
     // ~36 h of substrate, so without the STORED windows the prior can never
     // fire in production and every night is anchored to the 03:30 cold start.
     // Read on main (the DB lives here) and capture into the worker.
-    final priorSleep = await _storedSleepHistory(excludeDay: dayId);
+    final priorSleep = await storedSleepHistory(excludeDay: dayId);
     // The band's own hypnogram, from its own table — never `observation`.
     // Gated inside calendarDays; an override outranks it, so skip the read.
     // Only a device that owns hr1Hz over the night may stage it — or any
@@ -5780,12 +5860,18 @@ class DerivationEngine {
   ///
   /// [excludeDay] drops the day being staged: its stored window is the PREVIOUS
   /// derive's answer for the very question being asked, and a re-derive that
-  /// reads its own last answer back is not reproducible.
+  /// reads its own last answer back is not reproducible. The same bound keeps
+  /// LATER nights out: only strictly earlier days form the prior, so
+  /// re-deriving an old day never sees what came after it.
+  @visibleForTesting
   Future<List<({int startSec, int endSec, String dayKey})>>
-  _storedSleepHistory({int days = 60, String? excludeDay}) async {
+  storedSleepHistory({int days = 60, String? excludeDay}) async {
     final out = <({int startSec, int endSec, String dayKey})>[];
     try {
-      for (final r in await LocalDb.sleepWindowRows(days)) {
+      for (final r in await LocalDb.sleepWindowRows(
+        days,
+        before: excludeDay,
+      )) {
         final dayKey = r['day_id'] as String?;
         if (dayKey == null || dayKey.isEmpty || dayKey == excludeDay) continue;
         final span = storedWindowSpan(r['window_json']);
@@ -7071,8 +7157,28 @@ class DerivationEngine {
   DerivePacing get _pacing => DerivePacing(background: background);
 
   /// Max wall-clock for ONE day's off-isolate compute. On timeout the day is
-  /// skipped so the sweep always makes progress.
-  Duration get _perDayTimeout => _pacing.perDayTimeout;
+  /// skipped so the sweep always makes progress. An import gets the longer
+  /// [DerivePacing.importPerDayTimeout]: its skipped day cannot be retried.
+  Duration get _perDayTimeout =>
+      _importPass ? DerivePacing.importPerDayTimeout : _pacing.perDayTimeout;
+
+  /// True while [deriveImportedDays] holds the run lock. Only ever set under
+  /// that lock and cleared in its `finally`, so no live pass sees it.
+  bool _importPass = false;
+
+  /// The per-day budget in force right now, for tests.
+  @visibleForTesting
+  Duration get debugPerDayTimeout => _perDayTimeout;
+
+  /// Test seam: make an import's off-isolate staging fail, as a timeout or a
+  /// dead worker would.
+  @visibleForTesting
+  static bool debugFailImportStaging = false;
+
+  /// Test seam: when set, every [_runIsolateCancellable] call records its
+  /// label and the timeout it was actually given.
+  @visibleForTesting
+  static List<(String, Duration)>? debugIsolateTimeouts;
 
   /// Throttle for the readiness-absent diagnostic log — one per calendar day
   /// so repeated light-pass re-derives of today don't spam the outbox.
@@ -7188,13 +7294,37 @@ class DerivationEngine {
     while (_running) {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
-    return _withRunLock(0, () async {
+    return _withRunLock(0, () => _asImportPass(() async {
       // One date (every NoopIngest call): stage only that night, like the
       // live path. The full walk re-staged the buffered prior evening on the
       // UI isolate and then threw it away, so an import paid two nights per day.
       final target = dates.length == 1 ? dates.single : null;
-      final days = calendarDays(sub,
-          targetDay: target, skipUnusedDays: target != null);
+      // OFF the UI isolate (invariant 10, §4.4): calendarDays stages the night,
+      // and that ran here on the main isolate for every imported day. Measured
+      // on a throttling phone it blocked the main thread long enough that a
+      // screen lock (a focus event) hit the 5 s input-dispatch limit and
+      // Android killed the backgrounded app mid-import ("bg anr").
+      final List<PhysioDay> days;
+      try {
+        if (debugFailImportStaging) throw StateError('import staging failed');
+        final (staged, segmented) = await _importCalendarDaysOffIsolate(
+            sub, target, ana.cardioUserProfile,
+            ana.cardioRecordObservations, _perDayTimeout);
+        days = staged;
+        // The walk counter lives in the worker; carry it home so the
+        // one-night-per-import-day guarantee stays observable here.
+        debugSegmentedDayCount += segmented;
+      } catch (e) {
+        // A staging timeout or a dead worker fails THESE dates, through the
+        // same per-date report as a failed derive below. Thrown out of here,
+        // it would end the whole file's import: the caller's row loop has no
+        // handler, so later dates and the closing rollup would never run.
+        for (final d in dates) {
+          _log('import day $d FAILED/skipped: $e');
+          onDayFailed?.call(d, e);
+        }
+        return 0;
+      }
       final dataNowSec = sub.lastTs ?? 0;
       var done = 0;
       for (var i = 0; i < days.length; i++) {
@@ -7237,8 +7367,42 @@ class DerivationEngine {
         }
       }
       return done;
-    });
+    }));
   }
+
+  /// Run [body] with the import per-day budget ([_perDayTimeout]). Called
+  /// only under the run lock, so no live pass can observe the flag.
+  Future<T> _asImportPass<T>(Future<T> Function() body) async {
+    _importPass = true;
+    try {
+      return await body();
+    } finally {
+      _importPass = false;
+    }
+  }
+
+  /// [calendarDays] for an import, on a worker isolate.
+  ///
+  /// STATIC on purpose: a closure built inside [deriveImportedDays] would ship
+  /// that method's whole context, including the caller's callbacks, which are
+  /// not sendable. The analytics ambient globals are isolate-local, so the
+  /// values the main isolate holds are re-armed inside the worker — the same
+  /// inputs the previous main-isolate call read.
+  static Future<(List<PhysioDay>, int)> _importCalendarDaysOffIsolate(
+    Substrate sub,
+    String? target,
+    ana.SleepUserProfile? profile,
+    bool recordObservations,
+    Duration timeout,
+  ) =>
+      _runIsolateCancellable(() {
+        ana.cardioUserProfile = profile;
+        ana.cardioRecordObservations = recordObservations;
+        debugSegmentedDayCount = 0;
+        final days = calendarDays(sub,
+            targetDay: target, skipUnusedDays: target != null);
+        return (days, debugSegmentedDayCount);
+      }, timeout, label: 'import-stage ${target ?? 'all'}');
 
   /// Run the cross-day rollup + notifications + baseline refresh once after an
   /// import completes (reflects the freshly imported day history).
@@ -9466,6 +9630,18 @@ class DerivationEngine {
           continue;
         }
         final notice = notices[i];
+        // The corroborated notice already names the night's raised resting
+        // heart rate, so a one-signal medical notice for the same night (a
+        // pass that read an older rollup) must not follow it. Take that slot
+        // BEFORE presenting, not after: a concurrent one-signal emit claims
+        // it atomically too, so whichever claims first wins and nothing slips
+        // in between this present and the record. Given back if this notice
+        // did not present (quiet hours, permission), so a later pass can tell.
+        // Already taken (the one-signal notice came first) is the escalation
+        // case: the corroborated notice still claims its own key below.
+        final medicalSlot = '${notice.date}:exception:medical';
+        final heldMedical = notice.corroborated &&
+            await const FiredKeyStore().claim(medicalSlot);
         final fired = await NotificationCenter.instance.emit(
           NotificationEvent(
             dedupeKey: notice.dedupeKey,
@@ -9479,6 +9655,9 @@ class DerivationEngine {
           // A headless pass has no foreground scene to ask from.
           allowPermissionPrompt: !background,
         );
+        if (heldMedical && !fired) {
+          await const FiredKeyStore().release(medicalSlot);
+        }
         if (notice.medical && fired) {
           await const FiredKeyStore().recordFired('${notice.date}:exception');
         }
@@ -9601,7 +9780,7 @@ class DerivationEngine {
     // lists `temp` in `inputs_used` only when the driver passed every gate
     // (settled fraction, baseline, dispersion). An ABSENT composite (value '—')
     // can still list its inputs, but produced no score, so that is false. Null
-    // when no composite block was stored. (Fork: from OpenStrap/edge #1337.)
+    // when no composite block was stored.
     final rc = asMap(asMap(payload['clinical'])?['readiness_composite']);
     final rcInputs = rc?['inputs_used'];
     final bool? tempInReadiness = rc == null || rcInputs is! List
@@ -9781,6 +9960,7 @@ class DerivationEngine {
     required int dataNowSec,
     required List<String> rawDayIds,
     required Set<String> finalizedDayIds,
+    int? bandEdgeSec,
   }) {
     final cutoffSec = dataNowSec - rawRetentionDays * 86400;
     if (cutoffSec <= 0) return null;
@@ -9796,7 +9976,15 @@ class DerivationEngine {
     // [_maxRawHoldDays]).
     final barrier = math.max(
       _localDayLabelToSec(pending.first) - kNocturnalSearchLookbackSec,
-      dataNowSec - _maxRawHoldDays * 86400,
+      // A band day ages on the band's own edge, so a band draining a backlog
+      // behind the wearable's edge keeps its hold window on that edge.
+      // Never more than another [_maxRawHoldDays] behind the DATA edge, or a
+      // band that stopped syncing would pin its edge (and the prune) forever.
+      math.max(
+            math.min(dataNowSec, bandEdgeSec ?? dataNowSec),
+            dataNowSec - _maxRawHoldDays * 86400,
+          ) -
+          _maxRawHoldDays * 86400,
     );
     return _localDayStartOf(barrier < cutoffSec ? barrier : cutoffSec);
   }
@@ -9846,6 +10034,7 @@ class DerivationEngine {
       dataNowSec: dataNowSec,
       rawDayIds: rawDayIds,
       finalizedDayIds: await LocalDb.finalizedDayIds(kAlgoVersion),
+      bandEdgeSec: await LocalDb.lastDecodedRecTs(),
     );
     if (cutoffSec == null) return;
     // Highest cutoff ever applied: a held-back pass can cut lower, but rows
@@ -9961,40 +10150,9 @@ class DerivationEngine {
     int sleepOnsetSec,
     int sleepOffsetSec, {
     int tonightSleepOnsetSec = 0,
-  }) {
-    bool asleep(int t) =>
-        (sleepOffsetSec > sleepOnsetSec &&
-            t >= sleepOnsetSec &&
-            t < sleepOffsetSec) ||
-        // Tonight's sleep, begun before midnight: asleep, not waking.
-        (tonightSleepOnsetSec > 0 && t >= tonightSleepOnsetSec);
-    // A wearable storing one HR every few minutes has each reading stand for
-    // the minutes up to the next (same rule as onehz_pipeline's wake series):
-    // a strap's 1 Hz seconds laid over its day stand for their own minute
-    // only, and no reading spreads past the next one.
-    final span = (ana.calibrationFor(kHrCadenceSec, s.deviceFamily) ?? 60) ~/ 60;
-    final n = math.min(s.hr.length, s.tsSec.length);
-    final buckets = <int, List<double>>{};
-    for (var i = 0; i < n; i++) {
-      if (s.hr[i] <= 0) continue;
-      final t = s.tsSec[i];
-      if (asleep(t)) continue;
-      (buckets[t ~/ 60] ??= []).add(s.hr[i].toDouble());
-      // Inside a 1 Hz run (a second or two after the one before); a
-      // reading further off is the wearable's own, the first after a strap
-      // run included, and stands for its minutes.
-      if (i > 0 && t - s.tsSec[i - 1] <= kOneHzRunGapSec) continue;
-      final next = i + 1 < n ? s.tsSec[i + 1] : t + 60 * span;
-      if (next - t < 60) continue;
-      for (var k = 1;
-          k < span && t + 60 * k < next && !asleep(t + 60 * k);
-          k++) {
-        (buckets[t ~/ 60 + k] ??= []).add(s.hr[i].toDouble());
-      }
-    }
-    final keys = buckets.keys.toList()..sort();
-    return (keys: keys, hr: [for (final k in keys) _meanWake(buckets[k]!)!]);
-  }
+  }) =>
+      wakeMinuteHr(s.tsSec, s.hr, s.deviceFamily, sleepOnsetSec,
+          sleepOffsetSec, tonightSleepOnsetSec);
 
   /// Test seam for [_perMinuteMeanWake] on a day with no sleep in it.
   @visibleForTesting
@@ -10132,15 +10290,6 @@ class DerivationEngine {
     );
   }
 
-  static double? _meanWake(List<double> xs) {
-    if (xs.isEmpty) return null;
-    var s = 0.0;
-    for (final x in xs) {
-      s += x;
-    }
-    return s / xs.length;
-  }
-
   /// The whole activity half of a day: wake features, then the real-pedometer
   /// step and movement overrides, applied to [bundle] and [scalars] in the
   /// order production applies them. Returns the wake-features payload with the
@@ -10191,9 +10340,11 @@ class DerivationEngine {
     /// and strain abstains.
     List<double> quietHrrHistory = const [],
   }) {
+    final motion = _motionMinutes(daySub);
     final wake = _buildWakeDayFeatures(
       daySub,
       profile,
+      motion: motion,
       sleepOnsetSec: sleepOnsetSec,
       sleepOffsetSec: sleepOffsetSec,
       tonightSleepOnsetSec: tonightSleepOnsetSec,
@@ -10265,6 +10416,7 @@ class DerivationEngine {
       bundle,
       scalars,
       daySub,
+      motion,
       profile,
       liveStepsReal,
       liveStepsFromStrap,
@@ -10811,6 +10963,7 @@ class DerivationEngine {
     Map<String, dynamic> bundle,
     Map<String, dynamic>? scMap,
     Substrate daySub,
+    List<ana.MotionMinute> motion,
     Profile profile,
     int liveStepsReal,
     int liveStepsFromStrap,
@@ -10855,7 +11008,6 @@ class DerivationEngine {
       );
 
       if (daySub.length < 60) return;
-      final motion = _motionMinutes(daySub);
       if (motion.isEmpty) return;
 
       // This day's own contribution to the personal floor, persisted to
@@ -10943,6 +11095,7 @@ class DerivationEngine {
   static Map<String, dynamic> _buildWakeDayFeatures(
     Substrate daySub,
     Profile profile, {
+    required List<ana.MotionMinute> motion,
     required int sleepOnsetSec,
     required int sleepOffsetSec,
     required int dayStartSec,
@@ -10974,7 +11127,6 @@ class DerivationEngine {
     final wakeCadence = stepSpans.isEmpty
         ? null
         : cadenceSpmForMinutes(wakeSeries.keys, stepSpans);
-    final motion = _motionMinutes(daySub);
     final dayHrValid = <double>[
       for (final h in daySub.hr)
         if (h > 0) h.toDouble(),
@@ -11216,7 +11368,7 @@ class DerivationEngine {
                 dayHrValid.reduce(math.max).round(),
             'min': cadenceAwareMinHrAt(dayHrInt, dayHrCaps, age: age)?.$1 ??
                 dayHrValid.reduce(math.min).round(),
-            'avg': _meanWake(dayHrValid)?.round(),
+            'avg': ana.mean(dayHrValid)?.round(),
           };
     return {
       'active_min': activeMin,
@@ -12493,6 +12645,7 @@ class DerivationEngine {
     _DayBlocksInput input,
     Duration timeout,
   ) async {
+    debugIsolateTimeouts?.add(('day-blocks', timeout));
     final port = ReceivePort();
     final isolate = await Isolate.spawn(
       _dayBlocksIsolateEntry,
@@ -12563,6 +12716,7 @@ class DerivationEngine {
     Duration timeout, {
     required String label,
   }) async {
+    debugIsolateTimeouts?.add((label, timeout));
     final port = ReceivePort();
     final (SendPort, FutureOr<Object?> Function()) message =
         (port.sendPort, compute);
@@ -12743,7 +12897,15 @@ class DerivationEngine {
     final wc = _computeWorkouts(
       s: daySub,
       maxHr: inp.maxHrUsed,
-      rhrScalar: inp.rhr,
+      // Same resting HR, same order as the day's strain (`applyDayActivity`):
+      // the night's own, else the typed value, else the median of the user's
+      // prior nights. Detection used to take the night's own only, so a day
+      // whose night was under 3 h (`kRhrMinSleepSec`) suggested nothing until
+      // a later sleep was booked to it, days after the workout (edge#1382).
+      // With none of the three it still abstains.
+      rhrScalar: inp.rhr ??
+          inp.profile.restingHrManual?.toDouble() ??
+          inp.rhrFallback,
       saved: inp.savedSessions,
       date: inp.date,
       dayEndSec: inp.dayEndSec,
@@ -12875,8 +13037,9 @@ class DerivationEngine {
       final rhr = rhrScalar?.round();
       // Auto-detection needs a real resting-HR baseline. Without one the detector
       // can't compute a trustworthy %HRR floor and ordinary daytime HR reads as a
-      // workout. If we don't have a nightly RHR for this day yet, skip detection
-      // entirely (HRR for already-saved sessions below still runs).
+      // workout. With no resting HR for this day (see the caller for which ones
+      // count), skip detection entirely (HRR for already-saved sessions below
+      // still runs).
       final bouts = rhr == null
           ? const <ana.DetectedWorkout>[]
           : (ana.autoDetectWorkouts(
@@ -13451,9 +13614,8 @@ class _DayBlocksInput {
   /// back to daytime HR for the resting-HR card and is not a TRIMP reference.
   final double? rhr;
 
-  /// Prior nights' median resting HR, for strain and energy on a day with no
-  /// night of its own ([rhrFallbackFromHistory]). Never used for workout
-  /// detection, which keeps needing a real night.
+  /// Prior nights' median resting HR, for strain, energy and workout detection
+  /// on a day with no night of its own ([rhrFallbackFromHistory]).
   final double? rhrFallback;
 
   /// Prior nights' resting HR, so strain is scored against the same slow

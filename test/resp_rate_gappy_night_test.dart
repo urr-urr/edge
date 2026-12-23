@@ -71,8 +71,6 @@ void main() {
 
   test('a low heart rate night is no longer withheld', () {
     final b = _night(hrBpm: 45);
-    final rsa = _m(_m(b, 'respiration'), 'rsa');
-    expect(_m(b, 'scalars')['resp_rate'], isNotNull, reason: '${rsa['note']}');
     expect(_m(b, 'scalars')['resp_rate'] as num, closeTo(15, 1.0));
   });
 }

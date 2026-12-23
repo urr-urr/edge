@@ -121,8 +121,28 @@ scanned figure is treated as something you typed rather than something the App
 measured: anything that fails a basic plausibility check is left blank instead
 of filled in, and every filled box is yours to edit before you save.
 
+**Voice cues (optional)**
+Spoken cues during workouts (rest, rest over and workout done) use a voice
+pack that you download yourself. Nothing is bundled with the App and nothing is
+downloaded until you ask.
+
+- **What is fetched.** The list of available voices (a small JSON file) from
+  voices.openstrap.org, and, when you pick one, that voice's pack (about 2 MB)
+  or its short preview clip (about 20 KB). The pack is checked against the
+  checksum in the list before it is unpacked.
+- **When.** Only when you open the voice settings, refresh the list, preview a
+  voice or install one. There is no background download and no check at start-up.
+- **What is sent.** Nothing about you. Like any HTTPS request it discloses your
+  IP address to the server, which is run on Cloudflare. The App sends no account,
+  device or health identifier with it.
+- **Where it lives.** An installed pack is stored on the phone and the App plays
+  it locally. Removing a voice deletes its files. A preview you played is kept in
+  the phone's temporary storage, which the system can clear, and is not deleted
+  when you remove a voice. The last list is kept on the phone so the screen
+  still opens offline.
+
 **Weather and air (optional)**
-If you turn on "Weather and air" in Profile › Connected apps, the AI Coach can
+If you turn on "Weather and air" in Profile › Connections, the AI Coach can
 look up the weather, air quality and pollen around your days, to check whether
 something outside might explain a rough night or a low HRV.
 
@@ -220,7 +240,10 @@ configure:
   which case the same data goes to OpenAI under your ChatGPT account and your
   ChatGPT data controls, including model-training settings, may apply to it.
   Check them in ChatGPT settings. The sign-in tokens are kept in the device
-  keychain/keystore and sent only to OpenAI.
+  keychain/keystore and sent only to OpenAI. If you choose the Messages
+  (Anthropic) API, the same coach requests, and the model list when you tap
+  List models, go to the Messages endpoint at the address you entered, with
+  your key sent to that address only.
 - **Health app integration** — if you enable it, the App can write derived
   daily metrics to Apple Health or Google Health Connect, which are controlled
   by your device's own OS-level health app, not by us. The App can also *read*
@@ -240,7 +263,7 @@ configure:
   intervals.icu account, after an analysis, about once an hour at most while the App stays open
   (closing and reopening it can send sooner). A figure a
   day doesn't have is left out. This runs on its own once you are signed in;
-  "Stop sending automatically" in Profile › Connected apps turns it off, and
+  "Stop sending automatically" in Profile › Connections turns it off, and
   signing out removes the credential from the device. A single workout is sent
   only when you tap upload on it, as a TCX file with its times, heart rate and,
   if it has one, its route. The credential is kept in the device
@@ -284,10 +307,14 @@ You can also disable AI Coach or Health app integration at any time in Settings
 if you'd previously turned them on.
 
 **Getting your data out, and deleting it**
-Settings › Your data exports everything the App holds: your derived days,
-workouts, sleep, journal, lab results, meals, medication, habits, breathing
-sessions and logged sets as spreadsheets, and the complete database as a single
-file. The same screen can take a scheduled local copy, and restore one.
+Settings › Your data exports everything the App holds: the complete database
+(your data and settings) as a single file, optionally locked with a passphrase;
+your derived days, workouts, sleep, journal, lab results, meals, medication,
+habits, breathing sessions and logged sets as spreadsheets, for all dates or a
+range you choose; or your settings alone. Settings never include passwords, AI
+keys or band pairing keys. On Android you choose where the file is saved; it is
+written there by the system's own file picker. OpenStrap does not upload it; the storage you pick controls where it lives and whether it syncs. The same
+screen can take a scheduled local copy, and restore one.
 
 Settings › "Reset all data" deletes everything on the device: every table in
 the database, every preference, any AI key you stored, the home-screen widget's

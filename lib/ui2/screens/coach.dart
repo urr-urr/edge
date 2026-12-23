@@ -34,6 +34,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../coach/coach_chatgpt.dart';
 import '../../coach/coach_config.dart';
 import '../../coach/coach_engine.dart';
+import '../../coach/coach_prompt.dart' show kCoachNotesMaxChars;
+import '../../state/prefs.dart';
 import '../../state/app_state.dart';
 import '../ui2.dart';
 import 'ai_briefing.dart';
@@ -42,6 +44,7 @@ import '../../integrations/openrouter.dart';
 import '../guides/guide_runner.dart' show GuideRunner;
 import '../../state/vitals_only.dart';
 import 'coach_figures.dart';
+import 'detail_load.dart';
 import 'home_screen.dart' show go, pad, repoOf;
 import 'journal_compose.dart' show OsTextField;
 
@@ -119,12 +122,16 @@ class CoachScreen extends StatefulWidget {
 }
 
 class _CoachScreenState extends State<CoachScreen> {
-  CoachEngine? _engine;
+  final _restore = DetailLoad<CoachEngine?>('coach-transcript');
+  final _sessions = DetailLoad<List<CoachSessionMeta>>('coach-sessions');
+  CoachEngine? get _engine => _restore.last;
   final List<CoachItem> _items = [];
   final _input = TextEditingController();
   final _scroll = ScrollController();
   bool _busy = false;
   String? _status;
+  // One widget per transcript item, so status ticks do not re-parse old bubbles.
+  final Map<CoachItem, Widget> _bubbles = Map.identity();
 
   static List<String> _starters(BuildContext c) {
     final l = AppLocalizations.of(c);
@@ -155,35 +162,39 @@ class _CoachScreenState extends State<CoachScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _initEngine());
+    _initEngine(LoadCause.initial);
   }
 
-  Future<void> _initEngine() async {
-    if (!mounted) return;
+  Future<void> _initEngine(LoadCause cause) async {
     final repo = repoOf(context);
-    if (repo == null) return;
-    // A local count of coach opens; leaves the phone only inside a database
-    // the user chose to contribute.
-    unawaited(LocalDb.bumpUsageCounter('coach_open'));
-    final app = context.read<AppState>();
-    final cfg = context.read<CoachConfig>();
-    final engine = CoachEngine(
-      config: cfg,
-      api: repo,
-      storageKey: (app.user?['id'] ?? 'local').toString(),
-    );
-    await engine.restore();
-    if (!mounted) {
-      engine.dispose();
-      return;
-    }
-    if (widget.startNewSession) engine.newSession();
-    setState(() {
-      _engine = engine;
-      _items
-        ..clear()
-        ..addAll(engine.transcript);
-    });
+    final storageKey = (repo == null ? null : context.read<AppState>().user?['id'])
+        ?.toString() ?? 'local';
+    final about = About.undated(_restore.key, [storageKey]);
+    final outcome = await _restore.refresh(about, cause, () async {
+      if (repo == null) return null;
+      unawaited(LocalDb.bumpUsageCounter('coach_open'));
+      final engine = CoachEngine(
+        config: context.read<CoachConfig>(),
+        api: repo,
+        storageKey: storageKey,
+      );
+      try {
+        await engine.restore();
+        if (!mounted) {
+          engine.dispose();
+          return null;
+        }
+        if (widget.startNewSession) engine.newSession();
+        return engine;
+      } catch (_) {
+        engine.dispose();
+        rethrow;
+      }
+    }, (_) => about);
+    // A newer restore does this work for itself.
+    final engine = _engine;
+    if (outcome is! RefreshLoaded || !mounted || engine == null) return;
+    _items.addAll(engine.transcript);
     _scrollDown();
     final first = widget.initialMessage;
     if (first != null && first.trim().isNotEmpty && !_sentInitial) {
@@ -204,6 +215,8 @@ class _CoachScreenState extends State<CoachScreen> {
     // `requestDispose` defers the actual close until `send`'s own `finally`
     // sees it — see coach_engine.dart.
     _engine?.requestDispose();
+    _restore.dispose();
+    _sessions.dispose();
     super.dispose();
   }
 
@@ -230,6 +243,9 @@ class _CoachScreenState extends State<CoachScreen> {
           if (mounted) setState(() => _status = s);
         },
         confirm: (req) async {
+          // screen is gone: nobody to ask. engine reports "not done" and
+          // stops the turn, no retries
+          if (!mounted) throw CoachScreenClosed();
           final ok = await _confirm(req);
           if (ok) wrote = true;
           return ok;
@@ -280,6 +296,7 @@ class _CoachScreenState extends State<CoachScreen> {
       context: context,
       builder: (d) => AlertDialog(
         backgroundColor: p.card,
+        scrollable: true,
         title: Text(
           uiText(context, req.title),
           style: F.head.copyWith(color: p.ink),
@@ -331,7 +348,10 @@ class _CoachScreenState extends State<CoachScreen> {
   void _newChat() {
     if (_busy) return;
     _engine?.newSession();
-    setState(_items.clear);
+    setState(() {
+      _bubbles.clear();
+      _items.clear();
+    });
   }
 
   // Opening or deleting a chat swaps the engine's open chat, so the composer
@@ -352,6 +372,7 @@ class _CoachScreenState extends State<CoachScreen> {
     await _sessionChange(() => engine.openSession(id));
     if (!mounted) return;
     setState(() {
+      _bubbles.clear();
       _items
         ..clear()
         ..addAll(engine.transcript);
@@ -382,15 +403,22 @@ class _CoachScreenState extends State<CoachScreen> {
     // save a deleted one back. The sheet doesn't rebuild with this screen, so
     // the rows read this snapshot and stay disabled until it is reopened, even
     // if the reply finishes meanwhile. The handlers re-check `_busy` regardless.
-    final locked = _busy;
+    final locked = _busy || engine == null;
+    void readSessions(LoadCause cause) {
+      if (engine == null || !mounted) return;
+      final about = About.undated(_sessions.key, [engine.storageKey]);
+      _sessions.refresh(about, cause, engine.listSessions, (_) => about);
+    }
+    readSessions(LoadCause.initial);
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: p.card,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheet) => SafeArea(
-        child: StatefulBuilder(
-          builder: (sheet, setSheet) => ListView(
+        child: ShownScope(
+          source: _sessions,
+          builder: (sheet) => ListView(
             shrinkWrap: true,
             padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x4),
             children: [
@@ -432,14 +460,22 @@ class _CoachScreenState extends State<CoachScreen> {
                   style: F.over.copyWith(color: p.ink3),
                 ),
                 const SizedBox(height: S.x2),
-                FutureBuilder<List<CoachSessionMeta>>(
-                  future: engine.listSessions(),
-                  builder: (_, snap) {
-                    final list = snap.data ?? const <CoachSessionMeta>[];
+                if (Shown.failed(sheet, _sessions.key))
+                  _readFailed(sheet, () => readSessions(LoadCause.retry))
+                else
+                  // Held, the chats last listed are the placeholder rows.
+                  detailRegion<List<CoachSessionMeta>>(sheet, _sessions.key,
+                      value: Shown.data<List<CoachSessionMeta>>(
+                          sheet, _sessions.key),
+                      shape: () => _sessions.last ?? const [],
+                      body: (list) => Builder(builder: (c) {
                     if (list.isEmpty) {
+                      // Held, nothing has said this is the first conversation.
                       return Text(
-                        l?.coachNoChatsYet ??
-                            'Nothing yet — this is your first conversation.',
+                        Shown.placeholder(sheet, _sessions.key)
+                            ? ''
+                            : l?.coachNoChatsYet ??
+                                'Nothing yet — this is your first conversation.',
                         style: F.cap.copyWith(color: p.ink3),
                       );
                     }
@@ -453,14 +489,51 @@ class _CoachScreenState extends State<CoachScreen> {
                       },
                       onDelete: (id) async {
                         if (_busy) return;
+                        final title = list
+                            .firstWhere((s) => s.id == id, orElse: () => list.first)
+                            .title;
+                        final ok = await showDialog<bool>(
+                          context: sheet,
+                          builder: (d) => AlertDialog(
+                            backgroundColor: p.card,
+                            title: Text(
+                              l?.coachDeleteChat(title.isEmpty
+                                      ? (l.coachUntitledChat)
+                                      : title) ??
+                                  'Delete $title',
+                              style: F.head.copyWith(color: p.ink),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.of(d).pop(false),
+                                child: Text(l?.actionCancel ?? 'Cancel',
+                                    style: F.body.copyWith(color: p.ink2)),
+                              ),
+                              TextButton(
+                                onPressed: () => Navigator.of(d).pop(true),
+                                child: Text(l?.coachDeleteIt ?? 'Delete it',
+                                    style: F.body.copyWith(color: p.on(C.red))),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok != true || _busy || !mounted) return;
                         final wasOpen = id == engine.sessionId;
                         await _sessionChange(() => engine.deleteSession(id));
-                        setSheet(() {});
-                        if (wasOpen && mounted) setState(_items.clear);
+                        if (sheet.mounted && mounted) {
+                          // Sync masks the kept list, which still holds the
+                          // deleted chat, so it is not drawn or tapped again.
+                          readSessions(LoadCause.sync);
+                        }
+                        if (wasOpen && mounted) {
+                          setState(() {
+                            _bubbles.clear();
+                            _items.clear();
+                          });
+                        }
                       },
                     );
-                  },
-                ),
+                  })),
               ],
             ],
           ),
@@ -469,8 +542,21 @@ class _CoachScreenState extends State<CoachScreen> {
     );
   }
 
+  Widget _readFailed(BuildContext c, VoidCallback retry) {
+    final l = AppLocalizations.of(c);
+    return StatusCard(
+      l?.wellnessLoadFailedTitle ?? 'This could not be read',
+      l?.wellnessLoadFailedBody ?? 'Reading your stored data failed.',
+      fix: l?.coachTryAgainFix ?? 'Try again',
+      icon: LucideIcons.databaseZap,
+      onFix: retry,
+    );
+  }
+
   @override
-  Widget build(BuildContext c) {
+  Widget build(BuildContext c) => ShownScope(source: _restore, builder: _build);
+
+  Widget _build(BuildContext c) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
     final cfg = c.watch<CoachConfig>();
@@ -495,18 +581,31 @@ class _CoachScreenState extends State<CoachScreen> {
                 ),
               ),
             ),
-            Expanded(child: _body(c, p, cfg)),
+            Expanded(
+              child: !cfg.configured || cfg.keyUnreadable
+                  ? _body(c, p, cfg)
+                  : Shown.failed(c, _restore.key)
+                  ? Center(child: _readFailed(c, () => _initEngine(LoadCause.retry)))
+                  // Until stored chats are read, the conversation's opening
+                  // card is the placeholder.
+                  : detailRegion<bool>(c, _restore.key,
+                      value: Shown.has(c, _restore.key) ? true : null,
+                      shape: () => false,
+                      body: (read) => read ? _body(c, p, cfg) : _held(p)),
+            ),
             if (_status != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(S.x5, S.x2, S.x5, 0),
                 child: Row(
                   children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator.adaptive(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(p.on(kCoachAccent)),
+                    RepaintBoundary(
+                      child: SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator.adaptive(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(p.on(kCoachAccent)),
+                        ),
                       ),
                     ),
                     const SizedBox(width: S.x3),
@@ -528,6 +627,21 @@ class _CoachScreenState extends State<CoachScreen> {
       ),
     );
   }
+
+  // While stored chats are read, the conversation's opening card stands in
+  // with no claim on it: the read has not said there is no data, or that this
+  // is a first conversation.
+  Widget _held(P p) => ListView(
+        padding: pad,
+        children: [
+          const SizedBox(height: S.x2),
+          Surface(
+            color: p.wash(kCoachAccent),
+            elevation: 0,
+            child: Text('', style: F.body.copyWith(height: 1.45)),
+          ),
+        ],
+      );
 
   Widget _body(BuildContext c, P p, CoachConfig cfg) {
     final l = AppLocalizations.of(c);
@@ -595,21 +709,6 @@ class _CoachScreenState extends State<CoachScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      LucideIcons.sparkles,
-                      size: 17,
-                      color: p.on(kCoachAccent),
-                    ),
-                    const SizedBox(width: S.x2),
-                    Text(
-                      l?.coachYourDataYourModel ?? 'YOUR DATA, YOUR MODEL',
-                      style: F.over.copyWith(color: p.on(kCoachAccent)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: S.x3),
                 Text(
                   l?.coachIntroBody ??
                       'Ask about anything the app measures, and it can log food, '
@@ -662,7 +761,8 @@ class _CoachScreenState extends State<CoachScreen> {
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x4),
       itemCount: _items.length,
-      itemBuilder: (_, i) => _Bubble(item: _items[i]),
+      itemBuilder: (_, i) =>
+          _bubbles.putIfAbsent(_items[i], () => _Bubble(item: _items[i])),
     );
   }
 
@@ -673,7 +773,7 @@ class _CoachScreenState extends State<CoachScreen> {
       S.x4,
       S.x2,
       S.x4,
-      S.x3 + MediaQuery.of(c).viewInsets.bottom,
+      S.x3,
     ),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -956,6 +1056,8 @@ class CoachSetup extends StatefulWidget {
   /// "Continue with ChatGPT", which reads "Cancel sign-in" while the browser
   /// is up: one key for both, so the guide's step holds through the sign-in.
   static const chatgptSignInKey = ValueKey('coach-setup-chatgpt-sign-in');
+  /// The person's own note for the coach (see `coachSystemPrompt`).
+  static const notesKey = ValueKey('coach-setup-notes');
 
   @override
   State<CoachSetup> createState() => _CoachSetupState();
@@ -967,6 +1069,16 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
   LoopbackAuth? _openRouter;
   late final TextEditingController _search;
   late final TextEditingController _timeout;
+  late final TextEditingController _notes;
+  /// The last write of the note was refused by storage; shown under the
+  /// field until a later write lands.
+  bool _notesUnsaved = _notesRefused;
+
+  /// The newest note write's answer, kept past this screen. SharedPreferences
+  /// keeps a refused value in its cache, so a reopened screen would show the
+  /// refused text as saved and, the text being unchanged, never write it again.
+  static bool _notesRefused = false;
+  static int _notesSeq = 0;
   late CoachApi _api;
 
   /// "ChatGPT" is chosen instead of a base URL + key. Saved by [_save] only;
@@ -985,6 +1097,10 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
   /// clears it (see [_onSearchChanged]) so a typed id is never silently
   /// overridden by a selection the form wasn't showing.
   String _model = '';
+
+  /// True only while [_model] came from tapping a row of [_models]. A saved
+  /// id the list happens to name is not a pick, so an API change keeps it.
+  bool _modelPicked = false;
   String _lastSearch = '';
   List<String> _models = const [];
   bool _loading = false;
@@ -1015,6 +1131,9 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     _key = TextEditingController(text: cfg.apiKey ?? '');
     _search = TextEditingController();
     _timeout = TextEditingController(text: cfg.timeoutSeconds.toString());
+    // The note is not part of the provider form: it applies to whichever
+    // provider is saved, and is stored as it is typed rather than by Save.
+    _notes = TextEditingController(text: Prefs.getString(Prefs.coachNotes, ''));
     // The saved bring-your-own route and model, not the Apple display values:
     // they are what switching Apple off must bring back.
     _chatgpt = cfg.savedUsesChatGpt;
@@ -1025,6 +1144,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _chatgptAuth = cfg.chatgpt;
     _model = cfg.savedModel;
+    _modelPicked = false;
     _keyOrigin = coachEndpointOrigin(cfg.baseUrl);
     // The base URL decides which preset is lit and whether a key is needed, and
     // the search box filters the list — both are read during build, so both
@@ -1038,6 +1158,22 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     // checking the trimmed text itself; _pendingKeyDelete only needs to say
     // whether the endpoint changed, not track the field's history.
     _search.addListener(_onSearchChanged);
+    _notes.addListener(_onNotesChanged);
+  }
+
+  /// Stores the note as it is typed. The controller also notifies on cursor
+  /// and selection moves, so only a text change writes, unless the last write
+  /// was refused. Only the newest write's answer is shown.
+  void _onNotesChanged() {
+    final text = _notes.text;
+    if (!_notesUnsaved && text == Prefs.getString(Prefs.coachNotes, '')) return;
+    final seq = ++_notesSeq;
+    Prefs.setStringAcked(Prefs.coachNotes, text).then((ok) {
+      if (seq != _notesSeq) return;
+      _notesRefused = !ok;
+      if (!mounted || _notesUnsaved == !ok) return;
+      setState(() => _notesUnsaved = !ok);
+    });
   }
 
   /// The model field is both a filter and a free-text id, and Save prefers
@@ -1052,6 +1188,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     if (text != _lastSearch) {
       _lastSearch = text;
       _model = '';
+      _modelPicked = false;
     }
     if (mounted) setState(() {});
   }
@@ -1065,7 +1202,14 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     final origin = coachEndpointOrigin(_base.text);
     if (origin != _keyOrigin) {
       _keyOrigin = origin;
-      _api = CoachApi.defaultFor(_base.text);
+      final next = CoachApi.defaultFor(_base.text);
+      // A row picked from the old list goes with the API it was picked under;
+      // a typed or saved id stays, as when the API is changed by hand.
+      if (next != _api) {
+        if (_modelPicked) _model = '';
+        _modelPicked = false;
+      }
+      _api = next;
       // A list fetched from the old endpoint names models the new one may
       // not serve. The selected model itself stays, shown under the Model
       // field, so a same-provider URL edit doesn't force retyping it.
@@ -1097,6 +1241,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     _key.dispose();
     _search.dispose();
     _timeout.dispose();
+    _notes.dispose();
     super.dispose();
   }
 
@@ -1113,11 +1258,14 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
     final asked = _base.text;
     // Switching between ChatGPT and a preset need not change the base URL.
     final askedChatgpt = _chatgpt;
-    bool stale() => _base.text != asked || _chatgpt != askedChatgpt;
+    // The API decides how the list is requested (Messages uses Anthropic's).
+    final askedApi = _api;
+    bool stale() =>
+        _base.text != asked || _chatgpt != askedChatgpt || _api != askedApi;
     try {
       final ids = askedChatgpt
           ? await chatgpt.listModels()
-          : await CoachEngine.fetchModels(asked, _key.text);
+          : await CoachEngine.fetchModels(asked, _key.text, api: askedApi);
       if (!mounted || stale()) return;
       final l = AppLocalizations.of(context);
       setState(() {
@@ -1244,6 +1392,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
         _chatgpt = true;
         _models = const [];
         _model = '';
+        _modelPicked = false;
         if (!chatgpt.sharing) {
           _msg = uiText(context,
               'Signed in, but ChatGPT plan usage was not allowed. Continue with ChatGPT again and allow it to use your plan here.');
@@ -1310,12 +1459,13 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
         ),
       );
 
-  Widget _presetTile(BuildContext c, P p, _Preset preset) => Padding(
+  Widget _presetTile(BuildContext c, P p, _Preset preset) {
+    final selected = !_chatgpt && _base.text.trim() == preset.baseUrl;
+    return Padding(
       padding: const EdgeInsets.only(bottom: S.x2),
       child: Surface(
         elevation: 0,
-        color: !_chatgpt &&
-                _base.text.trim() == preset.baseUrl
+        color: selected
             ? p.wash(
                 preset.local ? C.green : kCoachAccent,
               )
@@ -1335,6 +1485,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
           _api = CoachApi.defaultFor(preset.baseUrl);
           _models = const [];
           _model = '';
+          _modelPicked = false;
         }),
         child: Row(
           children: [
@@ -1367,10 +1518,17 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            if (selected)
+              Icon(
+                LucideIcons.circleCheck,
+                size: 16,
+                color: p.on(preset.local ? C.green : kCoachAccent),
+              ),
           ],
         ),
       ),
     );
+  }
 
   Widget _chatGptCard(BuildContext c, P p) {
     final chatgpt = c.watch<CoachConfig>().chatgpt;
@@ -1395,6 +1553,7 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                   _chatgpt = true;
                   _models = const [];
                   _model = '';
+                  _modelPicked = false;
                 });
                 if (!chatgpt.sharing) _signInChatGpt();
               },
@@ -1412,6 +1571,8 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            if (_chatgpt)
+              Icon(LucideIcons.circleCheck, size: 16, color: p.on(kCoachAccent)),
           ],
         ),
       ),
@@ -1530,6 +1691,10 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                           _chatgpt = cfg.savedUsesChatGpt;
                           _api = _chatgpt ? CoachApi.responses : cfg.api;
                           _model = cfg.savedModel;
+                          _modelPicked = false;
+                          // A list fetched under the API that was just left
+                          // does not describe the saved one.
+                          _models = const [];
                         }
                       });
                     }
@@ -1648,9 +1813,26 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                                       value: CoachApi.chatCompletions,
                                       child: Text('Chat Completions'),
                                     ),
+                                    DropdownMenuItem(
+                                      value: CoachApi.messages,
+                                      child: Text('Messages (Anthropic)'),
+                                    ),
                                   ],
                                   onChanged: (api) {
-                                    if (api != null) setState(() => _api = api);
+                                    if (api == null || api == _api) return;
+                                    // The API decides how models are listed
+                                    // (Messages uses Anthropic's auth), so a
+                                    // list fetched under the old one may not
+                                    // be servable. The typed model stays.
+                                    setState(() {
+                                      _api = api;
+                                      // A row picked from that list goes with
+                                      // it; a typed or saved id stays.
+                                      if (_modelPicked) _model = '';
+                                      _modelPicked = false;
+                                      _models = const [];
+                                      _msg = null;
+                                    });
                                   },
                                 ),
                               ),
@@ -1759,7 +1941,10 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                           children: [
                             for (final m in shown.take(60))
                               Pressable(
-                                onTap: () => setState(() => _model = m),
+                                onTap: () => setState(() {
+                                  _model = m;
+                                  _modelPicked = true;
+                                }),
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
                                     vertical: S.x3,
@@ -1817,6 +2002,43 @@ class _CoachSetupState extends State<CoachSetup> with WidgetsBindingObserver {
                       onTap: _save,
                     ),
                     ], // end of the bring-your-own-model fields
+                    // Once a provider is saved there is a chat for the note to
+                    // go into. Apple's on-device route has its own short rules
+                    // and a small window that the data snapshot already fills,
+                    // so the note is not sent there and is not offered.
+                    if (!_apple && context.watch<CoachConfig>().configured)
+                      Section(
+                        l?.coachNotesTitle ?? 'About you',
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            OsTextField(
+                              fieldKey: CoachSetup.notesKey,
+                              controller: _notes,
+                              label: l?.coachNotesLabel ?? 'Notes for the coach',
+                              hint: l?.coachNotesHint ??
+                                  'e.g. Training for a half marathon in April. Keep answers short.',
+                              lines: 5,
+                              maxLength: kCoachNotesMaxChars,
+                            ),
+                            const SizedBox(height: S.x2),
+                            Text(
+                              l?.coachNotesHelp ??
+                                  'Sent with every question in the coach chat, to the same model as your data. The coach’s own rules still come first. Saved as you type.',
+                              style: F.cap.copyWith(color: p.ink3, height: 1.5),
+                            ),
+                            if (_notesUnsaved) ...[
+                              const SizedBox(height: S.x3),
+                              StatusCard(
+                                l?.aiBriefingFailedTitle ?? 'That did not go through',
+                                l?.coachNotesSaveFailed ??
+                                    'The note wasn’t saved. Edit it to try again.',
+                                icon: LucideIcons.triangleAlert,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),

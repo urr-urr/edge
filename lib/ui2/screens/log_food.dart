@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../l10n/display_text.dart';
 // Logging an eating occasion.
 //
@@ -106,6 +108,8 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
   final _portion = TextEditingController();
 
   List<FoodEntry> _recent = const [];
+  String _lastQ = '';
+  Timer? _debounce;
   late bool _detail = _editing != null;
 
   /// The last scan's product, when it produced one. Holds the per-100 g
@@ -124,7 +128,13 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
     final e = _editing;
     if (e == null) {
       _loadRecent();
-      _query.addListener(_loadRecent);
+      _query.addListener(() {
+        final q = _query.text.trim();
+        if (q == _lastQ) return; // cursor move, not a text change
+        _lastQ = q;
+        _debounce?.cancel();
+        _debounce = Timer(Motion.fast, _loadRecent);
+      });
     } else {
       _label.text = e.label;
       _kcal.text = _plain(e.kcal);
@@ -154,6 +164,7 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _portion.removeListener(_rescale);
     for (final t in [
       _query,
@@ -334,8 +345,13 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
   /// Cache first. `food_def` is keyed by barcode, so the second scan of the
   /// same packet is a local read and openfoodfacts.org hears nothing.
   Future<OffResult> _lookup(String code) async {
-    final db = await LocalDb.instance;
-    final cached = await NutritionDb.foodDef(db, code);
+    // The cache is best effort: a locked or full db must not kill the scan
+    // (it left the spinner up for good) or throw away a fetched product.
+    final dbF = LocalDb.instance;
+    Map<String, Object?>? cached;
+    try {
+      cached = await NutritionDb.foodDef(await dbF, code);
+    } catch (_) {}
     // Only a row this path wrote. Crediting Open Food Facts for a dictionary
     // entry that came from somewhere else would be an attribution in the
     // wrong direction, which is its own kind of licence problem.
@@ -344,7 +360,11 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
     }
     final res = await fetchOffProduct(code);
     final p = res.product;
-    if (p != null) await NutritionDb.putFoodDef(db, p.toDefRow());
+    if (p != null) {
+      try {
+        await NutritionDb.putFoodDef(await dbF, p.toDefRow());
+      } catch (_) {}
+    }
     return res;
   }
 

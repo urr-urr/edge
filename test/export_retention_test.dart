@@ -196,6 +196,8 @@ void main() {
         ..createSync(recursive: true);
       await _touch(csv, 'heart_rate.csv');
       Directory(p.join(dir.path, 'osm_tiles')).createSync();
+      final staged = Directory(p.join(dir.path, 'backup_AbC123'))..createSync();
+      await _touch(staged, 'snapshot.db.gz');
       for (final n in [
         'openstrap_export_1.db',
         'openstrap_export_1.db.osbk',
@@ -206,6 +208,9 @@ void main() {
         'openstrap_days_11.db-journal',
         'openstrap_days_12.db-wal',
         'openstrap_days_12.db-shm',
+        'openstrap-report-2026-12-19.pdf',
+        'openstrap-ecg-2026-12-18-084200-ecg_1797669720000_1797669750.pdf',
+        'openstrap-ecg-2026-12-18-084200-ecg_1797669720000_1797669750.pdf.part',
         'unrelated.db',
       ]) {
         await _touch(dir, n);

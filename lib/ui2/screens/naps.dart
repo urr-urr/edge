@@ -40,7 +40,8 @@ import '../../models/metric.dart' show whyFromNote;
 import '../../state/app_state.dart';
 import '../ui2.dart';
 import 'detected_activities.dart' show NapAutoLogRow;
-import 'home_screen.dart' show clockOfTs, hm, repoOf;
+import 'detail_load.dart';
+import 'home_screen.dart' show clockOfTs, hm;
 import 'metric_detail.dart' show dayNavRow, detailScaffold, pickDay;
 
 class NapsData {
@@ -106,58 +107,24 @@ class NapsScreen extends StatefulWidget {
   State<NapsScreen> createState() => _NapsScreenState();
 }
 
-class _NapsScreenState extends State<NapsScreen> {
-  NapsData? _d;
-  String? _day;
-  // A quick second tap on the day stepper starts a second load; the first
-  // can finish last and must not paint the old day.
-  int _loadToken = 0;
+class _NapsScreenState extends DetailState<NapsScreen, NapsData> {
+  _NapsScreenState() : super('naps');
+
   bool _busy = false;
   String? _failed;
 
-  /// The last read threw. Shown as a retryable card: uncaught, `_d` stayed
-  /// null and the screen sat on its spinner with no way out.
-  bool _loadFailed = false;
+  @override
+  String? get initialDay => widget.day ?? todayLabel();
+  @override
+  String? resolvedDay(NapsData data) => data.day;
+  @override
+  Future<NapsData> read(LocalRepository repo) =>
+      NapsData.load(repo, want: requestedDay);
 
   @override
-  void initState() {
-    super.initState();
-    _day = widget.day;
-    _load();
-  }
-
-  Future<void> _load() async {
-    final repo = repoOf(context);
-    if (repo == null) return;
-    final token = ++_loadToken;
-    try {
-      final d = await NapsData.load(repo, want: _day);
-      if (mounted && token == _loadToken) {
-        setState(() {
-          _d = d;
-          _loadFailed = false;
-        });
-      }
-    } catch (_) {
-      if (mounted && token == _loadToken) setState(() => _loadFailed = true);
-    }
-  }
-
-  void _retry() {
-    setState(() {
-      _loadFailed = false;
-      _d = null;
-    });
-    _load();
-  }
-
-  void _goDay(String day) {
-    setState(() {
-      _day = day;
-      _d = null;
-      _loadFailed = false;
-    });
-    _load();
+  void showDay(String next) {
+    _failed = null;
+    super.showDay(next);
   }
 
   /// Write, put the edit into the stored day, then reload from what that
@@ -171,10 +138,18 @@ class _NapsScreenState extends State<NapsScreen> {
     // already suspended is exactly the disposed-widget case.
     final app = context.read<AppState>();
     final l = AppLocalizations.of(context);
+    final notApplied = l?.napsNotReanalysed ??
+        'The day was not re-analysed — another analysis was already '
+            'running. Your edit is saved and will apply next time.';
     setState(() {
       _busy = true;
       _failed = null;
     });
+    // The day the write targets, not the day the screen shows by the time the
+    // write runs: `_log` awaits a read first, and the user can step days in it.
+    final editedDay = day;
+    final before =
+        model.last?.day == day ? model.last?.naps.map((n) => n['start']).toList() : null;
     String? failed;
     var stored = false;
     try {
@@ -182,23 +157,39 @@ class _NapsScreenState extends State<NapsScreen> {
       stored = true;
       await LocalDb.applyPendingActivityReviews(day: day);
     } catch (e) {
-      failed = !stored
-          ? '$e'
-          : l?.napsNotReanalysed ??
-              'The day was not re-analysed — another analysis was already '
-                  'running. Your edit is saved and will apply next time.';
+      failed = stored ? notApplied : '$e';
     }
     if (stored) unawaited(app.refreshActivityReviews());
-    if (mounted) await _load();
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _failed = failed;
-    });
+    try {
+      if (!mounted || editedDay != requestedDay) return;
+      // Only a completed read of the edited day can confirm the change. A
+      // settings change can replace that read with one of its own; read again
+      // until one of ours lands, while the screen stays on the edited day.
+      // Fork: `background`, so the rows stay up and the next one can be tapped
+      // at once; the placeholder of a requested read ignores taps meanwhile.
+      var outcome = await load(LoadCause.background);
+      for (var tries = 0;
+          outcome is RefreshSuperseded &&
+              tries < 3 &&
+              mounted &&
+              editedDay == requestedDay;
+          tries++) {
+        outcome = await load(LoadCause.background);
+      }
+      if (!mounted || editedDay != requestedDay) return;
+      final reloaded = outcome is RefreshLoaded;
+      final after = model.last?.naps.map((n) => n['start']).toList();
+      if (failed != null || (reloaded && '$before' == '$after')) {
+        _failed = failed ?? notApplied;
+      }
+    } finally {
+      // After the read, not before it: a second tap on a nap that is already
+      // gone would read as an edit that did nothing.
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
-  Future<void> _remove(String day, Map<String, dynamic> nap) =>
-      _edit(day, () async {
+  Future<void> _remove(String day, Map<String, dynamic> nap) => _edit(day, () async {
         // DB edit + Health delete in one critical section, so a concurrently
         // running per-day export cannot write this nap back after the delete.
         await HealthNapExporter.shared.synchronized(() async {
@@ -274,7 +265,7 @@ class _NapsScreenState extends State<NapsScreen> {
           "That nap hasn't finished yet. Log it once you're awake.");
       return;
     }
-    if (napOverlapsExisting(s, e, _d?.naps ?? const [])) {
+    if (napOverlapsExisting(s, e, model.last?.naps ?? const [])) {
       setState(() => _failed = l?.napsOverlap ??
           'That overlaps a nap already on this day. '
               'Remove that one first, rather than counting the same hour twice.');
@@ -298,12 +289,24 @@ class _NapsScreenState extends State<NapsScreen> {
     });
   }
 
+  // A judged day with one placeholder nap per nap the last day had, so the
+  // naps card mounts with its rows (or the no-naps card on a first visit). No
+  // time or length is carried over.
   @override
-  Widget build(BuildContext c) {
+  NapsData shape(NapsData? last) => NapsData(
+    day: todayLabel(),
+    judged: true,
+    naps: [
+      for (var i = 0; i < (last?.naps.length ?? 0).clamp(0, 12); i++)
+        {'start': 0, 'end': 0, 'duration_min': 0, 'source': 'auto'},
+    ],
+  );
+
+  @override
+  Widget detail(BuildContext c, NapsData? d) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    final d = _d;
-    if (_loadFailed) {
+    if (Shown.failed(c, model.key)) {
       return detailScaffold(c, l?.napsTitle ?? 'Naps', [
         const SizedBox(height: S.x4),
         StatusCard(
@@ -313,7 +316,7 @@ class _NapsScreenState extends State<NapsScreen> {
                   'a read that went wrong, not missing data.',
           fix: l?.homeTryAgain ?? 'Try again',
           icon: LucideIcons.databaseZap,
-          onFix: _retry,
+          onFix: () => load(LoadCause.retry),
         ),
         // An edit can land on disk and then fail its re-read; what the edit
         // itself said still has to reach the screen.
@@ -325,21 +328,11 @@ class _NapsScreenState extends State<NapsScreen> {
         ],
       ]);
     }
-    if (d == null) {
-      return detailScaffold(c, l?.napsTitle ?? 'Naps', const [
-        Padding(
-          padding: EdgeInsets.only(top: S.x8),
-          child: Center(child: CircularProgressIndicator()),
-        ),
-      ]);
-    }
-    final day = d.day;
-
-    return detailScaffold(
-      c,
-      l?.napsTitle ?? 'Naps',
-      [
-        ...dayNavRow(day, d.days, _goDay),
+    return detailScaffold(c, l?.napsTitle ?? 'Naps', [
+      ...dayNavRow(requestedDay, model.last?.days ?? const [], showDay),
+      detailBody(c, (d) {
+        final day = d.day;
+        return [
         if (!d.judged)
           // THE DETECTOR'S OWN REASON when it left one — 'too little 1 Hz data
           // to assess naps', 'nap detection failed for this day'. The sentence
@@ -447,8 +440,9 @@ class _NapsScreenState extends State<NapsScreen> {
             style: F.cap.copyWith(color: p.ink3, height: 1.5),
           ),
         ],
-      ],
-    );
+      ];
+      }),
+    ]);
   }
 
   Widget _nap(BuildContext c, P p, String day, Map<String, dynamic> nap) {
@@ -492,7 +486,19 @@ class _NapsScreenState extends State<NapsScreen> {
         ),
         const SizedBox(width: S.x2),
         Pressable(
-          onTap: _busy ? null : () => _remove(day, nap),
+          onTap: _busy
+              ? null
+              : () async {
+                  if (mine &&
+                      !await confirmRemove(c,
+                          title: l?.napsDeleteConfirmTitle ?? 'Delete this nap?',
+                          body: l?.napsDeleteConfirmBody ??
+                              'It no longer counts toward tonight’s sleep need, and it is removed from Health if sync is on. You can log it again.',
+                          remove: l?.napsDeleteLabel ?? 'Delete')) {
+                    return;
+                  }
+                  _remove(day, nap);
+                },
           semanticLabel: mine
               ? (l?.napsDeleteSemantic ?? 'Delete this nap')
               : (l?.napsNotANapSemantic ?? 'This was not a nap'),

@@ -575,9 +575,10 @@ class ActionEffectsData {
           for (final d in e.value.entries) if (d.value >= 1) d.key,
         };
         if (done.isEmpty) continue;
-        // Not ticked = not done, as the habit's own "x of 14 days" counts
-        // it: every day from the first tick to yesterday (today is not over).
-        // While it was retired nobody asked, so those days say nothing.
+        // Not ticked = not done: every day from the first tick to yesterday
+        // (today is not over), its days off by the weekday schedule included —
+        // a day off is a day without it. While it was retired nobody asked, so
+        // those days say nothing.
         final first = done.reduce((a, b) => a.compareTo(b) <= 0 ? a : b);
         final a = presenceAction(
           id: 'habit:$key',

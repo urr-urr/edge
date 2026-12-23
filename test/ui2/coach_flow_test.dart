@@ -221,8 +221,8 @@ void main() {
       await t.tap(find.byType(ProfileAvatar));
       await settleLiveGuide(t);
       expect(find.byType(ProfileHome), findsOneWidget);
-      // Help is in Profile's About group; the coach is set up from Connected
-      // apps, which is in App settings.
+      // Help is in Profile's About group; the coach is set up from
+      // Connections, in Profile's Settings group.
       await _reveal(t, _row('Help'));
       final helpLabel = t.getSemantics(_row('Help')).getSemanticsData().label;
       expect(helpLabel, contains('Help'));
@@ -231,16 +231,13 @@ void main() {
       expect(find.byType(HelpScreen), findsOneWidget);
       app.navigator.pop();
       await settleLiveGuide(t);
-      await _reveal(t, _row('App settings'));
-      await t.tap(_row('App settings'));
-      await settleLiveGuide(t);
-      await _reveal(t, _row('Connected apps'));
+      await _reveal(t, _row('Connections'));
       final coachSemantics = t
-          .getSemantics(_row('Connected apps'))
+          .getSemantics(_row('Connections'))
           .getSemanticsData();
-      expect(coachSemantics.label, contains('Connected apps'));
+      expect(coachSemantics.label, contains('Connections'));
       expect(coachSemantics.hasAction(SemanticsAction.tap), isTrue);
-      await t.tap(_row('Connected apps'));
+      await t.tap(_row('Connections'));
       await settleLiveGuide(t);
       expect(find.byType(ConnectedApps), findsOneWidget);
       expect(find.text('Not set up'), findsOneWidget);
@@ -250,8 +247,6 @@ void main() {
       expect(find.byType(ConnectedApps), findsOneWidget);
       expect(find.text('test-coach'), findsOneWidget);
       app.navigator.pop();
-      await settleLiveGuide(t);
-      app.navigator.pop(); // App settings
       await settleLiveGuide(t);
       expect(find.byType(ProfileHome), findsOneWidget);
       app.navigator.pop();
@@ -271,7 +266,7 @@ void main() {
       await t.tap(_press('Ask the coach'));
       await settleLiveGuide(t);
       expect(find.byType(CoachScreen), findsOneWidget);
-      expect(find.text('YOUR DATA, YOUR MODEL'), findsOneWidget);
+      expect(find.textContaining('Ask about anything the app measures'), findsOneWidget);
       await _send(t, 'Can you assess my recovery?');
       expect(find.text('Can you assess my recovery?'), findsOneWidget);
       expect(

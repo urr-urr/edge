@@ -357,7 +357,9 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     // BEFORE the allow-list check: an app you have not chosen yet is exactly
     // the one the picker needs to be able to offer you.
     noteSeen(pkg, e.appIcon);
-    if (!_packages.contains(pkg)) return;
+    // `_enabled` too: setEnabled(false) flips this before its prefs write
+    // finishes, while the stream is still subscribed.
+    if (!_enabled || !_packages.contains(pkg)) return;
     final offGeneration = _offGeneration;
     _enqueue(() => _consider(pkg, offGeneration));
   }
@@ -402,6 +404,9 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     // Not awaited: the quiet-hours read must not hold up the next look.
     unawaited(_buzzUnlessQuiet(pkg));
   }
+
+  @visibleForTesting
+  set debugEnabled(bool v) => _enabled = v;
 
   @visibleForTesting
   void debugOnNotification(ServiceNotificationEvent e) => _onNotification(e);

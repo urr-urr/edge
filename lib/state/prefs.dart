@@ -80,6 +80,15 @@ class Prefs {
     }
   }
 
+  /// Acknowledged presentation-cache write; refusal never means persisted.
+  static Future<bool> setStringAcked(String key, String value) async {
+    try {
+      return await _sp?.setString(key, value) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// [setBoolAcked] for an int: false when there is no storage or the platform
   /// refused the write, never a throw.
   static Future<bool> setIntAcked(String key, int value) async {
@@ -186,6 +195,10 @@ class Prefs {
   /// Saved strength routines, a JSON list of exercise-key lists.
   static const String routines = 'workout.routines';
 
+  /// User-starred favorite activities, a JSON list of [Activity.typeKey]s in
+  /// display order. Shown first in Activity quick tiles and the picker.
+  static const String favoriteActivities = 'workout.favorite_activities';
+
   /// How a non-WHOOP wearable's numbers are drawn: one number per metric
   /// (default) or ours beside the device's own. A UX choice, not a fact.
   static const String wearableSideBySide = 'ui.wearable_side_by_side';
@@ -198,6 +211,11 @@ class Prefs {
   /// measured vitals in their place (see `VitalsOnlyMode`). Absent = off, so
   /// nobody's app changes shape without asking.
   static const String vitalsOnly = 'ui.vitals_only';
+
+  /// The person's own note for the AI coach (AI settings): context and how
+  /// they want answers, sent in the chat's system prompt. Absent or empty =
+  /// no note section. Capped by `kCoachNotesMaxChars` in coach_prompt.dart.
+  static const String coachNotes = 'coach_notes';
 
   /// Last-known WHOOP Heart Rate Broadcast (0x180D) toggle state, scoped per strap.
   static String hrBroadcastFor(String deviceId) =>

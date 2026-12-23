@@ -186,22 +186,60 @@ Substrate _sparseHrSubstrate(String family, String deviceId,
   );
 }
 
+/// Ascending last-reading seconds of `decoded_onehz` rows matching [where]:
+/// one MAX per 15 min (floor buckets, so seconds -1 and 0 stay apart). Most
+/// zone offsets are multiples of 900 s so a bucket sits inside one local day;
+/// where a historical offset puts a midnight inside a bucket, the earlier
+/// day's own last reading is fetched too.
+Future<List<int>> bucketMaxTs(String where, List<Object?> args) async {
+  final db = await LocalDb.instance;
+  final out = <int>[];
+  for (final r in await db.rawQuery(
+    'SELECT MAX(rec_ts) AS t, MIN(rec_ts) AS m FROM decoded_onehz '
+    'WHERE $where GROUP BY (rec_ts - ((rec_ts % 900) + 900) % 900) ORDER BY t',
+    args,
+  )) {
+    final t = (r['t'] as num).toInt(), m = (r['m'] as num).toInt();
+    final dm = DateTime.fromMillisecondsSinceEpoch(m * 1000);
+    final dt = DateTime.fromMillisecondsSinceEpoch(t * 1000);
+    if (dayLabelOf(dm) != dayLabelOf(dt)) {
+      final mid = DateTime(dm.year, dm.month, dm.day + 1)
+              .millisecondsSinceEpoch ~/
+          1000;
+      final e = await db.rawQuery(
+        'SELECT MAX(rec_ts) AS t FROM decoded_onehz '
+        'WHERE $where AND rec_ts >= ? AND rec_ts < ?',
+        [...args, m, mid],
+      );
+      if (e.first['t'] != null) out.add((e.first['t'] as num).toInt());
+    }
+    out.add(t);
+  }
+  return out;
+}
+
 /// `{local day -> last HR second}` over [deviceId]'s rows: the days this
 /// watch alone can put up for derivation.
 Future<Map<String, int>> sparseHrRecTsMaxByDay(
   String family,
   String deviceId,
 ) async {
-  final db = await LocalDb.instance;
   final out = <String, int>{};
-  for (final r in await db.rawQuery(
-    'SELECT rec_ts FROM decoded_onehz WHERE device_id = ? '
-    'AND device_family = ? AND hr > 0 ORDER BY rec_ts',
+  var end = -1, last = 0;
+  String? day;
+  for (final t in await bucketMaxTs(
+    'device_id = ? AND device_family = ? AND hr > 0',
     [deviceId, family],
   )) {
-    final t = (r['rec_ts'] as num).toInt();
-    out[dayLabelOf(DateTime.fromMillisecondsSinceEpoch(t * 1000))] = t;
+    if (t >= end) {
+      if (day != null) out[day] = last;
+      final dt = DateTime.fromMillisecondsSinceEpoch(t * 1000);
+      day = dayLabelOf(dt);
+      end = DateTime(dt.year, dt.month, dt.day + 1).millisecondsSinceEpoch ~/ 1000;
+    }
+    last = t;
   }
+  if (day != null) out[day] = last;
   return out;
 }
 

@@ -26,6 +26,7 @@ import '../../l10n/decimal_text.dart';
 import '../../state/prefs.dart';
 import '../../state/units_controller.dart';
 import '../../state/vitals_only.dart';
+import '../screens/detail_load.dart';
 import '../screens/home_screen.dart' show unitsOf;
 import '../ui2.dart';
 import 'profile.dart';
@@ -259,7 +260,7 @@ String whyText(AppLocalizations l, String? reason, String device) =>
   UnitsController? units,
 }) {
   String int0(num x) => x.round().toString();
-  String fixed1(num x) => x.toStringAsFixed(1);
+  String fixed1(num x) => displayFixed(x, 1);
   // An ABSOLUTE skin temperature in °C → the user's unit (°F with the +32
   // offset for imperial, plain °C otherwise). Not for the deviation/SD row.
   (String, String) tempCell(num celsius) =>
@@ -554,7 +555,7 @@ class WearableDetail extends StatelessWidget {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(S.x5),
-        child: Column(
+        child: SingleChildScrollView(child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -581,7 +582,7 @@ class WearableDetail extends StatelessWidget {
                       style: F.body.copyWith(color: p.ink3))
                   : _Value(
                       formatCell(l, row, devValue, device: true, units: units)),
-            ]),
+            ])),
       ),
     );
   }
@@ -668,6 +669,19 @@ const List<String> kHealthWearableRows = [
   'irregular_rhythm',
 ];
 
+typedef WearableReading = ({
+  String device,
+  Map<String, Map<String, Object?>> cells,
+});
+
+Future<WearableReading?> readWearableCells(String date) async {
+  final active = await activeWearable();
+  if (active == null) return null;
+  final cells = await dayCells(date);
+  if (cells == null) return null;
+  return (device: wearableName(active.$2), cells: cells);
+}
+
 /// The active wearable's [rows] for [date] (today when null), as a card on
 /// Home or the Health tab. Nothing on an install with no active wearable,
 /// which is every WHOOP-only one, so those screens do not change there.
@@ -681,8 +695,7 @@ class WearableCells extends StatefulWidget {
 }
 
 class _WearableCellsState extends State<WearableCells> with RevisionReload {
-  String? _device;
-  Map<String, Map<String, Object?>> _cells = const {};
+  WearableReading? _reading;
 
   @override
   void initState() {
@@ -714,39 +727,19 @@ class _WearableCellsState extends State<WearableCells> with RevisionReload {
   @override
   Future<void> reload() async {
     final t = beginRead(#cells);
+    WearableReading? reading;
     try {
-      final w = await activeWearable();
-      final cells =
-          w == null ? null : await dayCells(widget.date ?? todayLabel());
-      if (stillNewest(#cells, t)) {
-        setState(() => (
-              _device = w == null ? null : wearableName(w.$2),
-              _cells = cells ?? const {},
-            ));
-      }
+      reading = await readWearableCells(widget.date ?? todayLabel());
     } catch (_) {
       // A read that fails draws nothing extra; the screen around it stands.
-      if (stillNewest(#cells, t)) {
-        setState(() => (_device = null, _cells = const {}));
-      }
     }
+    if (stillNewest(#cells, t)) setState(() => _reading = reading);
   }
 
   @override
-  Widget build(BuildContext c) => _device == null
+  Widget build(BuildContext c) => _reading == null
       ? const SizedBox.shrink()
-      : ListenableBuilder(
-          listenable: Listenable.merge(
-              [WearableDisplay.instance, VitalsOnlyMode.instance]),
-          builder: (c, _) => WearableCellsCard(
-            device: _device!,
-            // Settings › Vitals only: the wearable's own scores go too.
-            rows: VitalsOnlyMode.instance.visible(widget.rows),
-            cells: _cells,
-            sideBySide: WearableDisplay.instance.sideBySide,
-            showEstimates: WearableDisplay.instance.showEstimates,
-          ),
-        );
+      : WearableCellsCard.forReading(_reading!, widget.rows);
 }
 
 /// The pure half of [WearableCells]: [rows] of [cells], in that order, under
@@ -765,6 +758,15 @@ class WearableCellsCard extends StatelessWidget {
     this.sideBySide = false,
     this.showEstimates = true,
   });
+
+  factory WearableCellsCard.forReading(WearableReading reading, List<String> rows) =>
+      WearableCellsCard(
+        device: reading.device,
+        rows: VitalsOnlyMode.instance.visible(rows),
+        cells: reading.cells,
+        sideBySide: WearableDisplay.instance.sideBySide,
+        showEstimates: WearableDisplay.instance.showEstimates,
+      );
 
   @override
   Widget build(BuildContext c) {
@@ -896,15 +898,20 @@ class _DeviceUseSwitchState extends State<DeviceUseSwitch> {
                       ]),
                   const SizedBox(height: S.x1),
                   Text(d.busy ? l.deviceUseWorking : l.deviceUseBetaSub,
-                      style: F.over.copyWith(color: p.ink3)),
+                      style: F.cap.copyWith(color: p.ink3)),
                 ]),
               ),
               const SizedBox(width: S.x3),
               d.busy
-                  ? const SizedBox.square(
+                  ? SizedBox.square(
                       dimension: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : (wearable ? const SizedBox.shrink() : Switch(value: on, onChanged: _set)),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, semanticsLabel: l.deviceUseWorking))
+                  : (wearable
+                      ? const SizedBox.shrink()
+                      : Semantics(
+                          label: title,
+                          child: Switch(value: on, onChanged: _set))),
             ]),
           ),
           if (wearable) ...[
@@ -929,32 +936,65 @@ class WearableDayScreen extends StatefulWidget {
   State<WearableDayScreen> createState() => _WearableDayScreenState();
 }
 
+typedef _WearableDay = ({
+  bool active,
+  bool hasDay,
+  bool bandDay,
+  Map<String, Map<String, Object?>> cells,
+  Map<String, ({num value, String? unit})> scores,
+});
+
+const _wearableDay = 'wearable-day';
+
 class _WearableDayScreenState extends State<WearableDayScreen> {
-  bool _loaded = false, _active = false, _hasDay = false, _bandDay = false;
-  Map<String, Map<String, Object?>> _cells = const {};
-  Map<String, ({num value, String? unit})> _scores = const {};
+  final _model = DetailLoad<_WearableDay>(_wearableDay);
+  late String _units;
 
   @override
   void initState() {
     super.initState();
-    // The score rows filter at build; a flip while open rebuilds them.
-    VitalsOnlyMode.instance.addListener(_onVitalsOnly);
-    _load();
+    VitalsOnlyMode.instance.addListener(_bind);
+    WearableDisplay.instance.addListener(_bind);
   }
 
-  void _onVitalsOnly() {
-    if (mounted) setState(() {});
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _units = unitsOf(context)?.system.name ?? 'metric';
+    _bind();
+  }
+
+  @override
+  void didUpdateWidget(WearableDayScreen old) {
+    super.didUpdateWidget(old);
+    _bind();
   }
 
   @override
   void dispose() {
-    VitalsOnlyMode.instance.removeListener(_onVitalsOnly);
+    VitalsOnlyMode.instance.removeListener(_bind);
+    WearableDisplay.instance.removeListener(_bind);
+    _model.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  void _bind([LoadCause? cause]) {
     final date = todayLabel();
-    final active = (await activeWearable())?.$1 == widget.deviceId;
+    final id = widget.deviceId;
+    final about = About.day(_wearableDay, date, [
+      id, widget.adapterId, VitalsOnlyMode.instance.on,
+      WearableDisplay.instance.sideBySide, WearableDisplay.instance.showEstimates,
+      _units, Localizations.localeOf(context),
+    ]);
+    final current = _model.section(_wearableDay);
+    if (cause == null && current?.about == about) return;
+    _model.refresh(about,
+        cause ?? (current == null ? LoadCause.initial : LoadCause.dependencies),
+        () => _read(id, date), (_) => about);
+  }
+
+  Future<_WearableDay> _read(String id, String date) async {
+    final active = (await activeWearable())?.$1 == id;
     final cells = active ? await dayCells(date) : null;
     // A day the band covered is stored, but not this wearable's: no cells,
     // so it reads as no day from this wearable rather than a blank page. A
@@ -964,16 +1004,9 @@ class _WearableDayScreenState extends State<WearableDayScreen> {
             cells.values.any((c) => c['value'] != null));
     // The band's day never becomes this wearable's: say so, not "yet".
     final bandDay = active && cells == null && await bandHasDay(date);
-    final scores = await deviceOwnScores(widget.deviceId, date);
-    if (!mounted) return;
-    setState(() {
-      _loaded = true;
-      _active = active;
-      _hasDay = hasDay;
-      _bandDay = bandDay;
-      _cells = cells ?? const {};
-      _scores = scores;
-    });
+    final scores = await deviceOwnScores(id, date);
+    return (active: active, hasDay: hasDay, bandDay: bandDay,
+        cells: cells ?? const {}, scores: scores);
   }
 
   /// Developer only: make this the active wearable with its flag on again,
@@ -981,31 +1014,41 @@ class _WearableDayScreenState extends State<WearableDayScreen> {
   Future<void> _use() async {
     await useDevice(widget.deviceId, widget.adapterId, true);
     await WearableDisplay.instance.loadDevices();
-    await _load();
+    if (mounted) _bind(LoadCause.filter);
   }
 
   @override
-  Widget build(BuildContext c) => ListenableBuilder(
-        listenable: WearableDisplay.instance,
-        builder: (c, _) => WearableDayView(
-          device: wearableName(widget.adapterId),
-          loaded: _loaded,
-          active: _active,
-          hasDay: _hasDay,
-          bandDay: _bandDay,
-          cells: _cells,
-          scores: _scores,
-          sideBySide: WearableDisplay.instance.sideBySide,
-          showEstimates: WearableDisplay.instance.showEstimates,
-          onUse: Prefs.getBool(Prefs.devMode, false) ? _use : null,
-        ),
+  Widget build(BuildContext c) => ShownScope(
+        source: _model,
+        builder: (c) {
+          final data = Shown.data<_WearableDay>(c, _wearableDay);
+          return WearableDayView(
+            device: wearableName(widget.adapterId),
+            active: data?.active ?? false,
+            hasDay: data?.hasDay ?? false,
+            bandDay: data?.bandDay ?? false,
+            cells: data?.cells ?? const {},
+            scores: data?.scores ?? const {},
+            sideBySide: WearableDisplay.instance.sideBySide,
+            showEstimates: WearableDisplay.instance.showEstimates,
+            onRetry: () => _bind(LoadCause.retry),
+            onUse: Prefs.getBool(Prefs.devMode, false) ? _use : null,
+            shapeCells: switch (_model.last?.cells) {
+              final cells? when cells.isNotEmpty => {
+                  for (final row in cells.keys)
+                    row: const {'class': 'unavailable'},
+                },
+              _ => null,
+            },
+          );
+        },
       );
 }
 
 /// The pure half of [WearableDayScreen].
 class WearableDayView extends StatelessWidget {
   final String device;
-  final bool loaded, active, hasDay, sideBySide, showEstimates;
+  final bool active, hasDay, sideBySide, showEstimates;
 
   /// The band has this day ([bandHasDay]), so no day from this wearable
   /// is coming for it.
@@ -1015,12 +1058,15 @@ class WearableDayView extends StatelessWidget {
   /// The device's own scores, which have no slot of ours: drawn here, on
   /// its page, and nowhere else.
   final Map<String, ({num value, String? unit})> scores;
-  final VoidCallback? onUse;
+  final VoidCallback? onUse, onRetry;
+
+  /// The last reading's rows with every cell unavailable, for the held
+  /// placeholder. Null before any reading: the Health rows stand in.
+  final Map<String, Map<String, Object?>>? shapeCells;
 
   const WearableDayView({
     super.key,
     required this.device,
-    this.loaded = true,
     this.active = true,
     this.hasDay = true,
     this.bandDay = false,
@@ -1029,6 +1075,8 @@ class WearableDayView extends StatelessWidget {
     this.sideBySide = false,
     this.showEstimates = true,
     this.onUse,
+    this.onRetry,
+    this.shapeCells,
   });
 
   @override
@@ -1047,62 +1095,88 @@ class WearableDayView extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
               children: [
-                if (!loaded)
-                  const SizedBox.shrink()
-                else if (!active)
-                  StatusCard(l.wearableNotActiveTitle, l.wearableNotActiveWhy,
-                      fix: onUse == null ? '' : l.wearableUseThis,
-                      onFix: onUse)
-                else if (!hasDay && bandDay)
-                  StatusCard(l.wearableBandDayTitle, l.wearableBandDayWhy)
-                else if (!hasDay)
-                  StatusCard(l.wearableNoDayTitle, l.wearableNoDayWhy)
+                if (Shown.failed(c, _wearableDay))
+                  StatusCard(l.wellnessLoadFailedTitle, l.wellnessLoadFailedBody,
+                      fix: l.homeTryAgain, onFix: onRetry)
                 else
-                  for (final MapEntry(key: row, value: cell) in cells.entries)
-                    if (!VitalsOnlyMode.instance.hides(row))
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: S.x3),
-                      child: WearableCell(row, cell,
-                          device: device,
-                          sideBySide: sideBySide,
-                          showEstimates: showEstimates),
-                    ),
-                // Vitals only: the device's own scores go; a measurement it
-                // files here (impedance) stays.
-                if (scores.keys.any((k) => !VitalsOnlyMode.instance.hides(k)))
-                  Section(
-                    l.wearableScoresTitle(device),
-                    Surface(
-                      child: Column(children: [
-                        for (final MapEntry(key: k, value: v)
-                            in scores.entries)
-                          if (!VitalsOnlyMode.instance.hides(k))
-                          Padding(
-                            padding:
-                                const EdgeInsets.symmetric(vertical: S.x1),
-                            child: Row(children: [
-                              // The device's own number, under its own
-                              // name, worded ([deviceScoreLabel]).
-                              Expanded(
-                                  child: Text(deviceScoreLabel(l, k),
-                                      style:
-                                          F.body.copyWith(color: p.ink2))),
-                              _Value((
-                                v.value is int
-                                    ? '${v.value}'
-                                    : v.value.toStringAsFixed(1),
-                                v.unit ?? '',
-                              )),
-                            ]),
+                  // While the read is held the placeholder is this page's
+                  // own cards: the last reading's rows, each unavailable.
+                  detailRegion<WearableDayView>(c, _wearableDay,
+                      value: Shown.waiting(c, _wearableDay) ? null : this,
+                      shape: () => WearableDayView(
+                            device: device,
+                            cells: shapeCells ??
+                                {
+                                  for (final row in kHealthWearableRows)
+                                    row: const {'class': 'unavailable'},
+                                },
+                            sideBySide: sideBySide,
+                            showEstimates: showEstimates,
                           ),
-                      ]),
-                    ),
-                  ),
+                      body: (v) => v._numbers(c, l)),
               ],
             ),
           ),
         ]),
       ),
+    );
+  }
+
+  Widget _numbers(BuildContext c, AppLocalizations l) {
+    final p = P.of(c);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!active)
+          StatusCard(l.wearableNotActiveTitle, l.wearableNotActiveWhy,
+              fix: onUse == null ? '' : l.wearableUseThis,
+              onFix: onUse)
+        else if (!hasDay && bandDay)
+          StatusCard(l.wearableBandDayTitle, l.wearableBandDayWhy)
+        else if (!hasDay)
+          StatusCard(l.wearableNoDayTitle, l.wearableNoDayWhy)
+        else
+          for (final MapEntry(key: row, value: cell) in cells.entries)
+            if (!VitalsOnlyMode.instance.hides(row))
+            Padding(
+              padding: const EdgeInsets.only(bottom: S.x3),
+              child: WearableCell(row, cell,
+                  device: device,
+                  sideBySide: sideBySide,
+                  showEstimates: showEstimates),
+            ),
+        // Vitals only: the device's own scores go; a measurement it
+        // files here (impedance) stays.
+        if (scores.keys.any((k) => !VitalsOnlyMode.instance.hides(k)))
+          Section(
+            l.wearableScoresTitle(device),
+            Surface(
+              child: Column(children: [
+                for (final MapEntry(key: k, value: v)
+                    in scores.entries)
+                  if (!VitalsOnlyMode.instance.hides(k))
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(vertical: S.x1),
+                    child: Row(children: [
+                      // The device's own number, under its own
+                      // name, worded ([deviceScoreLabel]).
+                      Expanded(
+                          child: Text(deviceScoreLabel(l, k),
+                              style:
+                                  F.body.copyWith(color: p.ink2))),
+                      _Value((
+                        v.value is int
+                            ? '${v.value}'
+                            : displayFixed(v.value, 1),
+                        v.unit ?? '',
+                      )),
+                    ]),
+                  ),
+              ]),
+            ),
+          ),
+      ],
     );
   }
 }

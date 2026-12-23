@@ -12,6 +12,7 @@ import '../coach/coach_config.dart' show CoachConfig;
 import 'band_timers_backup.dart';
 
 const Map<String, String> kPrefsNotBackedUp = {
+  'ui.load_memory.v1': 'anonymous presentation estimates belong to this install',
   'install_device_id': 'identifies this install; a restore must not clone it',
   'paired_remote_id': 'BLE address bonded to this phone; pair again',
   'paired_serial': 'identity mirror of the band paired to this phone',
@@ -19,6 +20,9 @@ const Map<String, String> kPrefsNotBackedUp = {
   'paired_worn_on': 'wearing mirror includes a BLE handle; the device-row merge restores the choice',
   'consent_telemetry': 'consent is asked again on each install',
   'consent_health_data': 'consent is asked again on each install',
+  'onboard.completed': 'setup progress belongs to this install; a restore must not skip pairing the new band',
+  'onboard.skipped_pairing': 'setup progress belongs to this install; pairing is asked again',
+  'onboard.saw_profile_setup': 'setup progress belongs to this install; the profile step is asked again',
   'consent_chosen': 'the consent question is asked again as a whole',
   'ai_journal_reasons': 'consent to send journal-derived text to a model host; asked again on each install',
   'coach_api_key_present': 'the keychain payload does not travel; this marker '
@@ -49,6 +53,8 @@ const Map<String, String> kPrefsNotBackedUp = {
   'alarm_schedule_cleared': 'records that Cancel-all ran on this phone, so an '
       'import cannot bring a cancelled alarm back',
   'alarm_epoch': 'arm belongs to the old band; the restored schedule must arm again',
+  'alarm_once': 'one-time alarms are armed on the band they were set for; a '
+      'restore onto another phone or band would carry alarms nothing armed',
   'alarm_remote_id': 'identifies the band that received this phone’s alarm; restored schedules arm again',
   'alarm_epoch_confirmed': 'confirmation belongs to an arm on the old band',
   'alarm_set_at_ms': 'confirmation replay floor for the old band arm',
@@ -56,6 +62,8 @@ const Map<String, String> kPrefsNotBackedUp = {
   'alarm_latch_alert': 'pending latch alert for the old band arm',
   'alarm_probe_pending': 'legacy pending hardware probe; never resume on another band',
   'alarm_fired_at': 'last fire event from the old band, not the chosen schedule',
+  'alarm_fired_for_epoch': 'records that one arm already fired on the old band; '
+      'a restored mark would cancel the next arm before it rings',
   'bedtime_guard_budget': 'alerts already sent tonight on this phone; a restored count '
       'would silence or repeat tonight\'s alerts',
   'smart_wake_fired_epoch': 'records that the early buzz fired for one arm on the old band; '
@@ -81,6 +89,15 @@ const Map<String, String> kPrefsNotBackedUp = {
       'turn it on again here',
   'integration_calendar_on': 'needs calendar access granted on this phone; '
       'turn it on again here',
+  'app_lock': 'the lock is tied to the biometric or passcode set up on this '
+      'phone; a restored phone must not come up locked, turn it on again here',
+  'voice_enabled': 'voice packs are downloaded per phone and do not travel; '
+      'turn cues on again after choosing a voice here',
+  'voice_active': 'names a voice pack installed on this phone; a restore does '
+      'not bring the pack, so the choice would point at nothing',
+  'voice_catalog_body': 'cached copy of the public voice list; refetched on '
+      'the new phone',
+  'voice_catalog_at_ms': 'when the cached voice list was fetched on this phone',
 };
 
 const Map<String, String> kSecretsNotBackedUp = {
@@ -88,10 +105,8 @@ const Map<String, String> kSecretsNotBackedUp = {
       'storage; a missing key is reported for re-entry after import',
   'lib/coach/coach_chatgpt.dart': 'ChatGPT access and refresh tokens stay in '
       'secure storage; sign in again on the new phone',
-  'lib/ble/miband_link.dart': 'Mi Band pairing key is a credential; '
-      'pair the band again on this phone',
-  'lib/ble/oura_link.dart': 'Oura pairing key is a credential; '
-      'pair the ring again on this phone',
+  'lib/ble/pairing_key_store.dart': 'Mi Band and Oura pairing keys are '
+      'credentials; pair the band or ring again on this phone',
   'lib/ble/adapters/helio_strap.dart': 'Helio strap auth key is a credential '
       'read from secure storage; enter the key again on this phone',
   'lib/ble/helio_strap_link.dart': 'Helio strap auth key is a credential; '
@@ -166,6 +181,7 @@ const Map<String, String> kPrefTypes = {
   'clock_format': 'string',
   'coach_api': 'string',
   'coach_model': 'string',
+  'coach_notes': 'string',
   'coach_timeout_seconds': 'int',
   'coach_use_apple': 'bool',
   'coach_use_chatgpt': 'bool',
@@ -214,9 +230,6 @@ const Map<String, String> kPrefTypes = {
   'notif_water_interval': 'int',
   'notif_winddown': 'bool',
   'nutrition.barcode_lookup': 'bool',
-  'onboard.completed': 'bool',
-  'onboard.saw_profile_setup': 'bool',
-  'onboard.skipped_pairing': 'bool',
   'onboarding_choice': 'string',
   'phone_steps': 'bool',
   'plus_nights_pending': 'string',
@@ -263,7 +276,9 @@ const Map<String, String> kPrefTypes = {
   'workout.interval_buzz': 'bool',
   'workout.interval_last': 'string',
   'workout.load_carried_last': 'string',
+  'habit_reminders': 'string',
   'workout.routines': 'string',
+  'workout.favorite_activities': 'string',
   'workout.show_map': 'bool',
   'workout.live_map': 'bool',
   'log_day_rollover_min': 'int',
@@ -316,6 +331,22 @@ bool _backedUp(String key) => !kPrefsNotBackedUp.containsKey(key);
   _ => null,
 };
 
+/// The profile with its declared reproductive state taken out. The cycle
+/// screen promises that answer never leaves the phone, and every export —
+/// full, settings-only, CSV — reads its settings from here. A profile that
+/// will not parse goes as it is: it cannot be checked, and dropping the whole
+/// profile would lose every other setting in it.
+Object? _withoutReproState(Object? raw) {
+  if (raw is! String) return raw;
+  try {
+    final m = jsonDecode(raw);
+    if (m is! Map || !m.containsKey('repro_state')) return raw;
+    return jsonEncode(Map.of(m)..remove('repro_state'));
+  } catch (_) {
+    return raw;
+  }
+}
+
 Future<void> writeBackupPrefs(String path) async {
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
@@ -326,7 +357,9 @@ Future<void> writeBackupPrefs(String path) async {
           '(key TEXT PRIMARY KEY, type TEXT NOT NULL, value TEXT NOT NULL)');
       for (final key in prefs.getKeys()) {
         if (!_backedUp(key)) continue;
-        final value = _encode(prefs.get(key));
+        final raw = prefs.get(key);
+        final value = _encode(
+            key == 'local_profile_json' ? _withoutReproState(raw) : raw);
         if (value == null) continue;
         await tx.insert('backup_prefs', {
           'key': key, 'type': value.$1, 'value': value.$2,

@@ -35,6 +35,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../coach/coach_config.dart';
 import '../../coach/coach_engine.dart' show CoachSessionMeta;
 import '../../data/day_label.dart';
+import '../../health/cuff_readings.dart' show CuffReading;
 import '../../ecg/ecg_controller.dart';
 import '../../ecg/ecg_models.dart';
 import '../../ecg/ecg_waveform_buffer.dart';
@@ -47,8 +48,10 @@ import '../../models/metric.dart';
 import '../../models/activity_suggestion.dart';
 import '../screens/detected_activities.dart';
 import '../guides/help_entry.dart';
+import '../pairing/pair_help.dart';
 import '../screens/slot_scrub.dart';
 import '../activity/catalogue.dart';
+import '../activity/favorites.dart' show FavoriteStarButton;
 import '../activity/live.dart';
 import '../activity/picker.dart' show ActivityPicker, ActivityRow;
 import '../activity/poster.dart'
@@ -57,11 +60,18 @@ import '../activity/setup.dart' show ActivitySetup;
 import '../activity/tiles.dart';
 import '../pairing/whoop_firmware_warning.dart';
 import '../activity/share.dart' show ShareSheet, shareOrigin;
+import '../activity/exercise_drawing.dart';
+import '../activity/exercise_icon.dart';
+import '../activity/strength_progress.dart';
 import '../activity/summary.dart';
-import '../onboarding/welcome.dart' show ImportOutcome, ImportReport;
+import '../onboarding/welcome.dart' show ImportFileResult, ImportOutcome, ImportReport;
 // Screens are deliberately not re-exported from the ui2 barrel (see the
 // barrel test), so their components are imported by path.
 import '../screens/screens.dart';
+import '../skeleton/async_section.dart';
+import '../skeleton/load_memory.dart';
+import '../skeleton/reading_actions.dart';
+import '../skeleton/settling_height.dart';
 import '../ui2.dart';
 import 'devices.dart';
 import 'profile.dart';
@@ -147,6 +157,18 @@ const _night = <SleepStage>[
   ...[SleepStage.light, SleepStage.rem, SleepStage.light, SleepStage.awake],
 ];
 
+class _GalleryReadings extends ChangeNotifier implements SectionSource {
+  final _activities = SectionUnread<Object?>(
+    About.undated('activities'),
+    LoadCause.initial,
+    rows: 2,
+  );
+
+  @override
+  SectionState<Object?>? section(Object key) =>
+      key == 'activities' ? _activities : null;
+}
+
 /// Everything, in the order the gallery lists it.
 Map<String, Widget> galleryCases() => {...componentCases(), ...extraCases()};
 
@@ -208,8 +230,21 @@ Map<String, Widget> componentCases() => {
       'ecg_reading_row': Surface(
           pad: EdgeInsets.zero,
           child: EcgReadingRow(reading: _ecgDemoReading, onTap: () {})),
+      // Cuff blood pressure: one reading with the band's numbers for the
+      // day beside it. Gallery fixture, labelled nowhere as a reading.
+      'cuff_reading_row': Surface(
+          pad: EdgeInsets.zero,
+          child: CuffReadingRow(
+              reading: CuffReading(
+                  at: DateTime(2026, 12, 18, 7, 40),
+                  source: 'OMRON connect',
+                  systolic: 128,
+                  diastolic: 82),
+              sameDay: (sleepH: 7.4, recovery: 76))),
       'whoop_firmware_warning': const WhoopFirmwareWarning(),
       'help_entry': const HelpEntry(topic: GuideTopic.today),
+      'help_report_footer': HelpReportFooter(onHelp: () {}),
+      'trouble_connecting_card': const TroubleConnectingCard(entries: []),
       'signal': const SignalCard(
           LucideIcons.heartPulse, C.blue, 'Resting heart rate', '52',
           unit: 'bpm', sub: '4 BELOW YOUR BASELINE'),
@@ -231,6 +266,49 @@ Map<String, Widget> componentCases() => {
       ),
       'action': const ActionCard('Charge the strap', '18% remaining',
           'Remind me', LucideIcons.batteryLow, C.orange),
+      'reading_pending': const TickerMode(
+        enabled: false,
+        child: PendingContent(
+          pending: true,
+          child: RememberedLayout(
+            id: 'gallery.readings',
+            pending: true,
+            child: Text('Overnight respiratory rate'),
+          ),
+        ),
+      ),
+      'reading_status': const LoadingStatus(
+        pending: true,
+        label: 'Overnight readings',
+        child: Text('Overnight readings'),
+      ),
+      'reading_retry': SettlingHeight(
+        child: ReadingActions(
+          failed: true,
+          showBack: false,
+          accent: C.blue,
+          backLabel: 'Back to today',
+          onBack: () {},
+          onRetry: () {},
+        ),
+      ),
+      'reading_accepted': const AcceptedText(
+        text: '7 h 42 min',
+        query: 'sleep',
+      ),
+      'reading_rows': ShownScope(
+        source: _GalleryReadings(),
+        builder: (_) => const TickerMode(
+          enabled: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Slow(section: 'activities', child: Text('Detected activities')),
+              ReservedRows(section: 'activities', extent: S.tap),
+            ],
+          ),
+        ),
+      ),
       'status': const StatusCard(
         'No respiratory rate last night',
         'The strap was off your wrist between 01:10 and 06:40, so there was '
@@ -850,6 +928,13 @@ Map<String, Widget> extraCases() => {
           startTs: 1787157000, endTs: 1787164200, revision: 0,
           status: ActivityReviewStatus.pending, details: const {}),
         onConfirm: () {}, onEdit: () {}, onDiscard: () {}),
+      'activity_merge_link': MergeWorkoutsLink(gapMin: 20, onTap: () {}),
+      'activity_merge_group': MergeGroupCard(workouts: [
+        for (final (i, start) in [1787163000, 1787159400, 1787157000].indexed)
+          ActivitySuggestion(id: 'g$i', kind: ActivityKind.workout,
+              startTs: start, endTs: start + 1800, revision: 0,
+              status: ActivityReviewStatus.pending, details: const {}),
+      ], onSplit: (_) {}),
       // Inert here: a tap on the real row changes the real setting.
       'nap_auto_log_row': const IgnorePointer(child: NapAutoLogRow()),
       'nap_row': const MetricRow(LucideIcons.sun, C.indigo, 'Daytime sleep',
@@ -1006,7 +1091,8 @@ Map<String, Widget> extraCases() => {
         );
       }),
       // Past 100% a ring is an eased spiral, one lap inside the last with a
-      // thin separator; the sleep ring is the same spiral split into stages.
+      // thin separator; StageRing draws the same spiral split into stages.
+      // Home's sleep ring stops at one lap, so this shows the painter only.
       'chart_ring_spiral': Builder(builder: (c) {
         final p = P.of(c);
         return Surface(
@@ -1212,6 +1298,48 @@ Map<String, Widget> extraCases() => {
       // and is one row, not five rows of dashes.
       'session_stats': SessionStats(_sessions['route']!),
       'session_stats_strength': SessionStats(_sessions['strength']!),
+      // Every movement pictogram, at the size the list draws them.
+      'exercise_icons': Builder(
+        builder: (c) => Surface(
+          child: Wrap(spacing: S.x4, runSpacing: S.x4, children: [
+            for (final m in Movement.values)
+              CustomPaint(
+                  size: const Size.square(30),
+                  painter: MovementPainter(m, P.of(c).on(C.purple))),
+            // The lift with no pictogram.
+            ExerciseIcon('', color: P.of(c).on(C.purple), size: 30),
+          ]),
+        ),
+      ),
+      // The two ends of a lift, one after the other; a lift with no drawing
+      // falls back to its pictogram.
+      'exercise_drawings': Builder(
+        builder: (c) => Surface(
+          child: Wrap(spacing: S.x4, runSpacing: S.x4, children: [
+            ExerciseDrawing('bench_press',
+                color: P.of(c).on(C.purple), size: 96),
+            ExerciseDrawing('', color: P.of(c).on(C.purple), size: 96),
+          ]),
+        ),
+      ),
+      // A lift over four sessions: records, both charts, one card per session.
+      'exercise_progress': Builder(
+        builder: (c) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: exerciseProgressBody(
+                c,
+                ExerciseProgress('bench_press', [
+                  for (var i = 0; i < 4; i++)
+                    ExerciseSession(
+                        DateTime(2026, 7, 21 + i * 7, 18, 40),
+                        StrengthLog([
+                          for (var j = 0; j < 3; j++)
+                            LoggedSet('bench_press', 8 - j,
+                                loadKg: 60.0 + i * 5 + j * 5,
+                                at: DateTime(2026, 7, 21 + i * 7, 18, 45)),
+                        ])),
+                ]))),
+      ),
       'session_stats_bare': SessionStats(ActivityResult(
         activityByName('Walking')!,
         start: DateTime(2026, 8, 16, 8, 0),
@@ -1724,6 +1852,24 @@ Map<String, Widget> _listCases() => {
               C.purple, Track.sets, 6.0)),
         ]),
       ),
+      'favorite_star_button': Surface(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            FavoriteStarButton(
+              activity: quickStart[0],
+              favorite: false,
+              onTap: () {},
+            ),
+            const SizedBox(width: S.x3),
+            FavoriteStarButton(
+              activity: quickStart[3],
+              favorite: true,
+              onTap: () {},
+            ),
+          ],
+        ),
+      ),
       'legend': const Surface(
         child: Legend([
           ('Deep', C.indigo),
@@ -1978,6 +2124,23 @@ Map<String, Widget> _whatChangedCases() => {
 Map<String, Widget> _onboardingCases() => {
       'import_report': const ImportReport(ImportOutcome(
           source: 'WHOOP export', days: 412, lateRows: 38, strandedDays: 2)),
+      // Several files at once: one line each, the last a read-only copy.
+      'import_report_files': const ImportReport(ImportOutcome(
+          source: 'OpenStrap backup + OpenStrap spreadsheet',
+          days: 14,
+          entriesAdded: 37,
+          entriesAlreadyHere: 210,
+          prefsRestored: 12,
+          files: [
+            ImportFileResult('openstrap_database_2026-12-14.db',
+                '14 days imported · 12 settings restored'),
+            ImportFileResult('openstrap_nutrition_1797284459008.csv',
+                '37 entries added · 210 already here and left alone'),
+            ImportFileResult('openstrap_heart_rate_2026-11-20_2026-11-26_1797284459173.csv',
+                "A spreadsheet copy, which can't be imported back. To restore "
+                    'it, import a database (.db) export',
+                problem: true),
+          ])),
       'import_report_failed': const ImportReport(ImportOutcome(
           source: 'physiological_cycles.csv',
           error: 'The first row named columns this importer does not know, so '
@@ -2570,10 +2733,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
   /// what a person opens the gallery to walk.
   int _mode = 0;
 
+  late final _cases = galleryCases();
+
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
-    final cases = galleryCases();
+    final cases = _cases;
     final flows = _mode == 0;
     // Named, NOT `Brightness.values[_theme - 1]`. Flutter declares the enum
     // as `{ dark, light }` — dark first — so indexing it against a
