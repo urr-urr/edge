@@ -3,13 +3,16 @@
 // thing only on a night the band found by itself: once you enter a night, the
 // window starts when you went to bed. That time has its own row, "Did you go to
 // bed at your usual time?", and only where you said it. Also pins that the
-// clock times under the hypnogram sit under its plot, not under the stage names
-// beside it.
+// clock times under both "Through the night" charts stand centred under the
+// points they name.
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/compute/derivation_engine.dart' show kAlgoVersion;
 import 'package:openstrap_edge/data/db.dart';
@@ -18,6 +21,7 @@ import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/data/night_log.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/state/app_state.dart';
+import 'package:openstrap_edge/state/clock_format.dart';
 import 'package:openstrap_edge/sync/bedtime_marks.dart';
 import 'package:openstrap_edge/ui2/screens/screens.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
@@ -230,6 +234,22 @@ void main() {
   });
 
   group('on the sleep screen', () {
+    // The bundled type, so a time is as wide here as on a phone.
+    setUpAll(() async {
+      for (final family in const ['Manrope', '.SF Pro Text']) {
+        final loader = FontLoader(family);
+        for (final f in Directory('assets/fonts/Manrope')
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.ttf'))) {
+          loader.addFont(f
+              .readAsBytes()
+              .then((b) => ByteData.sublistView(Uint8List.fromList(b))));
+        }
+        await loader.load();
+      }
+    });
+
     final bed = _at(14, 22, 30), asleep = _at(14, 23, 40), up = _at(15, 7, 10);
     Map<String, dynamic> night({int? asleepTs}) => {
           'duration_min': 420,
@@ -350,47 +370,130 @@ void main() {
     });
 
     // The plot sits between the stage names and the totals; the times name
-    // moments ON it, so they share its edges and its middle.
-    for (final (lang, width, scale) in const [
-      ('en', 411.0, 1.0),
-      ('de', 411.0, 1.0),
-      ('en', 360.0, 1.0),
-      ('en', 411.0, 1.2),
-      ('de', 800.0, 1.0),
+    // moments ON it, so each stands centred under its own point: the first
+    // under the start of the night, the last under its end, the middle one
+    // under the middle. The lanes below ("Through the night" again: heart
+    // rate, HRV, breathing) do the same.
+    Map<String, dynamic> lanes() => {
+          'hr': [
+            for (var i = 0; i <= 8; i++)
+              {'t': bed + (up - bed) * i ~/ 8, 'v': 50 + i},
+          ],
+          'resp': [
+            for (var i = 0; i <= 8; i++)
+              {'t': bed + (up - bed) * i ~/ 8, 'v': 14 + i / 4},
+          ],
+        };
+    for (final (lang, width, scale, clock) in const [
+      ('en', 411.0, 1.0, ClockFormat.h24),
+      ('de', 411.0, 1.0, ClockFormat.h24),
+      ('en', 360.0, 1.0, ClockFormat.h24),
+      ('en', 320.0, 1.0, ClockFormat.h12),
+      ('en', 411.0, 1.0, ClockFormat.h12),
+      ('en', 411.0, 1.2, ClockFormat.h12),
+      ('de', 800.0, 1.0, ClockFormat.h24),
+      ('en', 360.0, 2.0, ClockFormat.h24),
+      ('ru', 360.0, 1.0, ClockFormat.h12),
+      ('de', 411.0, 3.1, ClockFormat.h24),
     ]) {
-      testWidgets('the times sit under the plot: $lang, ${width}pt, ${scale}x',
-          (t) async {
-        await pump(t, SleepData(day: '2026-12-15', night: night()),
+      testWidgets(
+          'the times are centred under the ends of the plot: $lang, '
+          '${width}pt, ${scale}x, ${clock.name}', (t) async {
+        ClockFormatController.seed(clock);
+        addTearDown(ClockFormatController.debugReset);
+        await pump(
+            t, SleepData(day: '2026-12-15', night: night(), timeline: lanes()),
             width: width, scale: scale, lang: lang);
-        final frame = find.byType(ChartFrame).first;
-        final plot = t.getRect(find.descendant(
-            of: frame,
-            matching: find.byWidgetPredicate((w) =>
-                w is CustomPaint && w.painter is Hypnogram)));
-        Rect label(int ts) => t.getRect(
-            find.descendant(of: frame, matching: find.text(clockOfTs(ts))));
-        expect(label(bed).left, moreOrLessEquals(plot.left, epsilon: .6));
-        expect(label(up).right, moreOrLessEquals(plot.right, epsilon: .6));
-        final mid = find.descendant(
-            of: frame, matching: find.text(clockOfTs(bed + (up - bed) ~/ 2)));
-        if (mid.evaluate().isNotEmpty) {
-          expect(t.getRect(mid).center.dx,
-              moreOrLessEquals(plot.center.dx, epsilon: .6));
-        }
-        // The names really are beside it, or this would prove nothing.
-        expect(plot.left - t.getRect(frame).left, greaterThan(20));
-        // No time is cut off.
-        for (final ts in [bed, up]) {
-          final text = t.widget<Text>(
+        final frames = find.byWidgetPredicate((w) =>
+            w is ChartFrame &&
+            w.title ==
+                lookupAppLocalizations(Locale(lang))
+                    .sleepDetailThroughTheNight);
+        expect(frames, findsNWidgets(2), reason: 'the stages and the lanes');
+        for (var i = 0; i < 2; i++) {
+          final frame = frames.at(i);
+          final plot = t.getRect(find.descendant(
+              of: frame,
+              matching: find.byWidgetPredicate((w) =>
+                  w is CustomPaint &&
+                  (i == 0 ? w.painter is Hypnogram : w.painter is NightStack))));
+          Rect label(int ts) => t.getRect(
               find.descendant(of: frame, matching: find.text(clockOfTs(ts))));
-          final tp = TextPainter(
-              text: TextSpan(text: text.data, style: text.style),
-              textScaler: TextScaler.linear(scale),
-              textDirection: TextDirection.ltr)
-            ..layout();
-          expect(tp.width, lessThanOrEqualTo(label(ts).width + .5));
+          final card = t.getRect(frame);
+          expect(label(bed).center.dx, moreOrLessEquals(plot.left, epsilon: .6));
+          // On a narrow phone or at a very large text size the plot comes
+          // first: there the last time moves in as far as it must to stay
+          // whole, and only there.
+          final past = plot.right + label(up).width / 2 - card.right;
+          expect(label(up).center.dx,
+              moreOrLessEquals(plot.right - math.max(0, past), epsilon: .6));
+          if (past > .6) {
+            expect(i == 0 && (width <= 360 || scale >= 2), isTrue,
+                reason: 'on an ordinary phone there is room');
+            expect(plot.width / card.width, moreOrLessEquals(.61, epsilon: .01));
+          }
+          final all = [label(bed), label(up)];
+          final mid = find.descendant(
+              of: frame,
+              matching: find.text(clockOfTs(bed + (up - bed) ~/ 2)));
+          if (mid.evaluate().isNotEmpty) {
+            all.insert(1, t.getRect(mid));
+            expect(all[1].center.dx,
+                moreOrLessEquals(plot.center.dx, epsilon: .6));
+          }
+          // None runs into the next, and none out of the card.
+          for (var k = 1; k < all.length; k++) {
+            expect(all[k].left - all[k - 1].right, greaterThanOrEqualTo(S.x2 - .6));
+          }
+          expect(all.first.left, greaterThanOrEqualTo(card.left - .1));
+          expect(all.last.right, lessThanOrEqualTo(card.right + .1));
+          // The names really are beside the first plot, or centring under it
+          // would prove nothing; the lanes give up no more than half a time.
+          if (i == 0) {
+            expect(plot.left - card.left, greaterThan(20));
+          } else {
+            expect(plot.left - card.left,
+                moreOrLessEquals(all.first.width / 2, epsilon: 6));
+          }
+          // No time is cut off.
+          for (final ts in [bed, up]) {
+            final text = t.widget<Text>(
+                find.descendant(of: frame, matching: find.text(clockOfTs(ts))));
+            final tp = TextPainter(
+                text: TextSpan(text: text.data, style: text.style),
+                textScaler: TextScaler.linear(scale),
+                textDirection: TextDirection.ltr)
+              ..layout();
+            expect(tp.width, lessThanOrEqualTo(label(ts).width + .5));
+          }
         }
       });
     }
+
+    // Too large to stand beside each other under the plot: the times share the
+    // whole card, and the plot gives up nothing for them.
+    testWidgets('the largest text on the narrowest phone: no time over the '
+        'next, none out of the card', (t) async {
+      ClockFormatController.seed(ClockFormat.h12);
+      addTearDown(ClockFormatController.debugReset);
+      await pump(
+          t, SleepData(day: '2026-12-15', night: night(), timeline: lanes()),
+          width: 320, scale: 3.1);
+      final frames = find.byWidgetPredicate(
+          (w) => w is ChartFrame && w.title == 'Through the night');
+      expect(frames, findsNWidgets(2));
+      for (var i = 0; i < 2; i++) {
+        final card = t.getRect(frames.at(i));
+        final (from, to) = (
+          t.getRect(find.descendant(
+              of: frames.at(i), matching: find.text(clockOfTs(bed)))),
+          t.getRect(find.descendant(
+              of: frames.at(i), matching: find.text(clockOfTs(up)))),
+        );
+        expect(from.left, greaterThanOrEqualTo(card.left - .1));
+        expect(to.right, lessThanOrEqualTo(card.right + .1));
+        expect(from.right, lessThanOrEqualTo(to.left + .1));
+      }
+    });
   });
 }

@@ -5,6 +5,7 @@
 // test/ui2/guide_catalogue_test.dart.
 
 import '../../sync/paired_device.dart' show PairedDevice;
+import '../../state/lean_build.dart';
 import '../../state/vitals_only.dart';
 import 'guide.dart';
 import 'guide_add_nap.dart';
@@ -49,7 +50,7 @@ List<GuideEntry> get kGuideCatalogue => [
       GuideEntry(GuideTopic.activity, deleteWorkoutGuide),
       GuideEntry(GuideTopic.activity, startStopWorkoutGuide),
       GuideEntry(GuideTopic.activity, logPastWorkoutGuide),
-      GuideEntry(GuideTopic.today, coachSetupGuide),
+      if (!LeanBuild.on) GuideEntry(GuideTopic.today, coachSetupGuide),
     ];
 
 /// The groups to show for [band]: topics in [GuideTopic] order, empty topics

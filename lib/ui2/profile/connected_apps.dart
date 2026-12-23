@@ -11,6 +11,7 @@ import '../../integrations/weather.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/display_text.dart';
 import '../../state/app_state.dart';
+import '../../state/lean_build.dart';
 import '../../state/vitals_only.dart';
 import '../screens/coach.dart' show CoachSetup, coachSubtitle;
 import '../ui2.dart';
@@ -354,6 +355,7 @@ class _ConnectedAppsState extends State<ConnectedApps> {
                         value: app.healthSyncEnabled ? on : off,
                         onTap: () => goto(c, const HealthStoreScreen())),
                   ]),
+                if (!LeanBuild.on)
                 settingsGroup(c, t('AI'), [
                   SetRow(LucideIcons.sparkles, C.purple, t('AI coach'),
                       sub: coachSubtitle(c) ?? t('Not set up'),
@@ -376,12 +378,18 @@ class _ConnectedAppsState extends State<ConnectedApps> {
                       value: _intervals.signedIn ? on : '',
                       onTap: _tapIntervals),
                 ]),
-                settingsGroup(c, t('Coach context'), [
+                // Fork: without the coach the weather still notes the heat on
+                // a workout; the calendar has nobody left to read it.
+                settingsGroup(c, LeanBuild.on
+                    ? tr(c, 'Weather', 'Wetter') : t('Coach context'), [
                   SetRow(LucideIcons.cloudSun, C.teal, t('Weather and air'),
-                      sub: t('Lets the coach check weather, air quality and pollen, and adds a heat note to outdoor workouts. $kWeatherAttribution'),
+                      sub: LeanBuild.on
+                          ? '${tr(c, 'Adds a heat note to outdoor workouts.', 'Ergänzt bei Workouts im Freien einen Hinweis auf Hitze.')} $kWeatherAttribution'
+                          : t('Lets the coach check weather, air quality and pollen, and adds a heat note to outdoor workouts. $kWeatherAttribution'),
                       value: _weather ? on : off,
                       chevron: false,
                       onTap: _tapWeather),
+                  if (!LeanBuild.on)
                   SetRow(LucideIcons.calendar, C.indigo, t('Calendar'),
                       sub: t('Lets the coach read your calendar and add events you approve'),
                       value: _calendar ? on : off,

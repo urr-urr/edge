@@ -66,6 +66,8 @@ report problems with Edge+ here, not upstream.
 - **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
   with gaps filled from Health Connect.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.
+- **Search the settings.** At the top of the Profile page. It finds every setting on every page
+  below, also under other names, and takes you to its row.
 - **Scheduled notifications arrive** on Android, where they used to get lost.
 
 The full list with the code behind each change is in [PLUS.md](PLUS.md) (German). The added
@@ -110,6 +112,9 @@ cd edge
 flutter pub get
 flutter build apk --release
 ```
+
+To leave out the AI features (coach, briefings, journal chat) and the community links, add
+`--dart-define=EDGE_LEAN=true` to the last command.
 
 Releases are signed with the key named in `android/key.properties`, which is not in the
 repository. An update only installs over a build signed with the same key.

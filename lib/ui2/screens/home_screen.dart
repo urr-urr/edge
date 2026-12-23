@@ -72,6 +72,7 @@ import '../../notify/notification_prefs.dart' show NotificationPrefs;
 import '../../compute/inputs/pebble_inputs.dart' show kPebbleFamily;
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
+import '../../state/lean_build.dart';
 import '../../state/units_controller.dart';
 import '../../state/vitals_only.dart';
 import '../../sync/background_sync.dart' show syncPairedSensors;
@@ -3658,7 +3659,7 @@ class _HomeScreenState extends State<HomeScreen>
               )
         // The briefing has no score in it (it is written without them in
         // Vitals only), so its door stays when the plan goes.
-        else if (isToday) ...[
+        else if (isToday && !LeanBuild.on) ...[
           const SizedBox(height: S.x5),
           Slow(section: HomeSection.core, child: _briefingDoor(c, d)),
         ],
@@ -3688,7 +3689,7 @@ class _HomeScreenState extends State<HomeScreen>
           alarmDoor(c, a.$1, a.$2),
         ],
       // The coach, set up or not, on every ordinary or bare today.
-      if (isToday) ...[
+      if (isToday && !LeanBuild.on) ...[
         const SizedBox(height: S.x4),
         coachChip(c)],
       // The Today guide starts on the strain ring, which a bare past day does not draw.
@@ -4139,8 +4140,10 @@ class _HomeScreenState extends State<HomeScreen>
 
     return Column(children: [
       planBody,
-      const SizedBox(height: S.x3),
-      _briefingDoor(c, d),
+      if (!LeanBuild.on) ...[
+        const SizedBox(height: S.x3),
+        _briefingDoor(c, d),
+      ],
     ],
     );
   }

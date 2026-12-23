@@ -3039,6 +3039,13 @@ class ChartFrame extends StatelessWidget {
   /// they span only what lies between.
   final EdgeInsets plotInset;
 
+  /// Fork: [xLabels] name points of the plot, the first its start and the last
+  /// its end, so each is centred under its own point instead of standing flush
+  /// inside the plot. The halves that reach past the plot take the room
+  /// [plotInset] leaves beside it; without that room a label is moved in until
+  /// it is whole.
+  final bool xLabelsOnPoints;
+
   const ChartFrame({
     super.key,
     required this.title,
@@ -3060,6 +3067,7 @@ class ChartFrame extends StatelessWidget {
     this.bandColor,
     this.bandLabel,
     this.plotInset = EdgeInsets.zero,
+    this.xLabelsOnPoints = false,
   });
 
   /// The band in words: [bandLabel], else your usual range in [a]'s format.
@@ -3346,7 +3354,33 @@ class ChartFrame extends StatelessWidget {
             ),
 
           // ── x axis ──
-          if (empty == null && xLabels.isNotEmpty)
+          if (empty == null && xLabels.isNotEmpty && xLabelsOnPoints)
+            ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.only(top: S.x1),
+                child: CustomMultiChildLayout(
+                  delegate: _LabelsOnPoints(
+                    count: xLabels.length,
+                    left: inset + plotInset.left,
+                    right: plotInset.right,
+                    height: _measure('0', tick, scaler, dir).height,
+                  ),
+                  children: [
+                    for (var i = 0; i < xLabels.length; i++)
+                      LayoutId(
+                        id: i,
+                        child: Text(
+                          xLabels[i],
+                          style: tick,
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            )
+          else if (empty == null && xLabels.isNotEmpty)
             ExcludeSemantics(
               child: Padding(
                 padding: EdgeInsets.only(
@@ -3449,6 +3483,43 @@ class ChartFrame extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Fork: [ChartFrame.xLabelsOnPoints]. Spreads the labels over the plot from
+/// its first point to its last, each centred on its own.
+class _LabelsOnPoints extends MultiChildLayoutDelegate {
+  final int count;
+
+  /// Where the plot starts and ends, from the edges of the frame.
+  final double left, right;
+  final double height;
+
+  _LabelsOnPoints({
+    required this.count,
+    required this.left,
+    required this.right,
+    required this.height,
+  });
+
+  @override
+  Size getSize(BoxConstraints b) => Size(b.maxWidth, height);
+
+  @override
+  void performLayout(Size s) {
+    final plot = s.width - left - right;
+    for (var i = 0; i < count; i++) {
+      final w = layoutChild(i, BoxConstraints.loose(s)).width;
+      final at = left + (count < 2 ? 0.0 : plot * i / (count - 1));
+      positionChild(i, Offset((at - w / 2).clamp(0.0, s.width - w), 0));
+    }
+  }
+
+  @override
+  bool shouldRelayout(_LabelsOnPoints o) =>
+      o.count != count ||
+      o.left != left ||
+      o.right != right ||
+      o.height != height;
 }
 
 /// The horizontal rules behind a plot, at the same fractions [ChartFrame]

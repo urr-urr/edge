@@ -1698,32 +1698,41 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
     return Surface(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         // Fork: the plot starts after the stage names and ends before the
-        // totals, so the clock times under it must too. Laid across the whole
-        // card they named moments the chart did not draw there.
+        // totals, and each clock time stands centred under its own point of
+        // it: the first under the start of the night, the last under its end.
         LayoutBuilder(builder: (c, box) {
-          final gutters = _laneGutters(c, box.maxWidth, stages, totals);
-          final plot = box.maxWidth - gutters.horizontal;
           final times = [
             clockOfTs(t0),
             if (t0 != null && t1 != null && t1 > t0)
               clockOfTs(t0 + (t1 - t0) ~/ 2),
             clockOfTs(t1),
           ];
-          // The frame gives each time an equal share of the plot. Where three
-          // do not fit, the middle one goes; where two do not either (the
-          // largest text sizes), the times keep the whole card and stay
-          // readable.
-          final time = _widestText(c, times, F.over);
-          final three = time * times.length <= plot, two = time * 2 <= plot;
+          final time = _widestText(c, times, F.over), w = box.maxWidth;
+          var (gutters, withTotals) =
+              _laneGutters(c, w, stages, totals, time / 2);
+          // Where the first time ends and the last one starts: half of each
+          // reaches past its point, but never out of the card.
+          final from = math.max(gutters.left + time / 2, time);
+          final to = math.min(w - gutters.right - time / 2, w - time);
+          final middle = (gutters.left + w - gutters.right) / 2;
+          // Where the middle time would touch its neighbours it goes. Where
+          // even two do not fit (the largest text sizes), the times keep the
+          // whole card and stay readable, and the plot takes its room back.
+          final two = to - from >= S.x2;
+          final three = math.min(middle - from, to - middle) >= time / 2 + S.x2;
+          if (!two) {
+            (gutters, withTotals) = _laneGutters(c, w, stages, totals, 0);
+          }
           return ChartFrame(
             section: SleepSection.night,
             title: l?.sleepDetailThroughTheNight ?? 'Through the night',
             unit: l?.sleepDetailUnitStage ?? 'stage',
             height: lane * 4,
-            plotInset: three || two ? gutters : EdgeInsets.zero,
+            plotInset: two ? gutters : EdgeInsets.zero,
+            xLabelsOnPoints: two,
             xLabels: three || !two ? times : [times.first, times.last],
-            child:
-                _labelledHypnogram(c, p, d, stages, n, lane, totals, gutters),
+            child: _labelledHypnogram(
+                c, p, d, stages, n, lane, totals, gutters, withTotals),
           );
         }),
         _values(_scrubPanel(c, p, d, n)),
@@ -2118,6 +2127,10 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
   /// Stages table under the chart carries the same figures.
   static const _nameShare = .3, _minPlotShare = .55;
 
+  /// Fork: the share of the card the clock times leave the plot. On a narrow
+  /// phone the plot comes first and a time moves in instead.
+  static const _plotShareBesideTimes = .61;
+
   static final _laneNameStyle = F.over.copyWith(fontWeight: FontWeight.w600);
 
   /// The widest of [ts] as it will be laid out, text scale included.
@@ -2143,10 +2156,14 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
       totals[s] != null || stages.contains(s) ? s.label(l) : '';
 
   /// What a labelled hypnogram [w] wide keeps beside its plot, gaps included:
-  /// the stage names on the left, and on the right their totals — nothing
-  /// there when the totals are left out.
-  static EdgeInsets _laneGutters(BuildContext c, double w,
-      List<SleepStage?> stages, Map<SleepStage, String> totals) {
+  /// the stage names on the left, and on the right their totals when there is
+  /// room for them (the second value).
+  ///
+  /// Fork: and [halfTime] on either side, because the clock times under the
+  /// plot are centred on its ends, as far as [_plotShareBesideTimes] allows.
+  static (EdgeInsets, bool) _laneGutters(BuildContext c, double w,
+      List<SleepStage?> stages, Map<SleepStage, String> totals,
+      double halfTime) {
     final l = AppLocalizations.of(c);
     final names = math.min(
         _widestText(
@@ -2158,8 +2175,12 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
     final withTotals = !bigText(c) &&
         totals.isNotEmpty &&
         w - names - tot - 2 * S.x2 >= w * _minPlotShare;
-    return EdgeInsets.only(
-        left: names + S.x2, right: withTotals ? tot + S.x2 : 0);
+    var left = names + S.x2, right = withTotals ? tot + S.x2 : 0.0;
+    double spare() =>
+        math.max(0, w * (1 - _plotShareBesideTimes) - left - right);
+    left += math.min(math.max(0, halfTime - left), spare());
+    right += math.min(math.max(0, halfTime - right), spare());
+    return (EdgeInsets.only(left: left, right: right), withTotals);
   }
 
   Widget _labelledHypnogram(
@@ -2170,7 +2191,8 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
       Map<String, dynamic> n,
       double lane,
       Map<SleepStage, String> totals,
-      EdgeInsets gutters) {
+      EdgeInsets gutters,
+      bool withTotals) {
     final l = AppLocalizations.of(c);
     final ink = Hypnogram.cols(p);
 
@@ -2210,7 +2232,9 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
               coloured: true)),
       const SizedBox(width: S.x2),
       Expanded(child: _hypnogram(c, p, d, stages, n, lane * 4)),
-      if (gutters.right > 0) ...[
+      if (!withTotals)
+        SizedBox(width: gutters.right)
+      else ...[
         const SizedBox(width: S.x2),
         Semantics(
           label: [
@@ -2887,55 +2911,72 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
         n['wake_ts'] is num &&
         t0 == (n['onset_ts'] as num).round() &&
         t1 == (n['wake_ts'] as num).round();
+    final times = [
+      clockOfTs(n['onset_ts'] as num?),
+      clockOfTs(n['wake_ts'] as num?),
+    ];
+    final time = _widestText(c, times, F.over);
     return Surface(
       child: Column(children: [
         if (summary.isNotEmpty) ...[
           InlineMetrics(summary),
           const SizedBox(height: S.x5),
         ],
-        ChartFrame(
-          title: loc?.sleepDetailThroughTheNight ?? 'Through the night',
-          unit: units.join(' · '),
-          height: 44.0 * series.length + 20,
-          xLabels: [
-            clockOfTs(n['onset_ts'] as num?),
-            clockOfTs(n['wake_ts'] as num?),
-          ],
-          legend: legend,
-          // No footnote. The legend already names each lane and its unit, and
-          // the lanes are visibly separate — a paragraph explaining that they
-          // are separate was describing the picture instead of letting it work.
-          // The hypnogram's cursor, on the same onset→wake clock: scrub
-          // either chart and both show the same instant, with the readout
-          // under each. Only when the night has both ends, which is what
-          // makes the two time bases one.
-          child: linked
-              ? Scrubber(
-                  value: _fracIn(_scrubT, (t0, t1)),
-                  onChanged: (v) =>
-                      setState(() => _scrubT = _instantAt(v, (t0, t1))),
-                  label: loc?.sleepDetailThroughTheNight ?? 'Through the night',
-                  describe: (v) {
-                    final t = _instantAt(v, (t0, t1));
-                    final (known, stage) = SleepData.stageAt(n, t);
-                    return _scrubSays(
-                        c, p, d, _scrubBase(c, clockOfTs(t), known, stage), t,
-                      );
-                  },
-                  child: CustomPaint(
-                      size: Size.infinite,
-                      painter: NightStack(series, colors,
-                          axes: axes,
-                          selectedX: _fracIn(_scrubT, (t0, t1)),
-                          cursor: p.ink,
+        // Fork: the two times stand centred under the first and the last point,
+        // as on the chart above, so the lanes leave half a time free on either
+        // side. Where that leaves the times no gap (the largest text sizes)
+        // the lanes keep the whole card and the times stand flush in it.
+        LayoutBuilder(builder: (c, box) {
+          final centred = 2 * time + S.x2 <= box.maxWidth;
+          final sides =
+              EdgeInsets.symmetric(horizontal: centred ? time / 2 : 0);
+          return ChartFrame(
+            title: loc?.sleepDetailThroughTheNight ?? 'Through the night',
+            unit: units.join(' · '),
+            height: 44.0 * series.length + 20,
+            plotInset: sides,
+            xLabelsOnPoints: centred,
+            xLabels: times,
+            legend: legend,
+            // No footnote. The legend already names each lane and its unit, and
+            // the lanes are visibly separate — a paragraph explaining that they
+            // are separate was describing the picture instead of letting it work.
+            // The hypnogram's cursor, on the same onset→wake clock: scrub
+            // either chart and both show the same instant, with the readout
+            // under each. Only when the night has both ends, which is what
+            // makes the two time bases one.
+            child: Padding(
+              padding: sides,
+              child: linked
+                  ? Scrubber(
+                      value: _fracIn(_scrubT, (t0, t1)),
+                      onChanged: (v) =>
+                          setState(() => _scrubT = _instantAt(v, (t0, t1))),
+                      label: loc?.sleepDetailThroughTheNight ??
+                          'Through the night',
+                      describe: (v) {
+                        final t = _instantAt(v, (t0, t1));
+                        final (known, stage) = SleepData.stageAt(n, t);
+                        return _scrubSays(
+                          c, p, d, _scrubBase(c, clockOfTs(t), known, stage), t,
+                        );
+                      },
+                      child: CustomPaint(
+                        size: Size.infinite,
+                        painter: NightStack(series, colors,
+                            axes: axes,
+                            selectedX: _fracIn(_scrubT, (t0, t1)),
+                            cursor: p.ink,
+                        ),
                       ),
+                    )
+                  : CustomPaint(
+                      size: Size.infinite,
+                      painter: NightStack(series, colors, axes: axes),
                     ),
-                )
-              : CustomPaint(
-                  size: Size.infinite,
-                  painter: NightStack(series, colors, axes: axes),
-                  ),
-        ),
+            ),
+          );
+        }),
         if (linked) _scrubPanel(c, p, d, n),
       ],
       ),

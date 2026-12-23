@@ -15,6 +15,7 @@ import 'platform/activity_relaunch.dart';
 import 'state/app_lock.dart';
 import 'state/app_state.dart';
 import 'state/clock_format.dart';
+import 'state/lean_build.dart';
 import 'state/locale_controller.dart';
 import 'state/prefs.dart';
 import 'state/units_controller.dart';
@@ -559,6 +560,9 @@ ShellDomain domainForRoute(String route) => switch (routePath(route)) {
 /// `/ai/*` used to be in that list too. It now lands on the briefing itself,
 /// which also carries the exact snapshot that was sent to produce it.
 Widget? screenForRoute(String route) => switch (routePath(route)) {
+      // Fork: no briefing in a lean build, so a notification left over from a
+      // full one lands on Today.
+      kRouteAiMorning || kRouteAiEvening when LeanBuild.on => null,
       kRouteAiMorning =>
         const AiBriefingScreen(period: BriefingPeriod.morning),
       kRouteAiEvening =>

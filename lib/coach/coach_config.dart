@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../state/lean_build.dart';
 import 'coach_chatgpt.dart';
 
 /// The origin (`scheme://host[:port]`) [url] resolves to, or the trimmed
@@ -232,7 +233,8 @@ class CoachConfig extends ChangeNotifier {
   /// Never while Apple's on-device model is in use: it needs no key, so a
   /// saved provider's unreadable key must not hide its chat. The flags stay
   /// as they are for when Apple is switched off.
-  bool get keyUnreadable => usesApple
+  /// Fork: nor in a lean build, which has no coach (see [configured]).
+  bool get keyUnreadable => LeanBuild.on || usesApple
       ? false
       : (_useChatGpt ? chatgpt.unreadable : _keyUnreadable);
 
@@ -323,7 +325,12 @@ class CoachConfig extends ChangeNotifier {
   /// Narrower than [isLocalEndpoint]; see [isPrivateCoachHost].
   bool get isPrivateEndpoint => usesApple || isPrivateCoachHost(apiBase);
 
-  bool get configured => usesApple
+  /// Fork: never in a lean build. Everything that would ask a model (the
+  /// coach, briefings and their notifications, the journal chat) asks here
+  /// first, so a key kept from a full build sends nothing either.
+  bool get configured => LeanBuild.on
+      ? false
+      : usesApple
       ? true
       : _useChatGpt
       ? chatgpt.sharing && _model.isNotEmpty
@@ -332,8 +339,8 @@ class CoachConfig extends ChangeNotifier {
   /// Whether AI reminders (briefings) may be scheduled. On the ChatGPT route
   /// only the ChatGPT sign-in counts: a BYOK key left over from before the
   /// switch is not used there, so a signed-out ChatGPT coach is not set up.
-  bool get remindersConfigured =>
-      usesApple ? true : (_useChatGpt ? configured : hasKey);
+  bool get remindersConfigured => !LeanBuild.on &&
+      (usesApple ? true : (_useChatGpt ? configured : hasKey));
 
   /// Normalised base, no trailing slash.
   String get apiBase {

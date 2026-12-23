@@ -104,7 +104,7 @@ unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._deviceStaging Figur
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._deviceStaging Figure e288456bce1e
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._night Figure a02bd2832a67
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._night Figure d8f1e7c1b8b3
-unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._overnight ChartFrame ff25ee376a74
+unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._overnight ChartFrame 85ac73f85d72
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._overnight InlineMetrics 8d3b1e9853da
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._overnight InlineMetrics 8d3b1e9853da
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._overnight InlineMetrics 8d3b1e9853da

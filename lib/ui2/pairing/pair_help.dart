@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../ble/adapters/_registry.dart';
 import '../../l10n/display_text.dart' show uiText;
+import '../../state/lean_build.dart';
 import '../ui2.dart';
 import '../guides/help_report_footer.dart';
 import '../../support/issue_report.dart';
@@ -94,6 +95,7 @@ class TroubleConnectingCard extends StatelessWidget {
                   entry: k.entry, heading: false, link: false),
             ),
         ],
+        if (!LeanBuild.on)
         _LinkRow(
           key: const ValueKey('trouble-link-discord'),
           icon: LucideIcons.messagesSquare,

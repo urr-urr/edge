@@ -257,6 +257,9 @@ const _notComponents = {
   'StressExplained', 'WakeRingingScreen',
   // Edge+: draws nothing of its own. test/plus_wake_ringing_test.dart.
   'WakeRingingScope',
+  // Edge+: the search over the Profile page's groups and the way to a found
+  // row, on whole pages. test/plus_settings_search_test.dart.
+  'SettingsSearch', 'FindRow',
   // profile routes
   'ProfileHome', 'ProfileHomeView', 'MoreSettings', 'MoreSettingsView',
   'NotificationSettings', 'NotificationSettingsView', 'EditProfile',

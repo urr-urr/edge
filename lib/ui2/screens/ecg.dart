@@ -26,6 +26,7 @@ import '../../integrations/report_style.dart' show reportClock;
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf, use24HourClock;
+import '../../state/lean_build.dart';
 import '../../sync/reset_gate.dart';
 import '../../theme/theme_switcher.dart' show themedRoute;
 import '../activity/share.dart' show shareOrigin;
@@ -1129,15 +1130,17 @@ class _EcgDetailScreenState extends State<EcgDetailScreen> {
             busy: _sharing,
             onTap: _sharing ? null : () => _share(c),
           ),
-          const SizedBox(height: S.x4),
-          ActionCard(
-            l?.ecgAnalyzeNow ?? 'Analyze now',
-            l?.ecgAnalyzeSub ?? 'Your coach reads the waveform.',
-            l?.ecgAnalyzeNow ?? 'Analyze now',
-            LucideIcons.sparkles,
-            kCoachAccent,
-            onTap: () => _analyze(c),
-          ),
+          if (!LeanBuild.on) ...[
+            const SizedBox(height: S.x4),
+            ActionCard(
+              l?.ecgAnalyzeNow ?? 'Analyze now',
+              l?.ecgAnalyzeSub ?? 'Your coach reads the waveform.',
+              l?.ecgAnalyzeNow ?? 'Analyze now',
+              LucideIcons.sparkles,
+              kCoachAccent,
+              onTap: () => _analyze(c),
+            ),
+          ],
           const SizedBox(height: S.x4),
           Pressable(
             semanticLabel: l?.ecgDelete ?? 'Delete reading',

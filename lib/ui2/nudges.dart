@@ -11,6 +11,7 @@ import '../l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 import '../state/app_state.dart';
+import '../state/lean_build.dart';
 import '../state/prefs.dart';
 import 'ui2.dart';
 
@@ -34,6 +35,7 @@ class _CommunityNudgeState extends State<CommunityNudge> {
   static String _lastShownKey(_Ask a) => 'nudge.${a.name}.last_shown_ms';
 
   static bool _eligible(_Ask a) {
+    if (LeanBuild.on) return false; // Fork
     // Developer mode is someone deliberately testing the app, not a real
     // reader being nagged — silencing or a cooldown here would just make
     // this unreachable on every build after the first tap.

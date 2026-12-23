@@ -99,7 +99,12 @@ Future<void> _reveal(WidgetTester t, Finder finder) async {
   await t.scrollUntilVisible(
     finder,
     260,
-    scrollable: find.byType(Scrollable).first,
+    // Fork: the search field above Profile's list scrolls too, sideways.
+    scrollable: find
+        .byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        )
+        .first,
   );
   await settleLiveGuide(t);
   expect(finder.hitTestable(), findsOneWidget);

@@ -28,6 +28,7 @@ import 'package:flutter/widgets.dart';
 import 'app_lock.dart';
 import '../voice/voice_store.dart';
 import '../ai/ai_prefs.dart';
+import 'lean_build.dart';
 import 'locale_controller.dart';
 import '../ai/briefing.dart';
 import '../ai/briefing_engine.dart';
@@ -1075,7 +1076,8 @@ class AppState extends ChangeNotifier {
 
   /// Settings an import wrote take effect now, without a restart.
   Future<void> _adoptRestoredSettings(ImportSummary counts) async {
-    lastImportNeedsReentry = counts.needsReentry;
+    // Fork: only the coach keeps anything to enter again.
+    lastImportNeedsReentry = LeanBuild.on ? const [] : counts.needsReentry;
     lastImportPrefsRestored = counts.keysWritten.length;
     lastImportPrefsRefused = counts.refusedPrefs.length;
     if (counts.keysWritten.isEmpty) return;

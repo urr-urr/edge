@@ -24,6 +24,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
+import '../../state/lean_build.dart';
 import '../../state/locale_controller.dart';
 import '../screens/detail_load.dart';
 import '../skeleton/guide_plot.dart' show GuideDecoration;
@@ -33,6 +34,7 @@ import '../screens/home_screen.dart' show deviceBatteryOf;
 import 'connected_apps.dart';
 import 'devices.dart';
 import 'settings.dart';
+import 'settings_search.dart';
 
 // ══════════════════ shared list furniture ══════════════════
 
@@ -1097,6 +1099,7 @@ class _ProfileHomeState extends State<ProfileHome> {
           onConnections: () => _open(c, const ConnectedApps()),
           onVersionTap: () => _tapVersion(c),
           onHelp: () => _open(c, helpScreenFor(c)),
+          onFound: (page) => _open(c, page),
         ),
       );
 }
@@ -1114,6 +1117,9 @@ class ProfileHomeView extends StatelessWidget {
   final VoidCallback? onDevices, onEdit, onConnections, onHelp, onVersionTap;
   final ValueChanged<SettingsSection>? onSection;
 
+  /// Fork: opens what the search over the settings found.
+  final Future<void> Function(Widget page)? onFound;
+
   const ProfileHomeView(
       {super.key,
       this.stats,
@@ -1125,6 +1131,7 @@ class ProfileHomeView extends StatelessWidget {
       this.onConnections,
       this.onHelp,
       this.onVersionTap,
+      this.onFound,
       });
 
   @override
@@ -1141,7 +1148,10 @@ class ProfileHomeView extends StatelessWidget {
             child: NavBar(l?.profileTitle ?? 'Profile'),
           ),
           Expanded(
-            child: ListView(
+            // Fork: a search field above the groups.
+            child: SettingsSearch(
+              onOpen: onFound,
+              child: ListView(
               padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
               children: [
                 const SizedBox(height: S.x4),
@@ -1191,7 +1201,10 @@ class ProfileHomeView extends StatelessWidget {
                       onTap: () => onSection?.call(SettingsSection.app)),
                   SetRow(LucideIcons.plug, C.purple,
                       l?.profileConnectedApps ?? 'Connections',
-                      sub: l?.profileConnectedAppsSub ??
+                      sub: LeanBuild.on
+                          ? tr(c, 'Health apps, intervals.icu, weather, Hue',
+                              'Gesundheits-Apps, intervals.icu, Wetter, Hue')
+                          : l?.profileConnectedAppsSub ??
                           'AI coach, health apps, intervals.icu, weather, '
                               'calendar, Hue',
                       onTap: onConnections),
@@ -1220,6 +1233,7 @@ class ProfileHomeView extends StatelessWidget {
                           'Tasker and Shortcuts',
                       onTap: () => onSection?.call(SettingsSection.advanced)),
                 ]),
+                if (!LeanBuild.on)
                 settingsGroup(c, l?.profileCommunityGroup ?? 'Community', [
                   SetRow.brand(brandGlyph('assets/icons/github.svg'), C.n500,
                       l?.profileGithubTitle ?? 'GitHub',
@@ -1272,6 +1286,7 @@ class ProfileHomeView extends StatelessWidget {
                           mode: LaunchMode.externalApplication)),
                 ]),
               ],
+              ),
             ),
           ),
         ]),

@@ -38,6 +38,7 @@ import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart' show displayDate;
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
+import '../../state/lean_build.dart';
 import '../../state/vitals_only.dart';
 import '../activity/share.dart' show shareOrigin;
 import '../onboarding/welcome.dart'
@@ -56,6 +57,11 @@ import '../screens/detail_load.dart';
 /// What an action has to say for itself: the line to show, and whether it is a
 /// failure. Without the second half every outcome rendered as "Done ✓".
 typedef _Note = (String text, bool failed);
+
+/// Fork: [s] as a lean build says it, which has no coach chats to leave out.
+String _coachless(String s) => LeanBuild.on
+    ? s.replaceFirst(RegExp(', coach[ -]chats', caseSensitive: false), '')
+    : s;
 
 /// The Data & storage page's four rows each open this screen on one part.
 /// Storage carries Rebuild too: both are about what is kept on the phone.
@@ -812,7 +818,7 @@ class _DataScreenState extends State<DataScreen> {
                 ? (l?.dataExportScopeFullCsvSub ??
                     'Every data sheet, to open in a spreadsheet. Not a backup: '
                         'settings and minute-by-minute heart rate are left out')
-                : (l?.dataExportScopeFullSub ??
+                : _coachless(l?.dataExportScopeFullSub ??
                     'All your data and settings in one file, to move to a new '
                         'phone or reinstall. Passwords, pairing keys, app lock, '
                         'coach chats and a few other settings stay here')),
