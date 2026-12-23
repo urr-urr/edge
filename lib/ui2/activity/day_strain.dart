@@ -27,6 +27,8 @@ import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart';
 import '../../l10n/decimal_text.dart';
 import '../../models/metric.dart' show whyFromNote;
+import '../../state/vitals_only.dart';
+import '../plus_text.dart';
 import '../screens/home_screen.dart' show asOfText, repoOf;
 import '../screens/metric_detail.dart' show dayNavRow, detailScaffold;
 import '../ui2.dart';
@@ -81,6 +83,12 @@ class DayStrainData {
   /// the screen then says exactly that.
   final String? note;
 
+  /// Fork: the strain range the plan recommended for this day, or null when it
+  /// had no recovery to base one on. [targetEstimated] as the plan says it: the
+  /// load behind it holds a wearable's estimate.
+  final ({double low, double high})? target;
+  final bool targetEstimated;
+
   /// The days that derived, NEWEST FIRST, for the day stepper. Empty when the
   /// screen was handed its data (goldens) or the list could not be read; with
   /// fewer than two the stepper draws nothing.
@@ -100,6 +108,8 @@ class DayStrainData {
     this.coveragePct,
     this.wearAsOf,
     this.note,
+    this.target,
+    this.targetEstimated = false,
     this.days = const [],
   });
 
@@ -181,6 +191,16 @@ class DayStrainData {
       wear = const {};
     }
 
+    // Fork: the recommended range, for the day the CURVE came from like the
+    // wear above. A failed read costs the band, never the screen.
+    Map<String, dynamic>? target;
+    try {
+      target = await repo.getStrainTarget(day == null ? asked : dayLabelOf(day));
+    } catch (_) {
+      target = null;
+    }
+    final low = target?['low'], high = target?['high'];
+
     final z = s['zones'];
     final zoneMin = z is Map &&
             [for (var i = 1; i <= 5; i++) z['z$i']].every((v) => v is num)
@@ -208,6 +228,10 @@ class DayStrainData {
       // The headline absence's reason, at the top level of the payload — the
       // same string as `absent.strain`.
       note: s['note'] as String?,
+      target: low is num && high is num && high > low
+          ? (low: low.toDouble(), high: high.toDouble())
+          : null,
+      targetEstimated: target?['estimated'] == true,
       days: stepDays,
     );
   }
@@ -373,6 +397,9 @@ class _DayStrainDetailState extends State<DayStrainDetail> {
     // agree and two days can be compared by eye.
     const axis = AxisSpec(min: 0, max: 21, ticks: 4, format: axisInt);
     final drawn = d.curve.where((v) => v != null).length;
+    // Fork: the range the plan recommended, behind the curve on the same axis.
+    // Built on the recovery score, so it goes where the scores go.
+    final aim = VitalsOnlyMode.instance.hides('recovery') ? null : d.target;
     return [
       Surface(
         child: Column(children: [
@@ -383,6 +410,16 @@ class _DayStrainDetailState extends State<DayStrainDetail> {
             yAxis: axis,
             xLabels: const ['00:00', '12:00', '24:00'],
             series: d.curve,
+            band: aim == null ? null : UsualRange(aim.low, aim.high),
+            bandColor: p.wash(C.green),
+            bandLabel: aim == null
+                ? null
+                : [
+                    tr(context, 'Recommended ${_aimText(aim)}',
+                        'Empfohlen ${_aimText(aim)}'),
+                    if (d.targetEstimated)
+                      l?.wearableEstimated ?? 'Estimated',
+                  ].join(' · '),
             footnote: l?.dayStrainChartFootnote(drawn) ??
                 'Effort above your usual waking pace. It can ease later if you slow back toward that pace. From $drawn recorded waking minutes.',
             child: CustomPaint(
@@ -430,6 +467,10 @@ class _DayStrainDetailState extends State<DayStrainDetail> {
         ),
     ];
   }
+
+  /// "9–14", with the one decimal the plan prints only where there is one.
+  static String _aimText(({double low, double high}) a) =>
+      '${axisFixedOrInt(a.low)}–${axisFixedOrInt(a.high)}';
 
   // ── where the effort sat ───────────────────────────────────────────────────
   List<Widget> _zones(P p, AppLocalizations? l, DayStrainData d) {

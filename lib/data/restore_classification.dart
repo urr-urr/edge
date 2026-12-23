@@ -44,6 +44,7 @@ const kRestoreClassification = <String, RestoreClass>{
   'session_ceiling_rev': RestoreClass.rebuildable,
   'sleep_nap': RestoreClass.merge,
   'sleep_override': RestoreClass.merge,
+  'plus_night_log': RestoreClass.merge, // Fork
   'sessions': RestoreClass.merge,
   'session_sensor': RestoreClass.merge,
   'session_score_mask': RestoreClass.localOnly,

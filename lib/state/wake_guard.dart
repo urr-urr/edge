@@ -89,10 +89,16 @@ class WakeGuard {
     required this.liveHr,
     required this.onActiveChanged,
     required this.log,
+    this.onAwakeFor,
     DateTime Function()? clock,
     NotificationService? notifications,
   })  : _now = clock ?? DateTime.now,
         _notify = notifications ?? NotificationService.instance;
+
+  /// The user was seen awake (pulse, Stop, "I am awake") during or after the
+  /// run for the alarm armed at this epoch (seconds). After a smart-wake
+  /// early buzz that alarm is still ahead (see alarm_skip.dart).
+  final void Function(int epochSec)? onAwakeFor;
 
   /// Fire the band's alarm haptics once. Returns whether it reached the band.
   final Future<bool> Function() buzz;
@@ -123,6 +129,11 @@ class WakeGuard {
   DateTime? _awakeAt;
   static const Duration _awakeHolds = Duration(minutes: 90);
 
+  /// The armed alarm (epoch seconds) this run belongs to. After a smart-wake
+  /// early buzz it is still ahead: once you are up, its phone alarm must not
+  /// be armed again ([WakeBackup.noteAwakeFor]).
+  int? _epoch;
+
   bool get active => _timer != null;
 
   /// The strap alarm fired at [firedAt]. Starts the guard (a second call while
@@ -133,11 +144,15 @@ class WakeGuard {
     if (active) return;
     final now = _now();
     final awake = _awakeAt;
-    if (awake != null && now.difference(awake) < _awakeHolds) {
+    // Up for this very alarm (kept on disk: the app may have been restarted
+    // between a smart-wake early buzz and the band's fallback at the set time).
+    final upForIt = WakeBackup.awakeFor(firedEpochSec);
+    if (upForIt || (awake != null && now.difference(awake) < _awakeHolds)) {
       // Already up this morning: drop the pre-armed phone alarm for this
       // fire too, and leave the band's buzz at that.
       await WakeBackup.cancelUpcomingFor(firedEpochSec, firedAt, _notify);
-      log('[wake] fire ignored — awake since $awake');
+      log('[wake] fire ignored — awake since '
+          '${awake ?? 'earlier for this alarm'}');
       return;
     }
     _startedAt = now;
@@ -145,6 +160,7 @@ class WakeGuard {
     _aboveSince = null;
     _phoneAlarmSeen = false;
     _phoneAlarmAt = null;
+    _epoch = firedEpochSec;
     _timer = Timer.periodic(_tick, (_) => unawaited(_onTick()));
     onActiveChanged(true);
     log('[wake] guard started (fired ${firedAt.toIso8601String()})');
@@ -171,7 +187,13 @@ class WakeGuard {
   Future<void> stop(String why,
       {bool cancelPhone = true, bool awake = true}) async {
     final was = active;
-    if (awake) _awakeAt = _now();
+    final epoch = _epoch;
+    if (awake) {
+      _awakeAt = _now();
+      // Up for this alarm: the periodic re-arm must not put its phone alarm
+      // back (after a smart-wake early buzz the alarm time is still ahead).
+      WakeBackup.noteAwakeFor(epoch);
+    }
     _timer?.cancel();
     _timer = null;
     _aboveSince = null;
@@ -181,9 +203,19 @@ class WakeGuard {
       // epoch to match it by.
       await WakeBackup.cancelDueUpcoming(_notify);
     }
+    // One armed again for this alarm in the meantime, while its time is still
+    // ahead, goes too — also when the phone alarm was stopped on its own.
+    if (awake) await WakeBackup.cancelUpcomingOf(epoch, _notify);
     if (was) {
       onActiveChanged(false);
       log('[wake] guard stopped: $why');
+    }
+    if (awake && epoch != null) {
+      try {
+        onAwakeFor?.call(epoch);
+      } catch (e) {
+        log('[wake] awake hook failed: $e');
+      }
     }
   }
 
@@ -263,6 +295,10 @@ class WakeBackup {
   /// "epochSec:id" of the upcoming phone alarm, or empty.
   static const String _kUpcoming = 'plus_wake_upcoming';
 
+  /// The armed alarm (epoch seconds) the user was last seen awake for, 0 for
+  /// none. Its phone alarm is not armed again.
+  static const String _kAwakeEpoch = 'plus_wake_awake_epoch';
+
   static String title = 'Wake up';
   static String body = 'Your band alarm went off. Stop the alarm here.';
   static String stopLabel = 'Stop';
@@ -302,8 +338,10 @@ class WakeBackup {
     final firedSec = firedAt.millisecondsSinceEpoch ~/ 1000;
     final same = epochSec == u.epoch || (u.epoch - firedSec).abs() <= 2 * 3600;
     if (!same) return;
-    await n.cancel(u.id);
+    // Forgotten before the await: a re-arm for the NEXT alarm that lands
+    // while the cancel is in flight must not be wiped out after it.
     _setUpcoming(null);
+    await n.cancel(u.id);
   }
 
   /// Cancel the upcoming phone alarm when its band alarm time has passed —
@@ -311,8 +349,32 @@ class WakeBackup {
   static Future<void> cancelDueUpcoming(NotificationService n) async {
     final u = _upcoming();
     if (u == null || u.epoch > _nowSec()) return;
-    await n.cancel(u.id);
     _setUpcoming(null);
+    await n.cancel(u.id);
+  }
+
+  /// The user is up for the alarm armed at [epochSec]: [reconcile] leaves its
+  /// phone alarm out from now on. Smart wake buzzes before that time, and the
+  /// periodic re-arm used to put the phone alarm back, so it rang after all
+  /// whenever the phone missed the band's own fallback buzz.
+  static void noteAwakeFor(int? epochSec) {
+    if (epochSec == null || epochSec <= 0) return;
+    Prefs.setInt(_kAwakeEpoch, epochSec);
+  }
+
+  static int get _awakeEpoch => Prefs.getInt(_kAwakeEpoch, 0);
+
+  /// Whether the user was already seen awake for the alarm at [epochSec].
+  static bool awakeFor(int? epochSec) =>
+      epochSec != null && epochSec > 0 && epochSec == _awakeEpoch;
+
+  /// Cancel the upcoming phone alarm if it is the one for [epochSec].
+  static Future<void> cancelUpcomingOf(
+      int? epochSec, NotificationService n) async {
+    final u = _upcoming();
+    if (epochSec == null || u == null || u.epoch != epochSec) return;
+    _setUpcoming(null);
+    await n.cancel(u.id);
   }
 
   /// Make the upcoming phone alarm match the armed band alarm [alarmEpochSec]
@@ -325,12 +387,13 @@ class WakeBackup {
     final n = notifications ?? NotificationService.instance;
     final backup = WakeSettings.backupMin;
     final nowSec = _nowSec();
-    final want = WakeSettings.enabled &&
-            backup > 0 &&
-            alarmEpochSec != null &&
-            alarmEpochSec > nowSec
-        ? alarmEpochSec
-        : null;
+    final want = wakeBackupWanted(
+      enabled: WakeSettings.enabled,
+      backupMin: backup,
+      alarmEpochSec: alarmEpochSec,
+      nowSec: nowSec,
+      awakeEpochSec: _awakeEpoch,
+    );
     final have = _upcoming();
     if (want == have?.epoch) return;
     if (have != null) {
@@ -359,4 +422,22 @@ class WakeBackup {
     if (ok) _setUpcoming((epoch: want, id: id));
     log?.call('[wake] phone alarm ${ok ? 'armed' : 'NOT armed'} for $at');
   }
+}
+
+/// The band alarm (epoch seconds) whose phone alarm should be armed ahead, or
+/// null for none: the guard is on with a phone alarm, the alarm is still to
+/// come, and the user has not already been seen awake for it — after a smart
+/// wake early buzz they are up before its time, and it must not ring then.
+@visibleForTesting
+int? wakeBackupWanted({
+  required bool enabled,
+  required int backupMin,
+  required int? alarmEpochSec,
+  required int nowSec,
+  int awakeEpochSec = 0,
+}) {
+  if (!enabled || backupMin <= 0 || alarmEpochSec == null) return null;
+  if (alarmEpochSec <= nowSec) return null;
+  if (alarmEpochSec == awakeEpochSec) return null;
+  return alarmEpochSec;
 }

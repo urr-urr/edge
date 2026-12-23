@@ -86,6 +86,10 @@ abstract class LocalRepository {
   /// still appears, with null times; the caller decides what an absent night
   /// looks like rather than being handed a silently shorter list.
   ///
+  /// Fork: `asleep_ts: int?` is when the night was fallen asleep (the user's
+  /// own entry, else the first staged sleep); `onset_ts` is only where the
+  /// window starts, which is the bedtime on a night the user set.
+  ///
   /// [before] keeps only days strictly earlier than that 'YYYY-MM-DD' label.
   Future<List<Map<String, dynamic>>> sleepWindows(
           {int days = 60, String? before}) =>
@@ -113,6 +117,11 @@ abstract class LocalRepository {
       throw UnimplementedError('re-layer: getDaySleepV2');
   Future<Map<String, dynamic>> getDayStrain(String date) =>
       throw UnimplementedError('re-layer: getDayStrain');
+
+  /// Fork: the strain range the plan recommended on [day], in the shape
+  /// `coach.strain_target` has: `{value, low, high, …}`. Null when that day
+  /// had no recovery to base one on.
+  Future<Map<String, dynamic>?> getStrainTarget(String day) async => null;
 
   /// Minutes asleep on each of up to [n] nights strictly before [day], oldest
   /// first: what Vitals only averages the night against. Empty when nothing
@@ -366,6 +375,15 @@ abstract class LocalRepository {
 
   Future<void> deleteCustomJournalField(String key) =>
       throw UnimplementedError('re-layer: deleteCustomJournalField');
+
+  /// Fork: stop asking for one of the user's own fields from [day] on, or ask
+  /// for it again. Unlike [deleteCustomJournalField] it keeps its definition.
+  Future<void> setJournalFieldRetired(
+    String key, {
+    required bool retired,
+    required String day,
+  }) =>
+      throw UnimplementedError('re-layer: setJournalFieldRetired');
 
   // ── menstrual cycle ────────────────────────────────────────────────────────────
   Future<Map<String, dynamic>> getCycle() =>

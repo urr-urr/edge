@@ -21,6 +21,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../compute/staging_provenance.dart';
+import '../compute/crossday_pipeline.dart' show strainTargetAsOf;
 import '../compute/derivation_engine.dart';
 import '../compute/findings.dart' show servedReadiness;
 import '../compute/hr_max.dart';
@@ -42,6 +43,7 @@ import 'day_label.dart';
 import 'wake_day_steps.dart' show WakeDaySteps;
 import 'db.dart';
 import 'json_fallback.dart' show crossdayInputFirstDateOf;
+import 'night_log.dart' show NightLog, firstAsleepTs;
 import 'activity_store.dart';
 import '../models/activity_suggestion.dart';
 import '../health/health_export.dart';
@@ -1234,6 +1236,11 @@ class LocalRepositoryImpl extends LocalRepository {
       'awake_min': waso == null ? null : (waso / 60).round(),
       'efficiency': effPct == null ? null : effPct / 100.0, // screen wants 0..1
       'onset_ts': sec('onset_ms'),
+      // Fork: when you fell asleep, as "How the night went" shows it — your
+      // own entry, else the first staged sleep. `onset_ts` is where the WINDOW
+      // starts, which on a night you set yourself is when you went to bed.
+      'asleep_ts': (await NightLog.asleepOn([served]))[served] ??
+          firstAsleepTs(_hypnoPoints(b)),
       'wake_ts': sec('offset_ms'),
       // 4-class stage minutes: Awake / Light / Deep / REM. Light+Deep is the
       // legacy combined "Core" (nrem_min) kept for any reader that wants it.
@@ -1939,6 +1946,43 @@ class LocalRepositoryImpl extends LocalRepository {
   }
 
   @override
+  Future<Map<String, dynamic>?> getStrainTarget(String day) async {
+    Map<String, dynamic>? target(Map<String, dynamic>? cd) =>
+        coachToday(cd)?['strain_target'] as Map<String, dynamic>?;
+    // The plan's own while the stored rollup is still this day's: the very
+    // numbers Home aims for.
+    final cd = await _crossDay();
+    if (cd?['built_for_day'] == day) return target(cd);
+    // The rollup only ever keeps the newest day, so any other day's target is
+    // computed again, from that day's recovery and the load up to it. An
+    // imported score is another vendor's and gets none, as in the rollup.
+    final readiness = await LocalDb.metricValueOn(day, 'readiness');
+    if (readiness == null) return null;
+    if ((await LocalDb.importedDates()).contains(day)) return null;
+    final dates = [
+      for (final d in await availableDays())
+        if (d.compareTo(day) <= 0) d,
+    ].take(DerivationEngine.crossDayWindow).toList().reversed.toList();
+    if (dates.isEmpty) return null;
+    final trimp = {
+      for (final r in await LocalDb.metricSeries('trimp', from: dates.first))
+        r['date']: (r['value'] as num?)?.toDouble(),
+    };
+    final notOurs = await LocalDb.metricNotOursDates('trimp');
+    return target({
+      'strain_coach': {
+        ...strainTargetAsOf(
+          day,
+          readiness: readiness,
+          dates: dates,
+          trimps: [for (final d in dates) trimp[d]],
+        ).toJson((v) => v.toJson()),
+        if (dates.any(notOurs.contains)) 'estimated': true,
+      },
+    });
+  }
+
+  @override
   Future<Map<String, dynamic>> getDayOverview(String date) async {
     final b = await _bundleForDate(date);
     if (b == null) return const {};
@@ -2106,6 +2150,12 @@ class LocalRepositoryImpl extends LocalRepository {
       {int days = 60, String? before}) async {
     final rows = await LocalDb.withReadExecutor(
         (db) => LocalDb.sleepWindowRows(days, before: before, executor: db));
+    // Fork: when each night was fallen asleep — the user's own "fell asleep"
+    // where they entered one, else the first staged sleep.
+    final staged = await LocalDb.withReadExecutor(
+        (db) => LocalDb.firstAsleepByDay(days, before: before, executor: db));
+    final said = await NightLog.asleepOn(
+        [for (final r in rows) if (r['day_id'] case final String d) d]);
     final out = <Map<String, dynamic>>[];
     for (final r in rows) {
       final date = r['day_id'] as String?;
@@ -2136,6 +2186,7 @@ class LocalRepositoryImpl extends LocalRepository {
       out.add({
         'date': date,
         'onset_ts': onsetMs == null ? null : (onsetMs / 1000).round(),
+        'asleep_ts': said[date] ?? staged[date],
         'wake_ts': offsetMs == null ? null : (offsetMs / 1000).round(),
         'confidence': (env?['confidence'] as num?)?.toDouble(),
         'tier': env?['tier'] as String?,
@@ -4257,6 +4308,14 @@ class LocalRepositoryImpl extends LocalRepository {
   @override
   Future<void> deleteCustomJournalField(String key) =>
       LocalDb.deleteJournalFieldDef(key);
+
+  @override
+  Future<void> setJournalFieldRetired(
+    String key, {
+    required bool retired,
+    required String day,
+  }) =>
+      LocalDb.setJournalFieldRetired(key, retired: retired, day: day);
 
   /// For each distinct tag in the window, compare mean readiness on tagged days
   /// vs the window mean and emit a metric-delta card (only when n_with >= 2).

@@ -69,7 +69,7 @@ import 'hyrox_store.dart';
 import 'triathlon_store.dart';
 import 'med_store.dart';
 import 'models.dart';
-import 'night_log.dart' show userWakeFor;
+import 'night_log.dart' show NightLog, createNightLogTable, userWakeFor;
 import 'nutrition_store.dart';
 import 'observation.dart';
 import 'series_codec.dart';
@@ -353,6 +353,7 @@ class LocalDb {
     'cycle_symptom',
     'sleep_override',
     'sleep_nap',
+    NightLog.table, // Fork: the nights the user entered.
     // The alarm schedule the user chose; a rebuild re-arms it like a restore.
     'alarm_schedule',
     // A ring's own hypnogram. Nothing here can re-derive it.
@@ -1725,6 +1726,7 @@ class LocalDb {
     await _createWorkoutSuggestions(db);
     await _createSleepOverride(db);
     await _createSleepNap(db);
+    await createNightLogTable(db); // Fork: the nights the user entered.
     await _createVendorSleepEpoch(db);
     await ActivityStore.create(db);
     await _createWorkoutRoute(db);
@@ -5959,6 +5961,9 @@ class LocalDb {
         created_at INTEGER NOT NULL
       )
     ''');
+    // Fork: when the user retired a habit (see [RetiredSpan]). A column of the
+    // definition, so it travels with it through every export and restore.
+    await _addColumnIfMissing(db, 'journal_field_def', 'retired_json', 'TEXT');
   }
 
   /// lab_result — hand-entered blood work, and definitions for user-defined
@@ -11206,6 +11211,37 @@ class LocalDb {
     );
   }
 
+  /// Fork: the first second staged as SLEEP on each night [sleepWindowRows]
+  /// returns for the same arguments, epoch seconds by day — when the night was
+  /// measured as fallen asleep, which is not where a window the user set
+  /// starts. Read out of the bundles in SQL, so none is decoded here. A night
+  /// without stages has no entry, and a phone without JSON1 gets none at all.
+  static Future<Map<String, int>> firstAsleepByDay(int limit,
+      {String? before, DatabaseExecutor? executor}) async {
+    final db = executor ?? await instance;
+    if (!await hasJson1(db)) return const {};
+    final rows = await db.rawQuery(
+      'SELECT r.day_id AS day_id, '
+      // CASE, not AND: json_each raises on a malformed document and only CASE
+      // branches are evaluated lazily.
+      'CASE WHEN json_valid(r.payload_json) THEN ('
+      "SELECT MIN(json_extract(e.value, '\$.start')) "
+      "FROM json_each(r.payload_json, '\$.series.hypnogram') e "
+      "WHERE json_extract(e.value, '\$.stage') "
+      "IN ('light', 'deep', 'rem', 'nrem')) END AS asleep_ts "
+      'FROM ($_servedVersions ORDER BY day_id DESC) m '
+      'CROSS JOIN day_result r $_servedOn '
+      'WHERE r.skipped = 0 '
+      '${before == null ? '' : 'AND m.day_id < ? '}'
+      'ORDER BY m.day_id DESC LIMIT ?',
+      [?before, limit],
+    );
+    return {
+      for (final r in rows)
+        if (r['asleep_ts'] case final num t) r['day_id'] as String: t.round(),
+    };
+  }
+
   /// One day's stored `window_json` (see [sleepWindowRows]), or null.
   static Future<String?> sleepWindowJsonFor(String dayId) async {
     final db = await instance;
@@ -13060,7 +13096,7 @@ class LocalDb {
       'sessions', 'journal', 'substrate_archive', 'raw_archive',
       'imported_workout', 'imported_measurement', 'lab_result', 'food_entry',
       'med_dose', 'strength_set', 'cycle_log', 'breathing_session', 'sleep_nap',
-    };
+    }..remove(NightLog.table); // Fork: may be old tile taps after a reset.
     // Some stores, including raw_archive, are created lazily.
     final tables = {for (final row in await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type = 'table'")) row['name']};
@@ -13234,6 +13270,7 @@ class LocalDb {
       // and lose every one they logged.
       'sleep_override',
       'sleep_nap',
+      NightLog.table, // Fork: the nights the user entered.
       // A ring's own hypnogram. Nothing here can re-derive it.
       'vendor_sleep_epoch',
       'workout_suggestions',
@@ -13321,6 +13358,7 @@ class LocalDb {
     'lab_result': (['marker', 'taken_on'], 'updated_at'),
     'cycle_symptom': (['date'], 'updated_at'),
     'sleep_override': (['day_id'], 'created_at'),
+    NightLog.table: (['day_id'], 'updated_at'), // Fork
     // A dose slot is re-marked in place (taken, skipped, cleared), so an older
     // backup would flip a dose logged since back to what it said then.
     'med_dose': (['med_key', 'date', 'slot_min'], 'updated_at'),
@@ -13328,6 +13366,9 @@ class LocalDb {
     // backup's old schedule would leave every dose logged since at a minute
     // no slot reads, and bring the old reminder back. No edit stamp: local wins.
     'med_def': (['key'], null),
+    // Fork: a habit is retired and brought back in place, so an older backup
+    // would put one back on the list. No edit stamp: local wins.
+    'journal_field_def': (['key'], null),
     // Edited in place from the food log; `update` restamps `updated_at`.
     'food_entry': (['id'], 'updated_at'),
     // Refit from every admissible finalized day, so an older backup's profile
@@ -13473,6 +13514,7 @@ class LocalDb {
       // first page. Keep the flag local so concurrent merges cannot share it.
       if (pageCommitted) {
         _markStoreReplaced();
+        NightLog.revision.value++; // Fork: an open night re-reads its entry.
         await (await instance).delete('day_checkpoint');
       }
     }
@@ -16401,8 +16443,58 @@ class LocalDb {
           step: (r['step'] as num).toDouble(),
           hasTime: ((r['has_time'] as num?)?.toInt() ?? 0) == 1,
           custom: true,
+          retired: retiredSpansOf(r['retired_json']),
         ),
     ];
+  }
+
+  /// Fork: stop asking for a custom field from [day] on, or ask for it again
+  /// from [day] on. The definition and every recorded day stay.
+  static Future<void> setJournalFieldRetired(
+    String key, {
+    required bool retired,
+    required String day,
+  }) async {
+    final db = await instance;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'journal_field_def',
+        columns: ['retired_json'],
+        where: 'key = ?',
+        whereArgs: [key],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final was = retiredSpansOf(rows.first['retired_json']);
+      await txn.update(
+        'journal_field_def',
+        {
+          'retired_json': retiredSpansJson(
+              retired ? retiredFrom(was, day) : broughtBackOn(was, day)),
+        },
+        where: 'key = ?',
+        whereArgs: [key],
+      );
+    });
+    journalFieldsRevision.value++;
+  }
+
+  /// Fork: on how many days each of [keys] was ticked, over its whole history.
+  /// A field never ticked has no entry.
+  static Future<Map<String, int>> journalFieldDoneDays(
+      Iterable<String> keys) async {
+    final ids = keys.toList();
+    if (ids.isEmpty) return const {};
+    final db = await instance;
+    final rows = await db.rawQuery(
+      'SELECT field, COUNT(*) AS n FROM journal_metric '
+      'WHERE value >= 1 AND field IN (${List.filled(ids.length, '?').join(',')}) '
+      'GROUP BY field',
+      ids,
+    );
+    return {
+      for (final r in rows) r['field'] as String: (r['n'] as num).toInt(),
+    };
   }
 
   /// Create-only. A conflicting key THROWS instead of replacing: REPLACE
@@ -16431,6 +16523,7 @@ class LocalDb {
       'has_time': spec.hasTime ? 1 : 0,
       'created_at': DateTime.now().millisecondsSinceEpoch,
     });
+    journalFieldsRevision.value++;
   }
 
   static Future<Map<String, int>> applyPendingActivityReviews() async {
@@ -16768,6 +16861,7 @@ class LocalDb {
   static Future<void> deleteJournalFieldDef(String key) async {
     final db = await instance;
     await db.delete('journal_field_def', where: 'key = ?', whereArgs: [key]);
+    journalFieldsRevision.value++;
   }
 
   /// Forget a custom marker's DEFINITION. Its results are left alone — those

@@ -1956,8 +1956,10 @@ class NotificationSettingsView extends StatelessWidget {
                     SetRow(LucideIcons.pill, C.blue,
                         l?.settingsMedicationRemindersRowTitle ??
                             'Medication reminders',
-                        sub: l?.settingsMedicationRemindersRowSub ??
-                            'One notification per scheduled dose, plus a buzz on the band when it’s connected. Skipped for doses already marked',
+                        // Fork: the band's half stays still at night (see
+                        // AppState._medBuzz). The text has no full stop.
+                        sub: '${l?.settingsMedicationRemindersRowSub ?? 'One notification per scheduled dose, plus a buzz on the band when it’s connected. Skipped for doses already marked'}. '
+                            '${tr(c, 'The band does not buzz at night (from bedtime until the alarm).', 'Nachts (ab Schlafenszeit bis zum Wecker) vibriert das Band nicht.')}',
                         toggle: prefs.medsEnabled,
                         chevron: false,
                         onTap: () =>

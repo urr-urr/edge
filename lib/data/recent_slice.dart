@@ -89,6 +89,7 @@ const Map<String, (SliceKeep, String?, String)> kSliceTables = {
   'day_checkpoint': (SliceKeep.none, null, 'disposable night/cardio checkpoints'),
   'sleep_nap': (SliceKeep.all, null, 'naps'),
   'sleep_override': (SliceKeep.all, null, 'sleep times the user edited'),
+  'plus_night_log': (SliceKeep.all, null, 'nights the user entered'), // Fork
   // Workouts and activity: one row each.
   'sessions': (SliceKeep.all, null, 'workouts'),
   'session_sensor': (SliceKeep.all, null, 'which sensor fed each workout'),

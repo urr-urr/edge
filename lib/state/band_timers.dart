@@ -8,7 +8,8 @@
 // the three Quick Settings tile slots and the exact AlarmManager alarm —
 // because the tiles and home-screen shortcuts start routines with no Dart
 // running. This file reads that state for the screens, sends edits, and hands
-// a due buzz to AppState, which delivers it over the live band link.
+// a due buzz to AppState, which delivers it over the live band link. Backups
+// carry the routines and their tiles through data/band_timers_backup.dart.
 //
 // The user's rules: a timer buzzes through Do Not Disturb (they set it on
 // purpose, like an alarm); with no band connected within [PendingTimerBuzz
@@ -255,7 +256,12 @@ class BandTimers {
   static Future<void> Function()? _onFire;
   static bool _wired = false;
 
+  /// Tests run on the PC; this stands in for the phone.
+  @visibleForTesting
+  static bool debugSupported = false;
+
   static bool get supported {
+    if (debugSupported) return true;
     try {
       return Platform.isAndroid;
     } catch (_) {

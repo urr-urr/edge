@@ -2921,6 +2921,15 @@ class ChartFrame extends StatelessWidget {
   /// The band's ink. Defaults to a wash of the muted ink.
   final Color? bandColor;
 
+  /// Fork: what [band] is, in its key and in the spoken summary, when it is
+  /// not your usual range (the recommended strain, say).
+  final String? bandLabel;
+
+  /// Fork: room [child] keeps at its left and right edge for labels of its own
+  /// (the hypnogram's stage names and totals). [xLabels] describe the plot, so
+  /// they span only what lies between.
+  final EdgeInsets plotInset;
+
   const ChartFrame({
     super.key,
     required this.title,
@@ -2936,7 +2945,21 @@ class ChartFrame extends StatelessWidget {
     this.xMarks = const [],
     this.band,
     this.bandColor,
+    this.bandLabel,
+    this.plotInset = EdgeInsets.zero,
   });
+
+  /// The band in words: [bandLabel], else your usual range in [a]'s format.
+  String _bandText(BuildContext c, AxisSpec a) {
+    final l = AppLocalizations.of(c);
+    return bandLabel ??
+        usualRangeText(
+          l,
+          presentationText(l, a.format(band!.lo)),
+          presentationText(l, a.format(band!.hi)),
+          '',
+        );
+  }
 
   /// Width and height of [s] as it will actually be laid out — including the
   /// user's text scale. Estimating this from a character count is how axis
@@ -3096,13 +3119,7 @@ class ChartFrame extends StatelessWidget {
         AppLocalizations.of(c)?.supplementMeasuredIn(uiText(c, unit)) ??
             'measured in $unit',
         ?_spoken(c),
-        if (band != null && a != null)
-          usualRangeText(
-            AppLocalizations.of(c),
-            presentationText(AppLocalizations.of(c), a.format(band!.lo)),
-            presentationText(AppLocalizations.of(c), a.format(band!.hi)),
-            '',
-          ),
+        if (band != null && a != null) _bandText(c, a),
         if (xLabels.length > 1)
           AppLocalizations.of(
                 c,
@@ -3209,7 +3226,10 @@ class ChartFrame extends StatelessWidget {
           if (empty == null && xLabels.isNotEmpty)
             ExcludeSemantics(
               child: Padding(
-                padding: EdgeInsets.only(top: S.x1, left: inset),
+                padding: EdgeInsets.only(
+                    top: S.x1,
+                    left: inset + plotInset.left,
+                    right: plotInset.right),
                 child: Row(
                   children: [
                     for (var i = 0; i < xLabels.length; i++)
@@ -3280,17 +3300,7 @@ class ChartFrame extends StatelessWidget {
                           ),
                           const SizedBox(width: S.x1),
                           Flexible(
-                            child: Text(
-                              usualRangeText(
-                                AppLocalizations.of(c),
-                                presentationText(
-                                    AppLocalizations.of(c), a.format(band!.lo)),
-                                presentationText(
-                                    AppLocalizations.of(c), a.format(band!.hi)),
-                                '',
-                              ),
-                              style: tick,
-                            ),
+                            child: Text(_bandText(c, a), style: tick),
                           ),
                         ],
                       ),

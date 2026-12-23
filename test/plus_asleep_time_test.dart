@@ -1,0 +1,274 @@
+// Fork: "Did you fall asleep at your usual time?" compares when you FELL
+// ASLEEP. It used to compare where the sleep window starts, which is the same
+// thing only on a night the band found by itself: once you enter a night, the
+// window starts when you went to bed. Also pins that the clock times under the
+// hypnogram sit under its plot, not under the stage names beside it.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:openstrap_edge/compute/derivation_engine.dart' show kAlgoVersion;
+import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/data/local_repository_impl.dart';
+import 'package:openstrap_edge/data/night_log.dart';
+import 'package:openstrap_edge/l10n/app_localizations.dart';
+import 'package:openstrap_edge/ui2/screens/screens.dart';
+import 'package:openstrap_edge/ui2/ui2.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+int _at(int day, int h, int m) =>
+    DateTime(2026, 12, day, h, m).millisecondsSinceEpoch ~/ 1000;
+
+/// A stored night: the window, and a first stretch awake before the sleep.
+Future<void> _store(String day,
+    {required int from, required int asleep, required int to}) {
+  final window = {
+    'onset_ms': from * 1000,
+    'offset_ms': to * 1000,
+    'spt_sec': to - from,
+  };
+  return LocalDb.putDayResult(
+    dayId: day,
+    algoVersion: kAlgoVersion,
+    windowJson: jsonEncode(window),
+    payloadJson: jsonEncode({
+      'date': day,
+      'sleep_source': 'auto',
+      'sleep': {
+        'window': {'value': window},
+        'accounting': {
+          'value': {'tst_sec': to - asleep, 'efficiency_pct': 90.0},
+          'confidence': .6,
+        },
+      },
+      'series': {
+        'hypnogram': [
+          if (asleep > from) {'start': from, 'end': asleep, 'stage': 'wake'},
+          {'start': asleep, 'end': asleep + 3600, 'stage': 'light'},
+          {'start': asleep + 3600, 'end': to, 'stage': 'deep'},
+        ],
+      },
+    }),
+  );
+}
+
+void main() {
+  group('the record', () {
+    test('only a night you saved yourself says when you fell asleep', () {
+      const tiles = NightRecord(asleep: 100, tileWakes: [(200, 260)]);
+      expect(tiles.saidAsleep, isNull);
+      expect(const NightRecord(asleep: 100, edited: true).saidAsleep, 100);
+      // "In bed" is not it.
+      expect(const NightRecord(inBed: 90, edited: true).saidAsleep, isNull);
+    });
+
+    test('the first staged sleep, past the wake the night starts with', () {
+      expect(
+          firstAsleepTs([
+            {'t': 10, 'stage': 'wake'},
+            {'t': 40, 'stage': 'unobserved'},
+            {'t': 70, 'stage': 'rem'},
+            {'t': 90, 'stage': 'deep'},
+          ]),
+          70);
+      expect(firstAsleepTs([{'t': 10, 'stage': 'wake'}]), isNull);
+      expect(firstAsleepTs(null), isNull);
+      expect(firstAsleepTs('—'), isNull);
+    });
+  });
+
+  group('from the store', () {
+    late Directory dir;
+    final repo = LocalRepositoryImpl(
+        getProfileMap: () => const <String, dynamic>{'age': 34, 'sex': 'male'});
+
+    setUpAll(() async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      dir = await Directory.systemTemp.createTemp('plus_asleep_');
+      await databaseFactory.setDatabasesPath(dir.path);
+      LocalDb.dbName = p.join(dir.path, 'plus_asleep_time_test.db');
+    });
+    tearDownAll(() async {
+      await LocalDb.close();
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+
+    test('your entry wins, else the measured time, never the bedtime',
+        () async {
+      // The 14th: found by the band, awake for its first 8 minutes.
+      await _store('2026-12-14',
+          from: _at(13, 23, 0), asleep: _at(13, 23, 8), to: _at(14, 7, 0));
+      // The 15th: you set the window (bed 22:30) and said 23:40.
+      await _store('2026-12-15',
+          from: _at(14, 22, 30), asleep: _at(14, 23, 45), to: _at(15, 7, 0));
+      await NightLog.save(
+          '2026-12-15',
+          NightRecord(
+              inBed: _at(14, 22, 30), asleep: _at(14, 23, 40), edited: true));
+      // The 16th: you set the window and left "fell asleep" to the band.
+      await _store('2026-12-16',
+          from: _at(15, 22, 0), asleep: _at(15, 23, 20), to: _at(16, 7, 0));
+      await NightLog.save('2026-12-16',
+          NightRecord(inBed: _at(15, 22, 0), up: _at(16, 7, 0), edited: true));
+
+      final rows = {
+        for (final r in await repo.sleepWindows(days: 10)) r['date']: r,
+      };
+      expect(rows['2026-12-14']!['asleep_ts'], _at(13, 23, 8));
+      expect(rows['2026-12-15']!['asleep_ts'], _at(14, 23, 40));
+      expect(rows['2026-12-16']!['asleep_ts'], _at(15, 23, 20));
+      // The window itself is untouched.
+      expect(rows['2026-12-15']!['onset_ts'], _at(14, 22, 30));
+
+      // The night on screen says the same thing.
+      for (final e in rows.entries) {
+        final n = await repo.getDaySleepV2(e.key as String);
+        expect(n['asleep_ts'], e.value['asleep_ts'], reason: '${e.key}');
+        expect(n['onset_ts'], e.value['onset_ts'], reason: '${e.key}');
+      }
+      // And what the screen loads is that history, oldest first, without the
+      // night it is compared with.
+      final d = await repo.sleepWindows(days: 10, before: '2026-12-16');
+      expect([for (final r in d) r['date']], ['2026-12-15', '2026-12-14']);
+    });
+
+    test('a night without stages, or a phone without JSON1, has no time',
+        () async {
+      await LocalDb.putDayResult(
+        dayId: '2026-12-10',
+        algoVersion: kAlgoVersion,
+        windowJson: jsonEncode({
+          'onset_ms': _at(9, 23, 0) * 1000,
+          'offset_ms': _at(10, 7, 0) * 1000,
+        }),
+        payloadJson: 'not json',
+      );
+      Future<Map<String, dynamic>> night(String day) async =>
+          (await repo.sleepWindows(days: 30)).firstWhere((r) => r['date'] == day);
+      final plain = await night('2026-12-10');
+      expect(plain['asleep_ts'], isNull);
+      expect(plain['onset_ts'], _at(9, 23, 0));
+
+      LocalDb.debugJson1 = false;
+      addTearDown(() => LocalDb.debugJson1 = null);
+      expect((await night('2026-12-14'))['asleep_ts'], isNull);
+      // Your own entry needs no JSON1.
+      expect((await night('2026-12-15'))['asleep_ts'], _at(14, 23, 40));
+    });
+  });
+
+  group('on the sleep screen', () {
+    final bed = _at(14, 22, 30), asleep = _at(14, 23, 40), up = _at(15, 7, 10);
+    Map<String, dynamic> night({int? asleepTs}) => {
+          'duration_min': 420,
+          'in_bed_min': (up - bed) ~/ 60,
+          'awake_min': 70,
+          'efficiency': .86,
+          'onset_ts': bed,
+          'asleep_ts': ?asleepTs,
+          'wake_ts': up,
+          'light_min': 250,
+          'deep_min': 80,
+          'rem_min': 90,
+          'hypnogram': [
+            {'t': bed, 'stage': 'wake'},
+            {'t': asleep, 'stage': 'light'},
+            {'t': asleep + 7200, 'stage': 'deep'},
+            {'t': asleep + 14400, 'stage': 'rem'},
+            {'t': up, 'stage': 'rem'},
+          ],
+        };
+
+    Future<void> pump(WidgetTester t, SleepData d,
+        {double width = 411, double scale = 1, String lang = 'en'}) async {
+      t.view.physicalSize = Size(width * 3, 5200 * 3 * scale);
+      t.view.devicePixelRatio = 3;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(
+        locale: Locale(lang),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: buildTheme(Brightness.light),
+        builder: (c, child) => MediaQuery(
+          data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        // A fresh state each time: it reads its data once, in initState.
+        home: SleepDetail(key: UniqueKey(), data: d),
+      ));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    }
+
+    testWidgets('the usual-time row reads the time you fell asleep', (t) async {
+      // Twenty nights asleep at 23:35: 23:40 is five minutes off, the bedtime
+      // would be more than an hour early.
+      final usual = [
+        for (var i = 1; i <= 20; i++) _at(14 - i, 23, 35),
+      ];
+      final row = find.ancestor(
+          of: find.text('Did you fall asleep at your usual time?'),
+          matching: find.byType(Row));
+      Finder inRow(int ts) =>
+          find.descendant(of: row.first, matching: find.text(clockOfTs(ts)));
+
+      await pump(t,
+          SleepData(day: '2026-12-15', night: night(asleepTs: asleep), onsetHistory: usual));
+      expect(inRow(asleep), findsOneWidget);
+      expect(inRow(bed), findsNothing);
+
+      // A night that says nothing about it keeps the window's start.
+      await pump(t,
+          SleepData(day: '2026-12-15', night: night(), onsetHistory: usual));
+      expect(inRow(bed), findsOneWidget);
+    });
+
+    // The plot sits between the stage names and the totals; the times name
+    // moments ON it, so they share its edges and its middle.
+    for (final (lang, width, scale) in const [
+      ('en', 411.0, 1.0),
+      ('de', 411.0, 1.0),
+      ('en', 360.0, 1.0),
+      ('en', 411.0, 1.2),
+      ('de', 800.0, 1.0),
+    ]) {
+      testWidgets('the times sit under the plot: $lang, ${width}pt, ${scale}x',
+          (t) async {
+        await pump(t, SleepData(day: '2026-12-15', night: night()),
+            width: width, scale: scale, lang: lang);
+        final frame = find.byType(ChartFrame).first;
+        final plot = t.getRect(find.descendant(
+            of: frame,
+            matching: find.byWidgetPredicate((w) =>
+                w is CustomPaint && w.painter is Hypnogram)));
+        Rect label(int ts) => t.getRect(
+            find.descendant(of: frame, matching: find.text(clockOfTs(ts))));
+        expect(label(bed).left, moreOrLessEquals(plot.left, epsilon: .6));
+        expect(label(up).right, moreOrLessEquals(plot.right, epsilon: .6));
+        final mid = find.descendant(
+            of: frame, matching: find.text(clockOfTs(bed + (up - bed) ~/ 2)));
+        if (mid.evaluate().isNotEmpty) {
+          expect(t.getRect(mid).center.dx,
+              moreOrLessEquals(plot.center.dx, epsilon: .6));
+        }
+        // The names really are beside it, or this would prove nothing.
+        expect(plot.left - t.getRect(frame).left, greaterThan(20));
+        // No time is cut off.
+        for (final ts in [bed, up]) {
+          final text = t.widget<Text>(
+              find.descendant(of: frame, matching: find.text(clockOfTs(ts))));
+          final tp = TextPainter(
+              text: TextSpan(text: text.data, style: text.style),
+              textScaler: TextScaler.linear(scale),
+              textDirection: TextDirection.ltr)
+            ..layout();
+          expect(tp.width, lessThanOrEqualTo(label(ts).width + .5));
+        }
+      });
+    }
+  });
+}

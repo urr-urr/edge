@@ -55,7 +55,19 @@ class _DayCheckInState extends State<DayCheckIn> {
   @override
   void initState() {
     super.initState();
+    journalFieldsRevision.addListener(_onFieldsChanged);
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    journalFieldsRevision.removeListener(_onFieldsChanged);
+    super.dispose();
+  }
+
+  /// A habit was added, retired or removed on another screen.
+  void _onFieldsChanged() {
+    if (mounted) unawaited(_load());
   }
 
   @override
@@ -81,10 +93,12 @@ class _DayCheckInState extends State<DayCheckIn> {
       setState(() {
         _values = {...values};
         // A habit is a custom field with a ceiling of one — the same rule the
-        // Wellness screen uses, so both list exactly the same habits.
+        // Wellness screen uses, so both list exactly the same habits. A
+        // retired one is gone from the day it was retired on; the days before
+        // still show it, so yesterday's tick can be filled in.
         _habits = [
           for (final s in specs)
-            if (s.custom && s.max == 1) s,
+            if (s.custom && s.max == 1 && s.askedOn(day)) s,
         ];
         _loading = false;
       });

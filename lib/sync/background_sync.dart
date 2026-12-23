@@ -42,6 +42,7 @@ import '../ecg/ecg_transport.dart';
 import '../notify/notification_center.dart';
 import '../notify/notification_event.dart';
 import '../state/alarm_schedule.dart';
+import '../state/alarm_skip.dart';
 import 'band_ownership.dart';
 import 'high_freq_wake_window.dart';
 import 'reset_gate.dart';
@@ -302,6 +303,10 @@ Future<void> rearmHeadlessAlarm(BleEngine engine, PairedDevice paired) async {
         engine: engine,
         schedule: schedule,
         currentArmedEpoch: persistedAlarmEpoch(prefs, remoteId),
+        // Fork: never this morning's alarm again once the user was woken
+        // early and seen up for it (state/alarm_skip.dart).
+        now: alarmArmFromSkipping(schedule, DateTime.now(),
+            prefs.getInt(AlarmSkip.kSkippedEpoch)),
       ),
       LocalDb.alarmSetConfirmedSince,
       remoteId: remoteId,

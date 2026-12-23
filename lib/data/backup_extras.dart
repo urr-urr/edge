@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../coach/coach_config.dart' show CoachConfig;
+import 'band_timers_backup.dart';
 
 const Map<String, String> kPrefsNotBackedUp = {
   'install_device_id': 'identifies this install; a restore must not clone it',
@@ -68,6 +69,10 @@ const Map<String, String> kPrefsNotBackedUp = {
       'which does not travel; connect again on the new phone',
   'plus_relay_morning_ms': 'when the last alarm went off; says nothing about '
       'the night this phone is in now',
+  'plus_wake_awake_epoch': 'names one alarm armed on the old band that the '
+      'wearer was already up for; the restored schedule arms its own',
+  'plus_alarm_skip_epoch': 'names one alarm on the old band that was passed '
+      'over after an early wake; the restored schedule arms its own',
   'hue_room': 'names a room on the bridge linked to this phone; link the '
       'bridge again on the new phone',
   'integration_weather_on': 'needs location access granted on this phone; '
@@ -215,6 +220,8 @@ const Map<String, String> kPrefTypes = {
   'plus_relay_dnd_exceptions': 'bool',
   'plus_relay_night_quiet': 'bool',
   'plus_relay_until_min': 'int',
+  'plus_smart_wake_need': 'bool',
+  'plus_smart_wake_skip': 'bool',
   'plus_steps_wake_day': 'bool',
   'plus_sync_interval_min': 'int',
   'plus_sync_night_pause': 'bool',
@@ -222,6 +229,7 @@ const Map<String, String> kPrefTypes = {
   'plus_sync_pause_from_min': 'int',
   'plus_sync_pause_lead_min': 'int',
   'plus_sync_pause_until_min': 'int',
+  'plus_timer_quick_strength': 'string',
   'plus_wake_backup_min': 'int',
   'plus_wake_guard': 'bool',
   'plus_wake_hold_s': 'int',
@@ -335,6 +343,7 @@ Future<void> writeBackupPrefs(String path) async {
       if (server is String && server.isNotEmpty && server != CoachConfig.defaultBaseUrl) {
         await tx.insert('backup_secrets', {'key': 'coach_base_url'});
       }
+      await writeBandRoutines(tx); // Fork: kept natively, not in [prefs].
     });
   } finally {
     await copy.close();
@@ -388,6 +397,8 @@ Future<ImportSummary> restoreBackupPrefs(String path, Map<String, int> counts, {
   try {
     final written = progress?.keysWritten ?? <String>{};
     final refused = progress?.refusedPrefs ?? <String>[];
+    // Fork: before the settings, which can stop the restore part-way.
+    await restoreBandRoutines(src, written: written, refused: refused);
     if (await _hasTable(src, 'backup_prefs')) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();

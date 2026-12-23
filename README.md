@@ -51,6 +51,10 @@ not supported by the OpenStrap project. Please report problems with Edge+ here, 
 - **What leads to what.** For each habit, tag, dose, medication, steps and workouts: how resting
   heart rate, HRV, recovery and sleep differed in the night after, and mood, energy and more on
   the same day and the day after — days with it vs without, corrected for the many comparisons.
+- **Retire a habit.** Done with one? It is no longer asked for, keeps its name and its days, and
+  can be brought back any time.
+- **The recommended strain on the day's curve.** The range the plan aims for, drawn behind the
+  curve of that day, past days included.
 - **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
   with gaps filled from Health Connect.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.

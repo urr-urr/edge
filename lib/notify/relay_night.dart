@@ -52,8 +52,13 @@ class RelayNight {
   }
 
   /// True while the relay must stay quiet.
-  static bool quietNow([DateTime? now]) {
-    if (!enabled) return false;
+  static bool quietNow([DateTime? now]) => enabled && nightNow(now);
+
+  /// True from the start of the night until its morning — the window
+  /// [quietNow] uses, whatever the relay's own switch says. A buzz that may go
+  /// through Do Not Disturb by day (medication reminders, the user's choice of
+  /// 11.12.2026) asks this: it must still never wake the person up.
+  static bool nightNow([DateTime? now]) {
     final t = now ?? DateTime.now();
     DateTime? alarm;
     try {

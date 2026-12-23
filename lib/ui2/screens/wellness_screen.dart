@@ -29,6 +29,7 @@ import '../../data/day_label.dart';
 import '../../data/journal_fields.dart';
 import '../../data/med_store.dart';
 import '../../l10n/app_localizations.dart';
+import '../../l10n/date_text.dart' show displayDay;
 import '../../models/metric.dart' show whyFromNote;
 import '../../state/app_state.dart';
 import '../../state/vitals_only.dart';
@@ -181,6 +182,10 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   /// Fork: the last day of the habit strip's window as last read.
   String? _windowEnd;
   List<JournalFieldSpec> _habits = const [];
+
+  /// Fork: habits no longer asked for, and on how many days each was done.
+  List<JournalFieldSpec> _retired = const [];
+  Map<String, int> _retiredDays = const {};
   List<JournalFieldSpec> _fields = const [];
   Map<String, Map<String, JournalMetricValue>> _habitHistory = const {};
   List<Map<String, dynamic>> _breathing = const [];
@@ -298,6 +303,13 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       final windowEnd = todayLabel();
       final since = dayLabelBefore(windowEnd, _habitDays - 1) ?? windowEnd;
       final history = await LocalDb.journalMetricsByDay(sinceDaysEpoch: since);
+      // Fork: retired habits, listed apart with what they came to.
+      final retired = [
+        for (final s in specs)
+          if (s.custom && s.max == 1 && s.retiredOn != null) s,
+      ];
+      final retiredDays =
+          await LocalDb.journalFieldDoneDays([for (final s in retired) s.key]);
 
       if (!stillNewest(#wellness, t)) return;
       setState(() {
@@ -317,9 +329,11 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         // there is no habit table.
         _habits = [
           for (final s in specs)
-            if (s.custom && s.max == 1) s,
+            if (s.custom && s.max == 1 && s.retiredOn == null) s,
         ];
-        _fields = specs;
+        _retired = retired;
+        _retiredDays = retiredDays;
+        _fields = [for (final s in specs) if (s.askedOn(day)) s];
         _habitHistory = habitWindow(history, since, windowEnd);
         _loading = false;
         _failed = false;
@@ -894,18 +908,17 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                           ),
                         ),
                       ),
-                      // A habit you typed had no way out short of "Delete
-                      // everything": the delete path existed end to end and
-                      // nothing reached it.
+                      // Fork: one way out, two answers. Upstream's bin only
+                      // removes, which also takes the habit's name out of every
+                      // evaluation; done with a habit usually means retire.
                       Pressable(
-                        semanticLabel:
-                            l?.wellnessRemoveHabitSemantic(h.label) ??
-                                'Remove ${h.label}',
-                        onTap: () => _confirmRemoveHabit(h),
+                        semanticLabel: tr(c, 'Retire or remove ${h.label}',
+                            '${h.label} beenden oder entfernen'),
+                        onTap: () => _retireOrRemoveHabit(h),
                         child: Padding(
                           padding: const EdgeInsets.only(right: S.x3),
                           child: Icon(
-                            LucideIcons.trash2,
+                            LucideIcons.archive,
                             size: 18,
                             color: p.ink3,
                           ),
@@ -980,8 +993,122 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
             MaterialPageRoute<void>(builder: (_) => const JournalFindings()),
           ),
         ),
+        // Fork: what you are done with, last because it asks nothing of you.
+        if (_retired.isNotEmpty)
+          Section(
+            tr(c, 'Retired habits', 'Beendete Habits'),
+            Surface(
+              pad: const EdgeInsets.symmetric(
+                  horizontal: S.x4, vertical: S.x1),
+              child: Column(
+                children: [
+                  for (var i = 0; i < _retired.length; i++) ...[
+                    if (i > 0) Divider(color: p.line, height: 1),
+                    _RetiredHabitRow(
+                      habit: _retired[i],
+                      days: _retiredDays[_retired[i].key] ?? 0,
+                      onBack: () => _setHabitRetired(_retired[i], false),
+                      onRemove: () => _confirmRemoveHabit(_retired[i]),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
       ],
     );
+  }
+
+  /// Fork: done with a habit. Retire keeps it (name, history, its place in
+  /// "What leads to what") and stops asking; remove is upstream's delete.
+  Future<void> _retireOrRemoveHabit(JournalFieldSpec h) async {
+    final retire = await showModalBottomSheet<bool>(
+      context: context,
+      sheetAnimationStyle: sheetMotion(context),
+      backgroundColor: P.of(context).card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(R.xxl)),
+      ),
+      isScrollControlled: true,
+      builder: (s) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(S.x5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                  tr(s, 'Done with “${h.label}”?',
+                      'Fertig mit „${h.label}“?'),
+                  style: F.head.copyWith(color: P.of(s).ink)),
+              const SizedBox(height: S.x2),
+              Text(
+                tr(
+                  s,
+                  'Retire it and it is no longer asked for, starting today. '
+                      'The days you did it stay, it still counts in “What '
+                      'leads to what” up to today, and you can bring it back '
+                      'any time.',
+                  'Wenn du es beendest, wird ab heute nicht mehr danach '
+                      'gefragt. Die Tage, an denen du es gemacht hast, '
+                      'bleiben, es zählt bis heute weiter in „Was bewirkt '
+                      'was?“, und du kannst es jederzeit zurückholen.',
+                ),
+                style: F.cap.copyWith(color: P.of(s).ink2, height: 1.5),
+              ),
+              const SizedBox(height: S.x5),
+              BigButton(
+                tr(s, 'Retire', 'Beenden'),
+                icon: LucideIcons.archive,
+                color: C.domMind,
+                onTap: () => Navigator.of(s).pop(true),
+              ),
+              const SizedBox(height: S.x3),
+              BigButton(
+                tr(s, 'Remove instead', 'Stattdessen entfernen'),
+                icon: LucideIcons.trash2,
+                color: C.red,
+                soft: true,
+                onTap: () => Navigator.of(s).pop(false),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (retire == null || !mounted) return;
+    if (retire) {
+      await _setHabitRetired(h, true);
+    } else {
+      await _confirmRemoveHabit(h);
+    }
+  }
+
+  /// Fork: retire a habit as of the log day, or ask for it again. The log day,
+  /// like the ticks: at 01:00 the day still being lived is yesterday's date.
+  Future<void> _setHabitRetired(JournalFieldSpec h, bool retired) async {
+    final repo = context.read<AppState>().repo;
+    if (repo == null) return;
+    await repo.setJournalFieldRetired(h.key, retired: retired, day: _logDate);
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(retired
+            ? tr(context, '“${h.label}” is retired.',
+                '„${h.label}“ ist beendet.')
+            : tr(context, '“${h.label}” is back.',
+                '„${h.label}“ ist wieder da.')),
+        action: !retired
+            ? null
+            : SnackBarAction(
+                label: tr(context, 'Undo', 'Rückgängig'),
+                onPressed: () {
+                  if (mounted) _setHabitRetired(h, false);
+                },
+              ),
+      ));
   }
 
   /// Fork: the door to "what leads to what" (habit, medication, steps … →
@@ -1010,8 +1137,15 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       context,
       title: l?.wellnessRemoveHabitConfirmTitle(h.label) ??
           'Remove ${h.label}?',
-      body: l?.wellnessRemoveHabitConfirmBody ??
-          'It stops being asked. The days you already recorded stay.',
+      // Fork: says what sets it apart from retiring, which is what "it stops
+      // being asked, the days stay" now describes.
+      body: tr(
+        context,
+        'It disappears from your habits and from “What leads to what”. The '
+            'days you recorded stay in your data, without its name.',
+        'Es verschwindet aus deinen Habits und aus „Was bewirkt was?“. Die '
+            'eingetragenen Tage bleiben in deinen Daten, nur ohne Namen.',
+      ),
     );
     if (!ok || !mounted) return;
     final repo = context.read<AppState>().repo;
@@ -1056,6 +1190,13 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         ),
       );
     } on StateError catch (_) {
+      // Fork: the name of a retired habit. Adding it again means wanting it
+      // back, with the days it already has.
+      for (final was in _retired) {
+        if (was.key != customJournalFieldKey(name)) continue;
+        if (mounted) await _setHabitRetired(was, false);
+        return;
+      }
       // putJournalFieldDef is create-only now — a duplicate lands here
       // instead of silently rewriting the first one's definition.
       if (mounted) {
@@ -1394,39 +1535,59 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     await _wrote();
   }
 
-  Future<String?> _askName(BuildContext c, String title, String hint) {
-    final ctrl = TextEditingController();
-    return showDialog<String>(
-      context: c,
-      builder: (d) {
-        final l = AppLocalizations.of(d);
-        return AlertDialog(
-          backgroundColor: P.of(d).card,
-          title: Text(title, style: F.head.copyWith(color: P.of(d).ink)),
-          content: OsTextField(
-            controller: ctrl,
-            label: l?.wellnessNameLabel ?? 'Name',
-            hint: hint,
+  Future<String?> _askName(BuildContext c, String title, String hint) =>
+      showDialog<String>(
+          context: c, builder: (_) => _NameDialog(title: title, hint: hint));
+}
+
+/// Asks for one name. A widget of its own so the controller lives as long as
+/// the field: disposed by the caller the moment the dialog was popped, it was
+/// gone while the field was still on screen fading out.
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.title, required this.hint});
+  final String title, hint;
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext d) {
+    final l = AppLocalizations.of(d);
+    return AlertDialog(
+      backgroundColor: P.of(d).card,
+      title: Text(widget.title, style: F.head.copyWith(color: P.of(d).ink)),
+      content: OsTextField(
+        controller: _ctrl,
+        label: l?.wellnessNameLabel ?? 'Name',
+        hint: widget.hint,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(d).pop(),
+          child: Text(
+            l?.actionCancel ?? 'Cancel',
+            style: F.body.copyWith(color: P.of(d).ink2),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(d).pop(),
-              child: Text(
-                l?.actionCancel ?? 'Cancel',
-                style: F.body.copyWith(color: P.of(d).ink2),
-              ),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(d).pop(ctrl.text.trim()),
-              child: Text(
-                l?.wellnessAdd ?? 'Add',
-                style: F.body.copyWith(color: P.of(d).on(C.domMind)),
-              ),
-            ),
-          ],
-        );
-      },
-    ).whenComplete(ctrl.dispose);
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(d).pop(_ctrl.text.trim()),
+          child: Text(
+            l?.wellnessAdd ?? 'Add',
+            style: F.body.copyWith(color: P.of(d).on(C.domMind)),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -1836,6 +1997,77 @@ class _Check extends StatelessWidget {
           : (l?.wellnessMarkDone ?? 'Mark done'),
       onTap: onTap,
       child: box,
+    );
+  }
+}
+
+/// Fork: a habit that is no longer asked for — what it came to, since when it
+/// rests, and the way back.
+class _RetiredHabitRow extends StatelessWidget {
+  const _RetiredHabitRow({
+    required this.habit,
+    required this.days,
+    required this.onBack,
+    required this.onRemove,
+  });
+
+  final JournalFieldSpec habit;
+
+  /// How many days it was done on, over its whole history.
+  final int days;
+  final VoidCallback onBack, onRemove;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    final since = displayDay(habit.retiredOn, l);
+    final text = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(habit.label, style: F.body.copyWith(color: p.ink)),
+        Text(
+          tr(
+            c,
+            '${days == 1 ? '1 day' : '$days days'} done · retired $since',
+            '${days == 1 ? '1 Tag' : '$days Tage'} gemacht · '
+                'beendet am $since',
+          ),
+          style: F.cap.copyWith(color: p.ink3),
+        ),
+      ],
+    );
+    final actions = [
+      Pressable(
+        semanticLabel:
+            tr(c, 'Bring back ${habit.label}', '${habit.label} zurückholen'),
+        onTap: onBack,
+        child: Text(
+          tr(c, 'Bring back', 'Zurückholen'),
+          style:
+              F.cap.copyWith(color: p.on(C.blue), fontWeight: FontWeight.w600),
+        ),
+      ),
+      Pressable(
+        semanticLabel: l?.wellnessRemoveHabitSemantic(habit.label) ??
+            'Remove ${habit.label}',
+        onTap: onRemove,
+        child: Icon(LucideIcons.trash2, size: 18, color: p.ink3),
+      ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: S.x2),
+      child: bigText(c)
+          // Large text: the actions drop under the name instead of squeezing it.
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [text, Wrap(spacing: S.x2, children: actions)],
+            )
+          : Row(children: [
+              Expanded(child: text),
+              const SizedBox(width: S.x2),
+              ...actions,
+            ]),
     );
   }
 }

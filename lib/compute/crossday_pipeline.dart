@@ -1106,6 +1106,29 @@ List<double> _denseDailyTrimp(List<String> dates, List<double?> trimps,
   return out;
 }
 
+/// Fork: the strain target as of [day], for the day-strain chart.
+///
+/// [buildCrossDayBundle] only keeps the newest day's. A past day's comes out of
+/// the same three steps over the same kind of trailing rows: that day's own
+/// recovery against the load up to and including it. [dates]/[trimps] are
+/// parallel, oldest first, and end at [day]. Absent without a recovery value,
+/// as the plan's is.
+ana.Metric<ana.StrainTarget> strainTargetAsOf(
+  String day, {
+  required double? readiness,
+  required List<String> dates,
+  required List<double?> trimps,
+}) {
+  final load =
+      ana.ctlAtlTsb(_denseDailyTrimp(dates, trimps, asOfDay: day)).value;
+  return ana.strainTarget(
+    recovery0to100: readiness,
+    ctl: load?.ctl,
+    atl: load?.atl,
+    tsb: load?.tsb,
+  );
+}
+
 /// Absolute value of each present element (used to orient skin-temp by |z|).
 List<double?> _absList(List<double?> xs) => [for (final v in xs) v?.abs()];
 

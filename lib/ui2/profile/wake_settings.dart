@@ -8,7 +8,9 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../notify/notification_service.dart';
+import '../../state/alarm_skip.dart';
 import '../../state/app_state.dart';
+import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/prefs.dart';
 import '../../state/smart_wake_need.dart';
 import '../../state/wake_guard.dart';
@@ -218,7 +220,38 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
               },
             ),
           ),
+          // Needs the wake guard: it is what sees you up.
+          if (on)
+            SetRow(
+              LucideIcons.alarmClockOff,
+              C.green,
+              tr(c, 'No second alarm once you are up',
+                  'Kein zweites Wecken, wenn du wach bist'),
+              sub: tr(
+                c,
+                'When smart wake woke you early and your pulse (or Stop) '
+                    'shows you are up before the set time, the band does not '
+                    'buzz again at that time. The next alarm stays set.',
+                'Hat Smart Wake dich früher geweckt und zeigt dein Puls (oder '
+                    '„Stopp“) vor der eingestellten Zeit, dass du wach bist, '
+                    'vibriert das Band zu dieser Zeit nicht noch einmal. Der '
+                    'nächste Wecker bleibt gestellt.',
+              ),
+              chevron: false,
+              trailing: Switch(
+                value: AlarmSkip.enabled,
+                onChanged: (v) {
+                  Prefs.setBool(AlarmSkip.kEnabled, v);
+                  setState(() {});
+                },
+              ),
+            ),
         ]),
+        if (_skipStatus(c) case final s?)
+          Padding(
+            padding: const EdgeInsets.only(top: S.x2),
+            child: Text(s, style: F.cap.copyWith(color: p.ink3)),
+          ),
         ValueListenableBuilder<SmartWakeNeedCheck?>(
           valueListenable: SmartWakeNeed.last,
           builder: (c, last, _) {
@@ -232,6 +265,17 @@ class _WakeGuardSettingsState extends State<WakeGuardSettings> {
         ),
       ],
     );
+  }
+
+  /// The alarm passed over after an early wake, while that is recent.
+  String? _skipStatus(BuildContext c) {
+    final e = AlarmSkip.skippedEpoch;
+    if (e == null) return null;
+    final at = DateTime.fromMillisecondsSinceEpoch(e * 1000);
+    if (DateTime.now().difference(at) > const Duration(hours: 16)) return null;
+    final hm = formatClockOf(at);
+    return tr(c, 'Skipped: the alarm at $hm — you were already up.',
+        'Ausgelassen: der Wecker um $hm – du warst schon wach.');
   }
 
   /// The last live decision, when it was made in the last 12 hours.

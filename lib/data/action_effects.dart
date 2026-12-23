@@ -48,6 +48,7 @@ class EffectAction {
     required this.withoutDays,
     this.threshold,
     this.unit = '',
+    this.retired = false,
   });
 
   final String id;
@@ -64,6 +65,9 @@ class EffectAction {
   final double? threshold;
   final String unit;
 
+  /// A habit the user has retired: its days end there.
+  final bool retired;
+
   EffectAction since(String from) => EffectAction(
         id: id,
         kind: kind,
@@ -74,6 +78,7 @@ class EffectAction {
         },
         threshold: threshold,
         unit: unit,
+        retired: retired,
       );
 }
 
@@ -422,6 +427,7 @@ EffectAction? presenceAction({
   required String label,
   required Set<String> done,
   required Set<String> tracked,
+  bool retired = false,
 }) {
   if (done.isEmpty) return null;
   final first = done.reduce((a, b) => a.compareTo(b) <= 0 ? a : b);
@@ -430,7 +436,12 @@ EffectAction? presenceAction({
       if (d.compareTo(first) >= 0 && !done.contains(d)) d,
   };
   return EffectAction(
-      id: id, kind: kind, label: label, withDays: done, withoutDays: without);
+      id: id,
+      kind: kind,
+      label: label,
+      withDays: done,
+      withoutDays: without,
+      retired: retired);
 }
 
 /// Every day label from [from] to [to], both included.
@@ -460,8 +471,13 @@ class ActionEffectsData {
   List<ActionEffects> table(int days, {DateTime? now}) {
     final t = now ?? DateTime.now();
     final from = dayLabelOf(DateTime(t.year, t.month, t.day - (days - 1)));
-    return computeActionEffects(
-        [for (final a in actions) a.since(from)], outcomes);
+    return computeActionEffects([
+      for (final a in actions)
+        // A habit retired before this range has nothing to say about it.
+        if (a.since(from) case final s
+            when s.withDays.isNotEmpty || s.withoutDays.isNotEmpty)
+          s,
+    ], outcomes);
   }
 
   static const metricOutcomes = <EffectOutcome>[
@@ -561,13 +577,19 @@ class ActionEffectsData {
         if (done.isEmpty) continue;
         // Not ticked = not done, as the habit's own "x of 14 days" counts
         // it: every day from the first tick to yesterday (today is not over).
+        // While it was retired nobody asked, so those days say nothing.
         final first = done.reduce((a, b) => a.compareTo(b) <= 0 ? a : b);
         final a = presenceAction(
           id: 'habit:$key',
           kind: EffectActionKind.habit,
           label: spec.label,
           done: done,
-          tracked: daysBetween(first, dayLabelBefore(today, 1) ?? today),
+          tracked: {
+            for (final d
+                in daysBetween(first, dayLabelBefore(today, 1) ?? today))
+              if (spec.askedOn(d)) d,
+          },
+          retired: spec.retiredOn != null,
         );
         if (a != null) actions.add(a);
         continue;

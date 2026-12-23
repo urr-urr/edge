@@ -175,9 +175,10 @@ class _ActionEffectsScreenState extends State<ActionEffectsScreen> {
 
 String _counts(BuildContext c, EffectAction a) {
   final w = a.withDays.length, wo = a.withoutDays.length;
-  return a.threshold != null
+  final n = a.threshold != null
       ? tr(c, '$w days above · $wo below', '$w Tage darüber · $wo darunter')
       : tr(c, '$w days with · $wo without', '$w Tage mit · $wo ohne');
+  return a.retired ? '$n · ${tr(c, 'retired', 'beendet')}' : n;
 }
 
 class _ActionCard extends StatelessWidget {

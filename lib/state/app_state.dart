@@ -105,6 +105,7 @@ import 'back_to_sleep.dart';
 import 'workout_controller.dart';
 import 'smart_wake.dart';
 import 'smart_wake_need.dart';
+import 'alarm_skip.dart';
 import 'band_timers.dart';
 import 'wake_guard.dart';
 import 'live_sleep_policy.dart';
@@ -399,7 +400,42 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     },
     log: _log,
+    onAwakeFor: (epoch) => unawaited(_skipAlarmAfterEarlyWake(epoch)),
   );
+
+  /// Fork: smart wake woke the user before the set time and the wake guard
+  /// has now seen them up, so the band's own alarm at that time would only
+  /// buzz someone who is already up. The band is re-armed with the next
+  /// occurrence; the skip is remembered for every later re-arm (see
+  /// alarm_skip.dart). Offline, the next connect applies it.
+  Future<void> _skipAlarmAfterEarlyWake(int epoch) async {
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (!alarmSkipAllowed(
+      enabled: AlarmSkip.enabled,
+      epochSec: epoch,
+      armedEpochSec: alarmEpoch,
+      earlyBuzzEpochSec: _smartWakeFiredForEpoch,
+      nowSec: nowSec,
+    )) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(AlarmSkip.kSkippedEpoch, epoch);
+    } catch (e) {
+      _log('[smart-wake] could not note the skipped alarm: $e');
+      return;
+    }
+    _log('[smart-wake] up before the set time — the band alarm for $epoch '
+        'is skipped');
+    notifyListeners();
+    if (!isConnected) return;
+    final ok = await _armNextAlarmOccurrence();
+    _log(ok
+        ? '[smart-wake] band re-armed past the skipped alarm'
+        : '[smart-wake] re-arm past the skipped alarm failed — the next '
+            'connect tries again');
+  }
 
   /// Whether the wake guard is running right now (alarm screen shows it).
   bool get wakeGuardActive => _wakeGuard.active;
@@ -529,9 +565,20 @@ class AppState extends ChangeNotifier {
   /// which is where the med schedule is already read for the OS slots — one
   /// read feeds both surfaces, so they cannot drift apart.
   late final MedBuzzer _medBuzzer = MedBuzzer(
-    buzz: () => engine.buzz(),
+    buzz: _medBuzz,
     isConnected: () => engine.isConnected,
   );
+
+  /// Fork: a dose reminder's buzz. Unlike the water and move reminders it
+  /// goes through Do Not Disturb — fine by the user (11.12.2026) "as long as
+  /// you are not asleep" — so it is held back for the night instead: from
+  /// bedtime (the "Going to bed" tile or the night's clock time) until the
+  /// alarm or the wake-up entered in the night log. The dose notification on
+  /// the phone is not touched.
+  Future<void> _medBuzz() async {
+    if (RelayNight.nightNow()) return;
+    await engine.buzz();
+  }
 
   /// Tasker integration bridge — listens for Android broadcast intents from
   /// Tasker and buzzes the strap. Wired in the constructor.
@@ -6695,7 +6742,13 @@ class AppState extends ChangeNotifier {
         engine: engine,
         schedule: _schedule,
         currentArmedEpoch: _savedAlarm ?? device.alarmEpoch,
-        now: alarmRearmFrom(DateTime.now(), firedEpoch),
+        // Fork: past an occurrence the user was already woken for and seen
+        // up for (smart wake + wake guard), see alarm_skip.dart.
+        now: alarmArmFromSkipping(
+          _schedule,
+          alarmRearmFrom(DateTime.now(), firedEpoch),
+          prefs.getInt(AlarmSkip.kSkippedEpoch),
+        ),
       );
       if (result.disabled) {
         // Every weekday got disabled since the last arm — the strap doesn't

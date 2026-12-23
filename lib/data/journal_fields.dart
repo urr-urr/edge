@@ -11,6 +11,7 @@
 // from the database, so a custom field behaves exactly like a built-in one
 // everywhere downstream.
 
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -60,6 +61,59 @@ class JournalMetricValue {
   String toString() => 'JournalMetricValue($value, at: $atMinuteOfDay)';
 }
 
+/// Fork: bumped when a field of the user's own is added, retired, brought back
+/// or removed, so the check-in on Today (kept alive behind the other tabs)
+/// re-reads its habits instead of asking for one that is gone.
+final ValueNotifier<int> journalFieldsRevision = ValueNotifier<int>(0);
+
+/// Fork: one stretch a habit was retired, `[from, back)` as day labels. [back]
+/// is null while it still is.
+typedef RetiredSpan = (String from, String? back);
+
+/// Fork: [spans] with the habit retired as of [day].
+List<RetiredSpan> retiredFrom(List<RetiredSpan> spans, String day) {
+  if (spans.isEmpty) return [(day, null)];
+  final (from, back) = spans.last;
+  if (back == null) return spans;
+  // Retired again the day it came back: one stretch, not two.
+  if (back.compareTo(day) >= 0) {
+    return [...spans.sublist(0, spans.length - 1), (from, null)];
+  }
+  return [...spans, (day, null)];
+}
+
+/// Fork: [spans] with the habit asked for again from [day] on.
+List<RetiredSpan> broughtBackOn(List<RetiredSpan> spans, String day) {
+  if (spans.isEmpty || spans.last.$2 != null) return spans;
+  final from = spans.last.$1;
+  final before = spans.sublist(0, spans.length - 1);
+  // Undone the day it was retired: then it never was.
+  return day.compareTo(from) <= 0 ? before : [...before, (from, day)];
+}
+
+/// Fork: the spans stored in `journal_field_def.retired_json`. Anything
+/// unreadable is "never retired": a habit that is still asked for can be
+/// retired again, one that vanished could not be found.
+List<RetiredSpan> retiredSpansOf(Object? json) {
+  if (json is! String || json.isEmpty) return const [];
+  try {
+    final v = jsonDecode(json);
+    return [
+      if (v is List)
+        for (final e in v)
+          if (e is List && e.length == 2 && e[0] is String)
+            (e[0] as String, e[1] is String ? e[1] as String : null),
+    ];
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Fork: the inverse of [retiredSpansOf]; null for a habit never retired.
+String? retiredSpansJson(List<RetiredSpan> spans) => spans.isEmpty
+    ? null
+    : jsonEncode([for (final (from, back) in spans) [from, back]]);
+
 @immutable
 class JournalFieldSpec {
   const JournalFieldSpec({
@@ -71,6 +125,7 @@ class JournalFieldSpec {
     required this.step,
     this.hasTime = false,
     this.custom = false,
+    this.retired = const [],
   });
 
   /// Stored `field` value. Lowercase and stable — renaming one orphans its
@@ -95,6 +150,23 @@ class JournalFieldSpec {
 
   /// User-invented rather than built in.
   final bool custom;
+
+  /// Fork: when the user retired it (and brought it back), oldest first. A
+  /// retired habit keeps its name and history and is no longer asked for.
+  final List<RetiredSpan> retired;
+
+  /// Fork: the day it was retired on, while it still is.
+  String? get retiredOn =>
+      retired.isEmpty || retired.last.$2 != null ? null : retired.last.$1;
+
+  /// Fork: whether [day] asks for it. From the day it was retired on it does
+  /// not; the days before still do, so yesterday's tick can be filled in after
+  /// retiring it today.
+  bool askedOn(String day) => !retired.any((r) {
+        final (from, back) = r;
+        return day.compareTo(from) >= 0 &&
+            (back == null || day.compareTo(back) < 0);
+      });
 
   bool get isRating => kind == JournalFieldKind.rating;
 

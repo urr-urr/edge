@@ -368,6 +368,8 @@ class _JournalComposeState extends State<JournalCompose> {
                                 for (final s in _specs.where(
                                   (s) =>
                                       s.key != 'mood' &&
+                                      // Fork: a retired habit is not asked for.
+                                      s.askedOn(_date) &&
                                       (_intakeDay == _date ||
                                           !_intakeKeys.contains(s.key)),
                                 ))

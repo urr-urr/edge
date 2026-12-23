@@ -9032,6 +9032,10 @@ class DerivationEngine {
   static const Duration _crossDayTimeout = Duration(seconds: 30);
   static const int _crossDayWindow = 90;
 
+  /// Fork: how many derived days the cross-day pass looks back over, for a
+  /// reader that has to repeat one of its steps on a past day.
+  static int get crossDayWindow => _crossDayWindow;
+
   /// Whether a persisted `crossday_input` artifact may be reused AS-IS today.
   ///
   /// Pure, so it is unit-testable without a database.

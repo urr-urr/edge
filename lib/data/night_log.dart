@@ -15,12 +15,13 @@
 //     into sleep: the user does not notice a short awakening, the band might.
 //
 // One row per night, keyed by the day the night ENDS on (the day_result's
-// day). Stored in its own table, created on first use.
+// day). Stored in its own table, which every backup carries and a restore
+// merges night by night, the newer entry winning.
 
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:sqflite/sqflite.dart' show Database;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../compute/derive_prepare.dart' show SleepSessionCandidate;
 import 'day_label.dart';
@@ -65,6 +66,11 @@ class NightRecord {
 
   /// When the user says the sleep was over, whichever of the two they gave.
   int? get saidAwake => awake ?? up;
+
+  /// When the user says they fell asleep, from a night they saved themselves.
+  /// "In bed" is not it, and a record that only holds tile taps says nothing
+  /// about it.
+  int? get saidAsleep => edited ? asleep : null;
 
   /// The end of the night's window: got up, or at least awake for good.
   int? get nightEnd => up ?? awake;
@@ -160,30 +166,38 @@ Future<int?> userWakeFor(String day) async {
 /// morning. 18:00 belongs to tomorrow's night, 03:00 to today's.
 String nightDayOf(DateTime t) => dayLabelOf(t.add(const Duration(hours: 12)));
 
+/// Run by [LocalDb] on every open, not on first use: a restore on a new phone
+/// and the rebuild of a damaged database only fill tables that are there.
+///
+/// `updated_at` is when the user saved the night, and 0 for a night that only
+/// holds tile taps: a restore keeps the newer entry, and taps are none. The
+/// tile also keeps its taps through "Delete everything" and the next start
+/// writes them back here, so stamped with that moment they would beat every
+/// night in the backup imported afterwards.
+Future<void> createNightLogTable(DatabaseExecutor db) async {
+  await db.execute('CREATE TABLE IF NOT EXISTS ${NightLog.table} ('
+      'day_id TEXT PRIMARY KEY, json TEXT NOT NULL, '
+      'updated_at INTEGER NOT NULL)');
+  try {
+    // Versions up to plus.15 stamped taps like an entry.
+    await db.execute('UPDATE ${NightLog.table} SET updated_at = 0 '
+        "WHERE updated_at <> 0 AND json LIKE '%\"edited\":false%'");
+  } catch (e) {
+    // Not worth a failed open, which would set the database aside.
+    debugPrint('[night_log] taps not restamped: $e');
+  }
+}
+
 class NightLog {
   NightLog._();
 
   static const String table = 'plus_night_log';
-  /// The database the table is known to be in. Not a plain flag: a restore or
-  /// "Delete everything" swaps the file under a running app, and the new one
-  /// does not have the table.
-  static Database? _ensuredIn;
 
-  static Future<void> _ensure() async {
-    final db = await LocalDb.instance;
-    if (identical(_ensuredIn, db)) return;
-    await db.execute('CREATE TABLE IF NOT EXISTS $table ('
-        'day_id TEXT PRIMARY KEY, json TEXT NOT NULL, '
-        'updated_at INTEGER NOT NULL)');
-    _ensuredIn = db;
-  }
-
-  /// Bumped on every write so screens re-read.
+  /// Bumped on every write, a restore's included, so screens re-read.
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   static Future<NightRecord?> forDay(String day) async {
     try {
-      await _ensure();
       final db = await LocalDb.instance;
       final rows = await db.query(table,
           columns: ['json'], where: 'day_id = ?', whereArgs: [day], limit: 1);
@@ -198,8 +212,33 @@ class NightLog {
     }
   }
 
+  /// The "fell asleep" times the user entered for [days], epoch seconds by
+  /// day. A night without one is simply missing from the answer.
+  static Future<Map<String, int>> asleepOn(Iterable<String> days) async {
+    final ids = days.toSet().toList();
+    if (ids.isEmpty) return const {};
+    final out = <String, int>{};
+    try {
+      final db = await LocalDb.instance;
+      // The caller's window is weeks, not years, so one IN list holds it.
+      final rows = await db.query(table,
+          columns: ['day_id', 'json'],
+          where: 'day_id IN (${List.filled(ids.length, '?').join(',')})',
+          whereArgs: ids);
+      for (final r in rows) {
+        final raw = r['json'];
+        final m = raw is String ? jsonDecode(raw) : null;
+        if (m is! Map) continue;
+        final at = NightRecord.fromJson(m.cast<String, Object?>()).saidAsleep;
+        if (at != null) out[r['day_id'] as String] = at;
+      }
+    } catch (e) {
+      debugPrint('[night_log] asleep of ${ids.length} nights: $e');
+    }
+    return out;
+  }
+
   static Future<void> save(String day, NightRecord r) async {
-    await _ensure();
     final db = await LocalDb.instance;
     if (r.isEmpty) {
       await db.delete(table, where: 'day_id = ?', whereArgs: [day]);
@@ -207,7 +246,11 @@ class NightLog {
       await db.rawInsert(
         'INSERT OR REPLACE INTO $table (day_id, json, updated_at) '
         'VALUES (?, ?, ?)',
-        [day, jsonEncode(r.toJson()), DateTime.now().millisecondsSinceEpoch],
+        [
+          day,
+          jsonEncode(r.toJson()),
+          r.edited ? DateTime.now().millisecondsSinceEpoch : 0,
+        ],
       );
     }
     revision.value++;
@@ -216,14 +259,24 @@ class NightLog {
   static Future<void> delete(String day) => save(day, NightRecord.empty);
 }
 
+/// How long an "awake" on the "Awake in the night" tile stays open. The tile
+/// itself (NightWakeTileService.STALE_MS) treats an older one as over — you
+/// fell asleep or got up and never tapped back — and records the next tap as
+/// a NEW awakening.
+const int kNightWakeTileStaleSec = 4 * 3600;
+
 /// Pair live tile marks into wake spans: each "awake" opens a span, the next
-/// "asleep again" closes it. An open span at the end runs to [openEnd] when
-/// given (the night's end), else it is left out.
+/// "asleep again" closes it. An "awake" left open for [kNightWakeTileStaleSec]
+/// is dropped, as the tile drops it: its end is unknown, and closing it with a
+/// later awakening's "asleep again" would count the hours slept in between as
+/// awake. An open span at the end runs to [openEnd] when given (the night's
+/// end), else it is left out.
 List<WakeSpan> pairTileMarks(List<(int ts, bool awake)> marks, {int? openEnd}) {
   final sorted = [...marks]..sort((a, b) => a.$1.compareTo(b.$1));
   final out = <WakeSpan>[];
   int? open;
   for (final m in sorted) {
+    if (open != null && m.$1 - open >= kNightWakeTileStaleSec) open = null;
     if (m.$2) {
       open ??= m.$1;
     } else if (open != null) {
@@ -236,6 +289,20 @@ List<WakeSpan> pairTileMarks(List<(int ts, bool awake)> marks, {int? openEnd}) {
 }
 
 const Set<String> _sleepLabels = {'light', 'deep', 'rem', 'nrem'};
+
+/// The first moment of a stored hypnogram (`{t, stage}` points, oldest first)
+/// that is sleep, in epoch seconds: when the night was measured as fallen
+/// asleep. Not the window's start — once the user sets the window that is when
+/// they went to BED. Null without a stage that is sleep.
+int? firstAsleepTs(Object? points) {
+  if (points is! List) return null;
+  for (final e in points) {
+    if (e is Map && e['t'] is num && _sleepLabels.contains(e['stage'])) {
+      return (e['t'] as num).round();
+    }
+  }
+  return null;
+}
 
 /// Force every second of [spans] inside the candidate's window to wake and
 /// recount the sleep figures from the stage list. Returns [c] unchanged when

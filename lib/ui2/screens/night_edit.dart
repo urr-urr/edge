@@ -94,7 +94,22 @@ class _NightTimelineCardState extends State<NightTimelineCard> {
   @override
   void initState() {
     super.initState();
+    // A tap on the "Awake in the night" or "Going to bed" tile while this
+    // screen is open shows up here at once, not on the next visit.
+    NightLog.revision.addListener(_onMarks);
+    BedtimeMarks.revision.addListener(_onMarks);
     _load();
+  }
+
+  void _onMarks() {
+    if (mounted) _load();
+  }
+
+  @override
+  void dispose() {
+    NightLog.revision.removeListener(_onMarks);
+    BedtimeMarks.revision.removeListener(_onMarks);
+    super.dispose();
   }
 
   @override

@@ -134,6 +134,25 @@ void main() {
     expect(pairTileMarks([(500, true)], openEnd: 600), [(500, 600)]);
   });
 
+  test('an awake the tile itself dropped as stale is not closed hours later',
+      () {
+    // 01:00 awake, never tapped back. The tile shows "not awake" again after
+    // four hours, so the tap at 05:30 records a NEW awakening, closed 05:45.
+    const h = 3600;
+    expect(
+      pairTileMarks([(1 * h, true), (5 * h + 1800, true),
+          (5 * h + 2700, false)]),
+      [(5 * h + 1800, 5 * h + 2700)],
+    );
+    // Same when the late tap is an "asleep again": the open one has no end.
+    expect(pairTileMarks([(1 * h, true), (5 * h + 60, false)]), isEmpty);
+    // Just under the tile's four hours it still closes.
+    expect(
+      pairTileMarks([(1 * h, true), (1 * h + kNightWakeTileStaleSec - 1, false)]),
+      [(1 * h, 1 * h + kNightWakeTileStaleSec - 1)],
+    );
+  });
+
   test('night times anchor evenings to the day before', () {
     final bed = anchorNightTime('2026-12-01', 23, 15)!;
     final wake = anchorNightTime('2026-12-01', 6, 40)!;
