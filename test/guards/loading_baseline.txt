@@ -28,7 +28,7 @@ legacy lib/ui2/skeleton/async_section.dart AsyncSection.build PendingContent c5a
 legacy lib/ui2/skeleton/shown.dart Figure.build AcceptedText 864175957b6a
 legacy lib/ui2/skeleton/shown.dart Slow.build PendingContent 7b9129acb2c7
 legacy lib/ui2/skeleton/shown.dart Slow.build PendingContent 9656d982ff5b
-unkeyed lib/ui2/activity/day_strain.dart _DayStrainDetailState._trace ChartFrame 6d0b28d66e7a
+unkeyed lib/ui2/activity/day_strain.dart _DayStrainDetailState._trace ChartFrame 0e7424cda84b
 unkeyed lib/ui2/activity/day_strain.dart _DayStrainDetailState._trace InlineMetrics 8f267b3a45ce
 unkeyed lib/ui2/activity/live.dart LiveMeasured.build ChartFrame ab41d8cf02cc
 unkeyed lib/ui2/activity/strength_progress.dart _chart ChartFrame 220fec4fee38
@@ -77,7 +77,7 @@ unkeyed lib/ui2/screens/coach_figures.dart CoachFigure._kpis SignalCard 1ce00a5a
 unkeyed lib/ui2/screens/cycle_screen.dart _CycleHistoryState._cycleDayChart ChartFrame 0c6555558531
 unkeyed lib/ui2/screens/cycle_screen.dart _CycleHistoryState._lengths ChartFrame 1a041163371a
 unkeyed lib/ui2/screens/cycle_screen.dart _currentCycleChart ChartFrame 73e29d24ff38
-unkeyed lib/ui2/screens/day_steps.dart _DayStepsDetailState._chart ChartFrame 5aaf9b99cbdc
+unkeyed lib/ui2/screens/day_steps.dart _DayStepsDetailState._chart ChartFrame 0813edcc7cb2
 unkeyed lib/ui2/screens/day_steps.dart _DayStepsDetailState._chart InlineMetrics f073e127d9d7
 unkeyed lib/ui2/screens/day_timeline.dart dayGraphCard ChartFrame a1bf56e39272
 unkeyed lib/ui2/screens/driver_breakdown.dart _chart ChartFrame e001c9ed5f1a
@@ -111,8 +111,13 @@ unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._overnight InlineMet
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._stageRow Figure a3186769b0f9
 unkeyed lib/ui2/screens/sleep_detail.dart _SleepDetailState._stageRow Figure afb0ef30d5f8
 unkeyed lib/ui2/screens/wellness_screen.dart _WellnessScreenState._hrvLastNight SignalCard eb2c90a87b5e
-unkeyed lib/ui2/screens/wellness_screen.dart _WellnessScreenState._mind SignalCard 46f88ff6dfb1
+unkeyed lib/ui2/screens/wellness_screen.dart _WellnessScreenState._mind SignalCard 27fac7078129
 unkeyed lib/ui2/screens/workout_screen.dart _WorkoutScreenState._loadCard ChartFrame c6c28ef9a116
 unkeyed lib/ui2/screens/workout_screen.dart _WorkoutScreenState._loadCard InlineMetrics d0ac91887a1e
 unkeyed lib/ui2/screens/workout_screen.dart _WorkoutScreenState._tonnageCard ChartFrame 07601efa89f8
 unkeyed lib/ui2/screens/workout_screen.dart _WorkoutScreenState._zonesCard ChartFrame 27c3f775a6eb
+# Edge+: the fork's own spinners. What they wait for is read by the card or
+# screen itself, not by the load model of the screen around it.
+legacy lib/ui2/screens/action_effects.dart _ActionEffectsScreenState.build CircularProgressIndicator 2e38e77b22c3
+legacy lib/ui2/screens/day_check_in.dart _DayCheckInState.build CircularProgressIndicator 2e38e77b22c3
+legacy lib/ui2/screens/night_edit.dart _NightTimelineCardState.build CircularProgressIndicator 710579b50377

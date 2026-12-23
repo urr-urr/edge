@@ -685,8 +685,9 @@ void main() {
     testWidgets('each flag is a row in the developer group', (t) async {
       await _pump(
           t,
+          // Fork: taller than upstream's 4000, for the rows Edge+ adds above.
           const SizedBox(
-              height: 4000,
+              height: 5000,
               child: MoreSettingsView(version: '1', devMode: true)));
       expect(find.text('Wearable numbers'), findsOneWidget);
       expect(find.text('Garmin watch'), findsOneWidget);

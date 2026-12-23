@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:openstrap_edge/data/day_label.dart';
+import 'package:openstrap_edge/data/journal_fields.dart';
 import 'package:openstrap_edge/data/local_repository.dart';
 import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/theme/theme_controller.dart';
@@ -76,6 +77,13 @@ class LoadingTabsRepo extends LocalRepository {
   @override
   Future<Map<String, dynamic>> getDaySleepV2(String date) =>
       read('sleep:$date', night(date == loadingYesterday ? 437 : 281));
+  // Fork: what the check-in card on Today reads. An error of its own would
+  // stand in for one of the sections these tests hold.
+  @override
+  Future<Map<String, JournalMetricValue>> getJournalMetrics(String date) async =>
+      const {};
+  @override
+  Future<List<JournalFieldSpec>> getJournalFields() async => const [];
   @override
   Future<Map<String, dynamic>> getDayTimeline(String date) async => {};
   @override

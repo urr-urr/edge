@@ -1224,7 +1224,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     await repo.setJournalFieldRetired(h.key, retired: retired, day: _logDate);
     // Its reminders were armed for the days ahead.
     unawaited(app.armHabitReminders());
-    await _load();
+    await _load(); // any outcome: the habit is retired, or back, either way
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()

@@ -45,7 +45,9 @@ Tests: `test/plus_features_test.dart`, `plus_night_log_test.dart`, `plus_hc_step
 
 ## Bauen
 
+Braucht Flutter 3.41.6, JDK 17 und das Android-SDK (Plattform 36, NDK 28.2.13676358, CMake 3.22.1).
+
 ```
 flutter build apk --release --target-platform android-arm64
 ```
-Signiert wird mit `android/key.properties` (nicht im Repo).
+Signiert wird mit `android/key.properties` (nicht im Repo). `storeFile` darin gilt ab `android/app/`; ein relativer Pfad passt so auf jedem Rechner.

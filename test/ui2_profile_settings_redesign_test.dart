@@ -99,6 +99,7 @@ void main() {
     expect(titles, [
       'Experimental sleep staging (HMM)',
       'Steps',
+      'Count steps from waking up', // Edge+
       'Step calibration',
       'Re-analyze everything',
     ]);

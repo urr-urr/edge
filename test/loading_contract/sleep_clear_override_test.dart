@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/ui2/screens/screens.dart';
 
@@ -307,6 +308,10 @@ void main() {
     repo.failNight = loadingYesterday;
     app.clearGate!.complete();
     await loadingFrames(t);
+    // Fork: the night's timeline makes the list longer, so the tap scrolled
+    // the retry at the top out of the part that is built.
+    t.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
+    await t.pump();
     expect(find.text('Try again'), findsWidgets);
     expect(find.text(waiting), findsNothing);
     expect(find.textContaining('another run was busy'), findsNothing);
