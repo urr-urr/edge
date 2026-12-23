@@ -898,13 +898,16 @@ void main() {
       addTearDown(LiveDraft.clear);
       var derives = 0;
       app
-        ..strapTailFor = const Duration(milliseconds: 20)
+        // Fork: longer than the writes the stop still does once the tail is
+        // armed (about 140 ms, 600 on a busy machine). At 20 ms the tail was
+        // over before the stop returned, always when this test ran alone.
+        ..strapTailFor = const Duration(seconds: 2)
         ..onStrapTailBanked = () => derives++;
       app.startWorkout(type: 'other');
       backdate(app, const Duration(minutes: 2));
       await app.stopWorkout();
       expect(derives, 0, reason: 'the tail is not recorded yet');
-      for (var i = 0; i < 100 && derives == 0; i++) {
+      for (var i = 0; i < 250 && derives == 0; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       expect(app.strapTailRunning, isFalse, reason: 'disarmed at its end');
