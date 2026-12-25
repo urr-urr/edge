@@ -722,7 +722,8 @@ void main() {
     testWidgets('a thrown pairing error becomes a visible failure and allows retry', (t) async {
       final calls = _Calls()..pairError = StateError('device rows unavailable');
       await _tap(t, calls, _cand('ble_hrs'), hasMain: true);
-      expect(_result(t), contains('Could not pair that device: Bad state: device rows unavailable'));
+      // Fork: the reason without Dart's "Bad state: " in front of it.
+      expect(_result(t), contains('Could not pair that device: device rows unavailable'));
       expect(calls.flowFor.running, isFalse);
       calls.pairError = null;
       await t.tap(find.text('tap'));

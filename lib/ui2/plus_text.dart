@@ -9,6 +9,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../l10n/app_localizations.dart';
+import '../l10n/display_text.dart';
 
 /// True when the app is showing German.
 bool plusIsGerman(BuildContext c) =>
@@ -17,3 +18,12 @@ bool plusIsGerman(BuildContext c) =>
 /// [en] or [de], by the app's current language.
 String tr(BuildContext c, String en, String de) =>
     plusIsGerman(c) ? de : en;
+
+/// [e] in words for the screen: without the class name Dart puts in front
+/// ("Exception: …", "Bad state: …"), and in the app's language where there is
+/// a text for it.
+String errorText(AppLocalizations? l, Object e) {
+  final words = '$e'.replaceFirst(
+      RegExp(r'^(?:(?:\w*Exception|Bad state): )+'), '');
+  return localizedText(l, words);
+}

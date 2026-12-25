@@ -755,7 +755,8 @@ class _MetricDetailState extends DetailState<MetricDetail, _MetricReading> {
   // Today is its own window, not the left edge of the 7-day one. Asking "what
   // is it right now" and "what has it been lately" are different questions,
   // and a range list that starts at 7 days made the first one unanswerable.
-  static const _windows = [1, 7, 30, 182, 365];
+  static const _halfYear = 182;
+  static const _windows = [1, 7, 30, _halfYear, 365];
 
   List<String> _labelsOf(BuildContext c) {
     final l = AppLocalizations.of(c);
@@ -829,6 +830,22 @@ class _MetricDetailState extends DetailState<MetricDetail, _MetricReading> {
     return n;
   }
 
+  /// Fork: how many days "Max" shows, today included, or null when it is not
+  /// offered. It stands in for the half year until that can be filled: with
+  /// four months of history the widest button was 30 days, and three of the
+  /// four could not be looked at. Counted from this metric's own first point,
+  /// and only offered while that reaches further back than the range beside it.
+  int? _maxWindow(MetricData d) {
+    if (d.series.isEmpty || d.daysAvailable >= _halfYear) return null;
+    final behind = daysBehind(d.series.first.t);
+    if (behind == null || behind + 1 <= _windows[_offered(d) - 1]) return null;
+    return behind + 1;
+  }
+
+  /// The windows behind the range buttons, in their order.
+  List<int> _windowsOf(MetricData d) =>
+      [..._windows.take(_offered(d)), ?_maxWindow(d)];
+
   /// The reason the next range up is not there yet, in its own words.
   String? _lockedNote(BuildContext c, MetricData d) {
     final n = _offered(d);
@@ -842,10 +859,13 @@ class _MetricDetailState extends DetailState<MetricDetail, _MetricReading> {
 
   Widget _ranges(BuildContext c, MetricData d, Color color) {
     final p = P.of(c);
-    final n = _offered(d);
+    final labels = [
+      ..._labelsOf(c).take(_offered(d)),
+      if (_maxWindow(d) != null) tr(c, 'Max', 'Max'),
+    ];
     final note = _lockedNote(c, d);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SubTabs(_labelsOf(c).sublist(0, n), _range.clamp(0, n - 1),
+      SubTabs(labels, _range.clamp(0, labels.length - 1),
           (i) => setState(() => (_range = i, _pick = null, _device = null)),
           color: color),
       if (note != null) ...[
@@ -979,7 +999,8 @@ class _MetricDetailState extends DetailState<MetricDetail, _MetricReading> {
         detailBody(c, (r) {
         final d = r.data;
         final all = d.series;
-        final win = _windows[_range.clamp(0, _offered(d) - 1)];
+        final windows = _windowsOf(d);
+        final win = windows[_range.clamp(0, windows.length - 1)];
         // Dense: one slot per calendar day in the window, `null` where no day
         // derived. The painter breaks the line at a null rather than joining
         // over it, and the axis labels can be dated because the slots ARE the

@@ -123,7 +123,8 @@ class _PairBandViewState extends State<PairBandView> {
                 ],
                 if (widget.problem != null) ...[
                   const SizedBox(height: S.x4),
-                  StatusCard(l.pairSensorThatDidNotWork, widget.problem!,
+                  StatusCard(l.pairSensorThatDidNotWork,
+                      uiText(c, widget.problem!),
                       icon: LucideIcons.circleAlert),
                 ],
                 const SizedBox(height: S.x4),

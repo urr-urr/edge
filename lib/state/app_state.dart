@@ -1625,7 +1625,18 @@ class AppState extends ChangeNotifier {
     }
     _deriveScheduler.markStoredData();
     if (progress.pastDayChanged) _deriveScheduler.requestHeavy();
+    _stepSpansChanged();
     notifyListeners();
+  }
+
+  /// Fork: step spans were just stored. The wake day's steps are read straight
+  /// off them (`wake_day_steps.dart`), not off the derived day, so the figure
+  /// has changed NOW. Left to the derive, Today's tile kept the old count while
+  /// the page behind it already read the new one: for the settle time of the
+  /// queued pass, and for as long as a band sync or a workout holds it back.
+  void _stepSpansChanged() {
+    if (_disposed || !WakeDaySteps.enabled) return;
+    bumpInsights();
   }
 
   Future<int> _readPhoneSteps(
@@ -5812,6 +5823,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (ResetGate.changedSince(resetGeneration)) return;
+    _stepSpansChanged();
     // The session ended cleanly and is now durably recorded — the checkpoint
     // that would otherwise let a killed-process session recover is no longer
     // needed.
@@ -6020,6 +6032,7 @@ class AppState extends ChangeNotifier {
       } else {
         _log('[steps] recovered $recovered orphaned step(s) '
             'from a killed session');
+        _stepSpansChanged();
       }
     } catch (e) {
       _log('[steps] orphan recovery skipped: $e');
@@ -9106,20 +9119,16 @@ class AppState extends ChangeNotifier {
       final hhmm =
           '${now.hour.toString().padLeft(2, '0')}:'
           '${now.minute.toString().padLeft(2, '0')}';
-      List<String> tags = [];
-      String note = '';
-      try {
-        final journal = await r.getJournal(range: '7d');
-        final today = journal.firstWhere(
-          (e) => e['date'] == date,
-          orElse: () => <String, dynamic>{},
-        );
-        tags =
-            (today['tags'] as List?)?.map((e) => e.toString()).toList() ?? [];
-        note = (today['note'] as String?) ?? '';
-      } catch (_) {
-        /* fresh day / seam not implemented — start clean */
-      }
+      // Fork: a read that fails ends here. postJournal replaces the whole day,
+      // so starting clean would erase the tags and note already stored.
+      final journal = await r.getJournal(range: '7d');
+      final today = journal.firstWhere(
+        (e) => e['date'] == date,
+        orElse: () => <String, dynamic>{},
+      );
+      final tags =
+          (today['tags'] as List?)?.map((e) => e.toString()).toList() ?? [];
+      final note = (today['note'] as String?) ?? '';
       tags.add('moment $hhmm');
       await r.postJournal(date, tags, note);
       BriefingStore.markJournalDone(date);

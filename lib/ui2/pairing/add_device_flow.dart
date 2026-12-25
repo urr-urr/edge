@@ -8,6 +8,7 @@ import '../../ble/adapters/_registry.dart';
 import '../../ble/band_identity.dart';
 import '../../ble/hrs_link.dart' show BandCandidate;
 import '../../l10n/app_localizations.dart';
+import '../plus_text.dart' show errorText;
 import 'pair_sheets.dart';
 import 'pair_text.dart' show pairL10n;
 
@@ -108,7 +109,7 @@ class AddDeviceFlow {
       return await _onTap(c, cand);
     } catch (e) {
       return _r(AddDeviceOutcome.failed,
-          l?.pairSensorCouldNotPair(e.toString()) ?? 'Could not pair that device: $e');
+          l?.pairSensorCouldNotPair(errorText(l, e)) ?? 'Could not pair that device: $e');
     } finally {
       _running = false;
     }
@@ -124,7 +125,7 @@ class AddDeviceFlow {
       return await _replace(c, kWhoopGen4, null, modelKnown: false);
     } catch (e) {
       return _r(AddDeviceOutcome.failed,
-          l?.pairSensorCouldNotPair(e.toString()) ?? 'Could not pair that device: $e');
+          l?.pairSensorCouldNotPair(errorText(l, e)) ?? 'Could not pair that device: $e');
     } finally {
       _running = false;
     }

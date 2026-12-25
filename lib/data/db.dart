@@ -12981,6 +12981,8 @@ class LocalDb {
             where: 'date = ?', whereArgs: [dayId]);
         await copyRows('sleep_override',
             where: 'day_id = ?', whereArgs: [dayId]);
+        await copyRows(NightLog.table, // Fork: the night the user entered.
+            where: 'day_id = ?', whereArgs: [dayId]);
         await copyRows('notifications', where: 'date = ?', whereArgs: [dayId]);
         await copyRows(
           'sleep_session_candidates',
@@ -13366,6 +13368,8 @@ class LocalDb {
       await deleteByIn(txn, 'cycle_symptom', 'date', sorted);
       await deleteByIn(txn, 'workout_suggestions', 'date', sorted);
       await deleteByIn(txn, 'sleep_override', 'day_id', sorted);
+      // Fork: the night the user entered.
+      await deleteByIn(txn, NightLog.table, 'day_id', sorted);
       await deleteByIn(txn, 'sleep_nap', 'day_id', sorted);
       await deleteByIn(txn, 'activity_suggestions', 'day_id', sorted);
       await deleteByIn(txn, 'activity_review_days', 'day_id', sorted);
@@ -13391,6 +13395,7 @@ class LocalDb {
         }
       }
     });
+    NightLog.revision.value++; // Fork: an open night re-reads its entry.
     return deleted;
   }
 

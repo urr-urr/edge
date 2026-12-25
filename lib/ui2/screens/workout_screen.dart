@@ -55,6 +55,7 @@ import 'slot_scrub.dart';
 import '../charts.dart';
 import '../profile/profile.dart' show ProfileAvatar, openProfile;
 import '../grammar.dart';
+import '../plus_text.dart' show errorText;
 import '../guides/help_entry.dart';
 import '../revision.dart';
 import '../theme.dart';
@@ -639,7 +640,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
     if (d.load == null) {
       return StatusCard(
         loc?.workoutNoLoadTitle ?? 'No training load yet',
-        d.loadNote ??
+        (d.loadNote == null ? null : uiText(c, d.loadNote!)) ??
             (loc?.workoutNoLoadBody ??
                 'Fitness and fatigue are 42-day and 7-day averages. They need '
                     'about two weeks of sessions.'),
@@ -1255,7 +1256,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
       if (!mounted) return;
       final loc = AppLocalizations.of(context);
       setState(() {
-        _importNote = loc?.workoutImportFailed(e.toString()) ?? 'Failed: $e';
+        _importNote = loc?.workoutImportFailed(errorText(loc, e)) ?? 'Failed: $e';
         _importFailed = true;
       });
     } finally {
@@ -1446,7 +1447,9 @@ class _HistoryRow extends StatelessWidget {
                           // catalogue knows the ~40 types this app can start, and
                           // "Workout" over a surf loses the one thing we were told.
                           child: Text(
-                            w.importedTitle ?? a.displayName(c),
+                            w.importedTitle == null
+                                ? a.displayName(c)
+                                : catalogueName(loc, w.importedTitle!),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           style: F.body.copyWith(
@@ -1937,29 +1940,47 @@ Future<Map<String, SetHistory>> loadSetHistory() async {
 
 // ── the route seam ─────────────────────────────────────────────────────────
 
+/// Edge+ (fork): one altitude per point, or none for a route that mostly has
+/// none. A fix without altitude was stored as 0.0 and read as a fall to sea
+/// level and back; it takes the altitude before it (the first known one at the
+/// start).
+@visibleForTesting
+List<double> routeAltitudes(List<RoutePoint> pts) {
+  double? known(RoutePoint p) => p.alt == 0 ? null : p.alt;
+  final have = [for (final p in pts) ?known(p)];
+  if (have.length < 2 || have.length * 2 < pts.length) return const [];
+  var last = have.first;
+  return [for (final p in pts) last = known(p) ?? last];
+}
+
+/// Edge+ (fork): metres climbed and descended along [alt].
+///
+/// Measured from the last altitude that counted, not from the point before:
+/// fixes are 5 m apart, so a step of more than a metre between two of them
+/// needed a slope over 20 %, and a steady climb added up to nothing. A phone's
+/// GPS altitude wanders by a few metres on the flat, so less than [step] is
+/// not a climb.
+@visibleForTesting
+({double up, double down}) climbOf(List<double> alt, {double step = 5}) {
+  var up = 0.0, down = 0.0;
+  if (alt.isEmpty) return (up: up, down: down);
+  var from = alt.first;
+  for (final a in alt) {
+    final d = a - from;
+    if (d.abs() < step) continue;
+    d > 0 ? up += d : down -= d;
+    from = a;
+  }
+  return (up: up, down: down);
+}
+
 /// Fold a recorded route into a session: the line, the distance, the climb
 /// and the per-kilometre splits. All of this already sat in `workout_route`
 /// and `getWorkoutRoute`; none of it had ever reached the summary screen.
 ActivityResult _withRoute(ActivityResult r, WorkoutRoute route) {
   final pts = route.points;
-  final alt = [for (final p in pts) p.alt];
-  final haveAlt = alt.every((a) => a != null) && alt.length > 1;
-  double? gain, loss;
-  if (haveAlt) {
-    var up = 0.0, down = 0.0;
-    for (var i = 1; i < alt.length; i++) {
-      final d = alt[i]! - alt[i - 1]!;
-      // A one-metre deadband: GPS altitude jitters by about that standing
-      // still, and summing the jitter over an hour invents a mountain.
-      if (d > 1) {
-        up += d;
-      } else if (d < -1) {
-        down -= d;
-      }
-    }
-    gain = up;
-    loss = down;
-  }
+  final alt = routeAltitudes(pts);
+  final climb = alt.length > 1 ? climbOf(alt) : null;
   final speeds = [for (final p in pts) p.speed];
   final haveSpeed = speeds.every((s) => s != null && s >= 0);
   return r.copyWith(
@@ -1968,9 +1989,9 @@ ActivityResult _withRoute(ActivityResult r, WorkoutRoute route) {
     routePace: haveSpeed ? _spread([for (final s in speeds) s!]) : null,
     routeEffort: routeEffortAlong(pts, route.hr),
     distanceKm: route.distanceMeters / 1000,
-    elevationM: haveAlt ? [for (final a in alt) a!] : const [],
-    gainM: gain,
-    lossM: loss,
+    elevationM: alt,
+    gainM: climb?.up,
+    lossM: climb?.down,
     splits: [
       for (final s in route.splitsKm)
         KmSplit(s.meters / 1000, s.durationSec, avgHr: s.avgHr?.round()),

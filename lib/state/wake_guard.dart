@@ -186,6 +186,13 @@ class WakeGuard {
     onActiveChanged(true);
     log('[wake] guard started (fired ${firedAt.toIso8601String()})');
 
+    // Reported late, and its phone alarm has rung and been stopped meanwhile,
+    // on the lock screen, where no Dart runs: the user is up for it.
+    if (await WakeBackup.stoppedOnPhone(firedEpochSec, firedAt, now, _notify)) {
+      if (active) await stop('its phone alarm was already stopped');
+      return;
+    }
+
     final backup = WakeSettings.backupMin;
     // The alarm the band just played is spent: its pre-armed phone alarm
     // goes, and the one that counts is measured from the real fire.
@@ -415,6 +422,26 @@ class WakeBackup {
     for (final a in _armed()) {
       if ((a.epoch - at).abs() < 30) await _callOff(a, n);
     }
+  }
+
+  /// Whether the phone alarm set ahead for the band alarm at [epochSec] (or at
+  /// [firedAt] without it) has rung and was stopped: its time is over, the OS
+  /// no longer has it to come, and it is not showing. One the OS still has to
+  /// come never rang (the app was force-stopped), and no answer from the OS is
+  /// no sign of anyone being up.
+  static Future<bool> stoppedOnPhone(int? epochSec, DateTime firedAt,
+      DateTime now, NotificationService n) async {
+    final at = epochSec ?? firedAt.millisecondsSinceEpoch ~/ 1000;
+    final nowSec = now.millisecondsSinceEpoch ~/ 1000;
+    for (final a in _armed()) {
+      if ((a.epoch - at).abs() >= 30 || a.delayMin <= 0) continue;
+      // A few seconds for the OS to post it.
+      if (nowSec < a.epoch + a.delayMin * 60 + 10) continue;
+      final shown = await n.activeIds(), pending = await n.pendingIds();
+      if (shown == null || pending == null) return false;
+      return !shown.contains(a.id) && !pending.contains(a.id);
+    }
+    return false;
   }
 
   /// Cancel the phone alarms whose band alarm time has passed — the guard

@@ -304,7 +304,7 @@ class _MoreSettingsState extends State<MoreSettings>
         } catch (e) {
           // A failed readiness read throws rather than returning a note; the
           // Data screen's runner caught it, and so must this row.
-          text = l?.dataReanalyzeFailed('$e') ?? 'Re-analysis failed: $e';
+          text = l?.dataReanalyzeFailed(errorText(l, e)) ?? 'Re-analysis failed: $e';
         }
         if (text.isEmpty || !messenger.mounted) return;
         messenger.showSnackBar(SnackBar(content: Text(text)));
@@ -843,7 +843,7 @@ Future<void> _confirmReset(BuildContext c, AppState app) async {
   } catch (e) {
     if (c.mounted) {
       ScaffoldMessenger.of(c).showSnackBar(SnackBar(
-        content: Text(l?.dataFailed(e.toString()) ?? 'Failed: $e'),
+        content: Text(l?.dataFailed(errorText(l, e)) ?? 'Failed: $e'),
       ));
     }
     return;
@@ -1429,7 +1429,7 @@ class MoreSettingsView extends StatelessWidget {
                             'Scores every day again from what is stored. Needed '
                                 'after a long-haul flight, and after an import that '
                                 'landed days out of order',
-                        value: reanalyzeProgress,
+                        value: uiText(c, reanalyzeProgress),
                         chevron: false,
                         onTap: reanalyzing ? null : onReanalyze),
                 ]),
@@ -2303,7 +2303,7 @@ class _EditProfileViewState extends State<EditProfileView> {
       if (mounted) {
         final l = AppLocalizations.of(context);
         setState(() {
-          _importNote = l?.settingsImportFailed('$e') ?? 'Failed: $e';
+          _importNote = l?.settingsImportFailed(errorText(l, e)) ?? 'Failed: $e';
           _importFailed = true;
         });
       }

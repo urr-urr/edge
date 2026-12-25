@@ -157,7 +157,7 @@ class _NapsScreenState extends DetailState<NapsScreen, NapsData> {
       stored = true;
       await LocalDb.applyPendingActivityReviews(day: day);
     } catch (e) {
-      failed = stored ? notApplied : '$e';
+      failed = stored ? notApplied : errorText(l, e);
     }
     if (stored) unawaited(app.refreshActivityReviews());
     try {

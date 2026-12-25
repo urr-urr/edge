@@ -1,3 +1,4 @@
+import '../../l10n/decimal_text.dart';
 import '../../integrations/doctor_report.dart';
 import '../../integrations/report_style.dart' show reportClock;
 import '../../state/clock_format.dart' show use24HourClock;
@@ -349,8 +350,8 @@ int? _behind(String? dayId, [DateTime? now]) {
   final shown = devC == null ? null : (units?.tempDeltaValue(devC) ?? devC);
   return (
     value: shown != null
-        ? '${sign(shown)}${shown.abs().toStringAsFixed(1)}'
-        : '${sign(z!)}${z.abs().toStringAsFixed(2)}',
+        ? '${sign(shown)}${displayFixed(shown.abs(), 1)}'
+        : '${sign(z!)}${displayFixed(z.abs(), 2)}',
     unit: devC != null ? (units?.tempUnit ?? '°C') : 'SD',
     sub: [
       if (block?['provisional'] == true) l?.wearableProvisional ?? 'Provisional',
@@ -939,7 +940,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     final respMetric = d.resp;
     row(respMetric, LucideIcons.wind, C.teal, l?.healthRowRespRate ?? 'Respiratory rate',
         ofNight(l?.healthSubAsleep ?? 'Asleep'),
-        respMetric.value == null ? '' : respMetric.value!.toStringAsFixed(1),
+        respMetric.value == null ? '' : displayFixed(respMetric.value!, 1),
         'br/min',
         d.spark('resp_rate', 24), 'resp_rate',
         // DELIBERATELY UNJUDGED. Readiness scores a rise as a cost, but that
@@ -1001,13 +1002,13 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
                 ? (l?.healthIllnessBodyNoZ ??
                     'Your resting heart rate has run above your usual over recent nights. This tracks one signal, so it shows a pattern, not a cause.')
                 : (l?.healthIllnessBodyWithZ(
-                        illnessZ.abs().toStringAsFixed(1),
+                        displayFixed(illnessZ.abs(), 1),
                         illnessZ >= 0
                             ? (l.healthDirectionAbove)
                             : (l.healthDirectionBelow)) ??
                     'Recent nights together put your resting heart rate above '
                         'your usual. On its own, that night was '
-                        '${illnessZ.abs().toStringAsFixed(1)}× your normal '
+                        '${displayFixed(illnessZ.abs(), 1)}× your normal '
                         'night-to-night swing ${illnessZ >= 0 ? 'above' : 'below'} '
                         'it. A pattern, not a cause.'),
             advice: l?.healthIllnessAdvice ??
@@ -1330,7 +1331,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
             sub: dayWord, unit: 'bpm'),
       if (resp != null)
         MetricRow(LucideIcons.wind, C.teal, l?.healthRowRespRate ?? 'Respiratory rate',
-            resp.toStringAsFixed(1),
+            displayFixed(resp, 1),
             sub: l?.healthSubAsleep ?? 'Asleep', unit: 'br/min'),
       if (temp != null)
         // NAME THE QUANTITY. This is `skin_temp_z` — standard deviations from
@@ -1748,7 +1749,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
   /// unit prints as it was stored.
   static String _valueOf(LabMarker? m, Map<String, dynamic> r, double v) =>
       m != null && m.judgesUnit(r['unit'])
-          ? m.format(v)
+          ? displayFixed(v, m.decimals)
           : v == v.roundToDouble()
           ? v.round().toString()
           : '$v';
@@ -1970,7 +1971,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
   }
 
   String _num(double v) =>
-      v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1);
+      displayFixed(v, v == v.roundToDouble() ? 0 : 1);
 
   /// Deliberately plain. Entering blood work is a rare, careful act; it does
   /// not need a designed flow, it needs the marker, the number and the date.

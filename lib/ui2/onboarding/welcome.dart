@@ -339,7 +339,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         setState(() =>
             _outcome = ImportOutcome(
                 source: l?.importSourceFilePicker ?? 'File picker',
-                error: '$e'));
+                error: errorText(l, e)));
       }
       return;
     }
@@ -380,7 +380,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         setState(() =>
             _outcome = ImportOutcome(
                 source: l?.importSourceImport ?? 'Import',
-                error: '$e'));
+                error: errorText(l, e)));
       }
     } finally {
       if (mounted) {
@@ -496,8 +496,9 @@ Future<ImportOutcome> _runImport(
   // failed import over history that did land.
   final fileErrors = <String>[];
   void fail(String p, Object why) {
-    fileErrors.add('${nameOf(p)}: $why');
-    files.add(ImportFileResult(nameOf(p), '$why', problem: true));
+    final words = errorText(l, why);
+    fileErrors.add('${nameOf(p)}: $words');
+    files.add(ImportFileResult(nameOf(p), words, problem: true));
   }
   void say(String step) => onProgress?.call(step);
   var entriesAdded = 0, entriesHere = 0, entriesDiffering = 0, rowsRestored = 0;
@@ -581,8 +582,8 @@ Future<ImportOutcome> _runImport(
       } on BackupFormatException catch (e) {
         // ONE message for a wrong passphrase and a tampered file, because GCM
         // cannot tell them apart and pretending otherwise would be a guess.
-        cryptoError = e.message;
-        files.add(ImportFileResult(nameOf(p), e.message, problem: true));
+        cryptoError = errorText(l, e);
+        files.add(ImportFileResult(nameOf(p), cryptoError, problem: true));
       }
     }
   } catch (_) {
@@ -954,9 +955,9 @@ Future<ImportOutcome> _runImport(
         workouts += e.partial.workouts;
         skipped += e.partial.skippedExistingDays;
         sources.add(l?.importSourceVendorCsv ?? 'Vendor CSV export');
-        readError = '${e.cause}';
+        readError = errorText(l, e.cause);
         for (final p in vendor) {
-          files.add(ImportFileResult(nameOf(p), '${e.cause}', problem: true));
+          files.add(ImportFileResult(nameOf(p), readError, problem: true));
         }
       } else {
         // Something already named (a journal export that isn't UTF-8) keeps its
@@ -975,9 +976,9 @@ Future<ImportOutcome> _runImport(
             fileErrors.isEmpty) {
           rethrow;
         }
-        readError = '$e';
+        readError = errorText(l, e);
         for (final p in vendor) {
-          files.add(ImportFileResult(nameOf(p), '$e', problem: true));
+          files.add(ImportFileResult(nameOf(p), readError, problem: true));
         }
       }
     }

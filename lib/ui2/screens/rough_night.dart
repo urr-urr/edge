@@ -446,7 +446,9 @@ class _RoughNightCardState extends State<RoughNightCard> {
       }
       final byDay = roughNightTagDays(widget.night.day, _picked);
       final rows = <String, Map<String, dynamic>>{};
-      for (final e in await repo.getJournal(range: '30d')) {
+      // Edge+ (fork): the night can be an old one, and the days are replaced.
+      final since = byDay.keys.reduce((a, b) => a.compareTo(b) < 0 ? a : b);
+      for (final e in await repo.getJournal(range: journalRangeFor(since))) {
         final d = e['date'];
         if (d is String && byDay.containsKey(d)) rows[d] = e;
       }

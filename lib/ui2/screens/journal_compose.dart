@@ -9,6 +9,7 @@
 // the ceiling exists so one mis-tap cannot enter forty coffees and dominate
 // every correlation that field appears in for months.
 
+import '../../l10n/decimal_text.dart';
 import '../../l10n/date_text.dart';
 import '../../l10n/display_text.dart';
 import 'dart:async';
@@ -36,6 +37,15 @@ import 'detail_load.dart';
 import 'home_screen.dart' show unitsOf;
 import 'custom_journal_field_sheet.dart';
 import 'metric_detail.dart' show detailScaffold;
+
+/// Edge+ (fork): the `getJournal` range that reaches back to [date]. Any day
+/// can be opened here, and saving REPLACES it: read with a fixed 30 days, an
+/// older day opened empty and Save wiped its tags and its note.
+String journalRangeFor(String date, {DateTime? now}) {
+  final day = DateTime.tryParse(date);
+  final back = day == null ? 0 : calendarDaysBetween(day, now ?? DateTime.now());
+  return '${back < 30 ? 30 : back + 1}d';
+}
 
 class JournalCompose extends StatelessWidget {
   const JournalCompose({super.key, this.date});
@@ -129,7 +139,7 @@ class _JournalComposeState extends State<_JournalEditor> {
       };
     }
     Map<String, dynamic>? today;
-    for (final e in await repo.getJournal(range: '30d')) {
+    for (final e in await repo.getJournal(range: journalRangeFor(_date))) {
       if (e['date'] == _date) today = e;
     }
     return (
@@ -312,7 +322,7 @@ class _JournalComposeState extends State<_JournalEditor> {
       });
     }
     final tags = <String>{};
-    for (final e in await repo.getJournal(range: '30d')) {
+    for (final e in await repo.getJournal(range: journalRangeFor(_date))) {
       if (e['date'] == _date) {
         tags.addAll(((e['tags'] as List?) ?? const []).map((t) => t.toString()));
       }
@@ -928,8 +938,8 @@ class _WeightRow extends StatelessWidget {
                       v == null
                           ? (l?.journalComposeNotEntered ?? 'Not entered')
                           : (l?.journalComposeEnteredNotMeasured(
-                                  u == null ? '${v.toStringAsFixed(1)} kg' : u.weight(v)) ??
-                              '${u == null ? '${v.toStringAsFixed(1)} kg' : u.weight(v)} · entered, not measured'),
+                                  u == null ? '${displayFixed(v, 1)} kg' : u.weight(v)) ??
+                              '${u == null ? '${displayFixed(v, 1)} kg' : u.weight(v)} · entered, not measured'),
                       style: F.over.copyWith(color: p.ink3),
                     ),
                   ],

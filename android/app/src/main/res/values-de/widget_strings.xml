@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Edge+ (fork): German for the widgets, their picker and the tracking
+     notification. English lives in values/widget_strings.xml and
+     values/plus_strings.xml. -->
+<resources>
+    <string name="widget_openstrap_label">OpenStrap</string>
+    <string name="widget_openstrap_description">Erholung, Strain und Schlaf auf einen Blick.</string>
+    <string name="widget_vitals_label">Vitalwerte</string>
+    <string name="widget_vitals_description">Ruhepuls, HRV und Schlaf im Vergleich zu deinem Üblichen.</string>
+    <string name="widget_battery_label">Band-Akku</string>
+    <string name="widget_battery_description">Der Akkustand deines Bands bei der letzten Verbindung.</string>
+    <string name="widget_sleep_label">SCHLAF</string>
+    <string name="widget_sleep_picker_label">Letzte Nacht</string>
+    <string name="widget_sleep_description">Wie lange du geschlafen hast, verglichen mit deinem Bedarf.</string>
+    <string name="widget_overnight_label">Über Nacht</string>
+    <string name="widget_overnight_description">Die HRV der letzten Nacht im Vergleich zu deinem Üblichen, dazu der Ruhepuls.</string>
+    <string name="widget_hrv_label">HRV</string>
+    <string name="widget_rhr_label">RUHEPULS</string>
+    <string name="widget_recovery_label">ERHOLUNG</string>
+    <string name="widget_strain_label">STRAIN</string>
+    <string name="widget_not_measured">Nicht gemessen</string>
+    <string name="widget_hrv_base">üblich %1$d ms</string>
+    <string name="widget_sleep_efficient">%1$d %% Effizienz</string>
+    <string name="widget_nodata_title">Keine aktuellen Daten</string>
+    <string name="widget_nodata_body">Öffne OpenStrap und synchronisiere dein Band.</string>
+    <string name="widget_band">Band</string>
+    <string name="widget_band_never">Noch nicht verbunden</string>
+    <string name="widget_band_last_known">%1$s · zuletzt bekannt</string>
+    <string name="tracking_channel_description">Hält dein Band im Hintergrund synchron</string>
+    <string name="tracking_text">Dein Band bleibt synchron</string>
+</resources>

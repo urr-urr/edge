@@ -3592,7 +3592,7 @@ class NoData extends StatelessWidget {
         const SizedBox(width: S.x2),
         Flexible(
           child: Text(
-            message,
+            uiText(c, message),
             style: F.cap.copyWith(color: p.ink3),
             textAlign: TextAlign.center,
           ),

@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 // Locale controller — the user's language override (or "System default").
 // Persisted on-device via SharedPreferences, mirroring ThemeController /
 // UnitsController. Null means follow the OS locale.
@@ -27,7 +29,7 @@ class LocaleController extends ChangeNotifier {
         .map((l) => l.languageCode).toSet();
     final override = _active?._code;
     if (override != null) return supported.contains(override) ? override : 'en';
-    for (final locale in WidgetsBinding.instance.platformDispatcher.locales) {
+    for (final locale in _phoneLocales()) {
       if (supported.contains(locale.languageCode)) return locale.languageCode;
     }
     return 'en';
@@ -50,6 +52,16 @@ class LocaleController extends ChangeNotifier {
       if (code != null) return code;
     } catch (_) {}
     return displayLanguageCode;
+  }
+
+  /// Edge+ (fork): a figure may be written where no binding was started (a
+  /// plain isolate, a unit test); the phone's languages are known there too.
+  static List<Locale> _phoneLocales() {
+    try {
+      return WidgetsBinding.instance.platformDispatcher.locales;
+    } catch (_) {
+      return PlatformDispatcher.instance.locales;
+    }
   }
 
   static String? _validCode(String? stored) =>

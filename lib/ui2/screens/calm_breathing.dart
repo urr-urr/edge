@@ -20,6 +20,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../l10n/display_text.dart';
 import '../../l10n/decimal_text.dart';
 import '../../models/metric.dart';
 import '../../state/app_state.dart';
@@ -837,7 +838,7 @@ class _Setup extends StatelessWidget {
                       ? (l?.calmBreathingNeedsBandBeatTiming ??
                           'Needs the band on — the comparison is made from '
                               'beat timing.')
-                      : breathingEffectLine(e ?? _noSessionsYet),
+                      : uiText(c, breathingEffectLine(e ?? _noSessionsYet)),
                   style: F.cap.copyWith(color: p.ink3, height: 1.4),
                 ),
                 // The caveat rides WITH the finding, never as a footnote
@@ -846,7 +847,7 @@ class _Setup extends StatelessWidget {
                 if (connected && e != null && e.detected) ...[
                   const SizedBox(height: S.x2),
                   Text(
-                    kBreathingEffectCaveat,
+                    uiText(c, kBreathingEffectCaveat),
                     style: F.over.copyWith(color: p.ink3, height: 1.5),
                   ),
                 ],

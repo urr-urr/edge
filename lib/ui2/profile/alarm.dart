@@ -635,7 +635,7 @@ class AlarmScreenView extends StatelessWidget {
       await action();
       if (c.mounted && ok != null) _say(c, ok);
     } catch (e) {
-      if (c.mounted) _say(c, '$e'.replaceFirst('Exception: ', ''));
+      if (c.mounted) _say(c, errorText(AppLocalizations.of(c), e));
     }
   }
 

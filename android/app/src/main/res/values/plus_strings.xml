@@ -6,4 +6,18 @@
     <string name="tile_band_timer_1">Band timer 1</string>
     <string name="tile_band_timer_2">Band timer 2</string>
     <string name="tile_band_timer_3">Band timer 3</string>
+    <!-- The widgets' own words and the tracking notification, which upstream
+         writes in Kotlin. -->
+    <string name="widget_recovery_label">RECOVERY</string>
+    <string name="widget_strain_label">STRAIN</string>
+    <string name="widget_not_measured">Not measured</string>
+    <string name="widget_hrv_base">base %1$d ms</string>
+    <string name="widget_sleep_efficient">%1$d%% efficient</string>
+    <string name="widget_nodata_title">No recent data</string>
+    <string name="widget_nodata_body">Open OpenStrap and sync your band.</string>
+    <string name="widget_band">Band</string>
+    <string name="widget_band_never">Not connected yet</string>
+    <string name="widget_band_last_known">%1$s · last known</string>
+    <string name="tracking_channel_description">Keeps your strap syncing in the background</string>
+    <string name="tracking_text">Keeping your strap in sync</string>
 </resources>

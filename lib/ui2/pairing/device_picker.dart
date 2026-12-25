@@ -301,7 +301,7 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
       await _openEntry(entry, modelKnown: modelKnown);
     } catch (e) {
       if (mounted) {
-        setState(() => _problem = l?.pairSensorCouldNotPair(e.toString()) ??
+        setState(() => _problem = l?.pairSensorCouldNotPair(errorText(l, e)) ??
             'Could not pair that device: $e');
       }
     } finally {
@@ -387,7 +387,7 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
           confirmation: confirmation);
     } catch (e) {
       outcome = PairOutcome.failed(
-          l?.pairSensorCouldNotPair(e.toString()) ?? 'Could not pair that device: $e');
+          l?.pairSensorCouldNotPair(errorText(l, e)) ?? 'Could not pair that device: $e');
     }
     if (mounted) setState(() => _busy = null);
     return outcome;
@@ -724,7 +724,8 @@ class DevicePickerView extends StatelessWidget {
                   const SizedBox(height: S.x4),
                   StatusCard(
                     l?.pairSensorThatDidNotWork ?? 'That did not work',
-                    problem!,
+                    // Fork: what the link itself refuses with is English.
+                    uiText(c, problem!),
                     icon: LucideIcons.circleAlert,
                   ),
                 ],

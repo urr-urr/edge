@@ -6049,13 +6049,36 @@ class BleEngine {
   /// [into] is the controller the record lands in — [_drain] for this
   /// engine's own task, [_foreignDrain] for a transfer it did not request.
   /// Everything else (decode, gate, archive rules, R16) is the same code.
+  ///
+  /// Fork: a record a decoder throws on is archived like any other it cannot
+  /// read. Thrown on through the queue's loop it took the records behind it in
+  /// the batch along, and their burst was still ACKed.
   void _ingestHistoricalFrame(Frame frame, {DrainController? into}) {
+    try {
+      _ingestHistoricalRecord(frame, into: into);
+    } catch (e, st) {
+      _log('[SYNC] record decode threw, archiving it: $e\n$st');
+      _archiveHistoricalFrame(
+        frame,
+        _counterFromInner(frame.inner),
+        reason: 'undecodable_rec_v${_recordVersionOf(frame)}',
+        into: into,
+      );
+    }
+  }
+
+  /// The record-version byte of [frame], -1 when it is too short to hold one.
+  int _recordVersionOf(Frame frame) {
+    // Where the record-version byte sits is registry data, not a literal.
+    final vAt = (_session?.entry ?? kWhoopGen4).innerVersionOffset;
+    return frame.inner.length > vAt ? frame.inner[vAt] : -1;
+  }
+
+  void _ingestHistoricalRecord(Frame frame, {DrainController? into}) {
     final target = into ?? _drain;
     final pt = frame.packetType;
     if (pt != PacketType.historicalData) return;
-    // Where the record-version byte sits is registry data, not a literal.
-    final vAt = (_session?.entry ?? kWhoopGen4).innerVersionOffset;
-    final recType = frame.inner.length > vAt ? frame.inner[vAt] : -1;
+    final recType = _recordVersionOf(frame);
     final counter = _counterFromInner(frame.inner);
     // Explicit, observable band-reboot signal — see CounterRegressionDetector.
     // 0 is _counterFromInner's fallback for a too-short frame, not a real

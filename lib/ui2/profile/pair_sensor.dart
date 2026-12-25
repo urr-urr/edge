@@ -304,10 +304,10 @@ class _PairSensorScreenState extends State<PairSensorScreen>
       id = await AccessorySetup.showSensorPicker([widget.entry.service],
           name: askName, label: askName == null ? null : widget.entry.label);
     } on PlatformException catch (e) {
-      failure = l?.pairSensorCouldNotPair(e.message ?? e.code) ??
+      failure = l?.pairSensorCouldNotPair(errorText(l, e.message ?? e.code)) ??
           'Could not pair that device: ${e.message ?? e.code}';
     } catch (e) {
-      failure = l?.pairSensorCouldNotPair(e.toString()) ??
+      failure = l?.pairSensorCouldNotPair(errorText(l, e)) ??
           'Could not pair that device: $e';
     } finally {
       await IosBleRestore.reacquireCentral();
@@ -385,7 +385,7 @@ class _PairSensorScreenState extends State<PairSensorScreen>
           ? await widget.onPicked!(device)
           : await _pairPlain(device, label, earlierBand);
     } catch (e) {
-      failure = l?.pairSensorCouldNotPair(e.toString()) ??
+      failure = l?.pairSensorCouldNotPair(errorText(l, e)) ??
           'Could not pair that device: $e';
     }
     if (!mounted) return;
@@ -468,7 +468,7 @@ class _PairSensorScreenState extends State<PairSensorScreen>
           confirmation: confirmation);
     } catch (e) {
       return PairOutcome.failed(
-          l?.pairSensorCouldNotPair(e.toString()) ??
+          l?.pairSensorCouldNotPair(errorText(l, e)) ??
               'Could not pair that device: $e');
     }
   }
@@ -690,7 +690,8 @@ class PairSensorView extends StatelessWidget {
                   const SizedBox(height: S.x4),
                   StatusCard(
                     l?.pairSensorThatDidNotWork ?? 'That did not work',
-                    problem!,
+                    // Fork: what the link itself refuses with is English.
+                    uiText(c, problem!),
                     icon: LucideIcons.circleAlert,
                   ),
                 ],

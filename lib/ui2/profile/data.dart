@@ -35,6 +35,7 @@ import '../../data/manual_export.dart';
 import '../../data/substrate_archive.dart' show SubstrateArchivePolicy;
 import '../../import/backup_crypto.dart';
 import '../../l10n/app_localizations.dart';
+import '../../l10n/display_text.dart';
 import '../../l10n/date_text.dart' show displayDate;
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
@@ -199,7 +200,7 @@ class _DataScreenState extends State<DataScreen> {
       // Closing the passphrase prompt is a decision. "Failed:" over it would
       // report the user's own choice back to them as a fault.
     } catch (e) {
-      _say(l?.dataFailed(e.toString()) ?? 'Failed: $e',
+      _say(l?.dataFailed(errorText(l, e)) ?? 'Failed: $e',
           failed: true);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1138,7 +1139,7 @@ class _DataScreenState extends State<DataScreen> {
                           'Scores every day again from what is stored. Needed '
                               'after a long-haul flight, and after an import that '
                               'landed days out of order',
-                      value: app.reanalyzeProgress,
+                      value: uiText(c, app.reanalyzeProgress),
                       onTap: _busy || app.reanalyzing
                           ? null
                           : () => _run(() => _reanalyze(app))),

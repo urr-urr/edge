@@ -55,7 +55,7 @@ class SleepWidgetProvider : HomeWidgetProvider() {
                 // Efficiency when the night has one, the reason when it does
                 // not, and nothing at all when there is neither — never a dash.
                 val foot = when {
-                    r.measured && eff >= 0 -> "$eff% efficient"
+                    r.measured && eff >= 0 -> context.getString(R.string.widget_sleep_efficient, eff)
                     !r.measured -> r.why
                     else -> ""
                 }

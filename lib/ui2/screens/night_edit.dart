@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import '../../data/day_label.dart' show todayLabel;
 import '../../data/db.dart';
 import '../../data/night_log.dart';
+import '../../l10n/app_localizations.dart';
 import '../../notify/relay_night.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClockOf;
@@ -438,18 +439,19 @@ class _NightEditScreenState extends State<NightEditScreen> {
   bool _busy = false;
   String? _error;
 
-  int _anchor(TimeOfDay t) =>
-      anchorNightTime(widget.day, t.hour, t.minute) ??
+  int _anchor(TimeOfDay t, bool end) =>
+      anchorNightTime(widget.day, t.hour, t.minute, end: end) ??
       DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
-  Future<int?> _pick(int? current, String help) async {
+  /// [end]: a time the night ends at, see [anchorNightTime].
+  Future<int?> _pick(int? current, String help, {bool end = false}) async {
     final init = current == null
         ? TimeOfDay.now()
         : TimeOfDay.fromDateTime(
             DateTime.fromMillisecondsSinceEpoch(current * 1000));
     final t = await showTimePicker(
         context: context, initialTime: init, helpText: help);
-    return t == null ? null : _anchor(t);
+    return t == null ? null : _anchor(t, end);
   }
 
   String _clock(int? ts) => ts == null
@@ -534,7 +536,9 @@ class _NightEditScreenState extends State<NightEditScreen> {
       final counts = await write(app);
       if (mounted) Navigator.of(context).pop(counts);
     } catch (e) {
-      if (mounted) setState(() => (_busy = false, _error = '$e'));
+      if (!mounted) return;
+      final l = AppLocalizations.of(context);
+      setState(() => (_busy = false, _error = errorText(l, e)));
     }
   }
 
@@ -625,14 +629,15 @@ class _NightEditScreenState extends State<NightEditScreen> {
                 _row(c, LucideIcons.eye,
                     tr(c, 'Woke up for good', 'Endgültig wach'), _awake,
                     () async {
-                  final v =
-                      await _pick(_awake, tr(c, 'WOKE UP', 'WACH GEWORDEN'));
+                  final v = await _pick(
+                      _awake, tr(c, 'WOKE UP', 'WACH GEWORDEN'), end: true);
                   if (v != null) setState(() => _awake = v);
                 }, onClear: () => setState(() => _awake = null)),
                 Divider(color: p.line, height: 1),
                 _row(c, LucideIcons.sunrise, tr(c, 'Got up', 'Aufgestanden'),
                     _up, () async {
-                  final v = await _pick(_up, tr(c, 'GOT UP', 'AUFGESTANDEN'));
+                  final v = await _pick(
+                      _up, tr(c, 'GOT UP', 'AUFGESTANDEN'), end: true);
                   if (v != null) setState(() => _up = v);
                 }, onClear: () => setState(() => _up = null)),
               ]),

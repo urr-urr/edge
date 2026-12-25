@@ -381,7 +381,8 @@ class _LogWorkoutState extends State<LogWorkout> {
         });
         return;
       }
-      nav.pop(true);
+      // Edge+ (fork): left while it was saving, the page below would close.
+      if (mounted) nav.pop(true);
     } on ActivityReviewException catch (e) {
       var mergeGone = false;
       try {
@@ -443,7 +444,7 @@ class _LogWorkoutState extends State<LogWorkout> {
       }
     } on ManualWindowException catch (e) {
       if (mounted) {
-        setState(() { _saving = false; _failed = e.error.message; });
+        setState(() { _saving = false; _failed = errorText(l, e.error.message); });
       }
     } catch (_) {
       if (mounted) {
@@ -513,7 +514,7 @@ class _LogWorkoutState extends State<LogWorkout> {
                 if (bad != null)
                   StatusCard(
                       l?.logWorkoutWindowInvalidTitle ?? 'That window will not save',
-                      bad.message,
+                      errorText(l, bad.message),
                       icon: LucideIcons.triangleAlert)
                 else if (missesOne)
                   StatusCard(
@@ -589,7 +590,7 @@ String _reviewMessage(ActivityReviewException e, AppLocalizations? l) =>
         l?.activityMergeSavedOtherType,
       null => null,
     } ??
-    e.message;
+    errorText(l, e.message);
 
 /// The activity list, searchable. The picker proper (`ActivityPicker`) starts a
 /// LIVE session; this one only names a window that has already happened.

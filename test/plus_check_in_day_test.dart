@@ -28,7 +28,7 @@ const _done = {'custom_reading': JournalMetricValue(1)};
 
 class _Repo extends LocalRepositoryImpl {
   _Repo() : super(getProfileMap: () => const <String, dynamic>{'age': 34});
-  bool broken = false;
+  bool broken = false, full = false;
 
   @override
   Future<Map<String, JournalMetricValue>> getJournalMetrics(String date) =>
@@ -41,6 +41,7 @@ class _Repo extends LocalRepositoryImpl {
   @override
   Future<void> editJournalMetrics(String date,
       void Function(Map<String, JournalMetricValue> day) edit) async {
+    if (full) throw StateError('database or disk is full');
     final day = {...await LocalDb.journalMetricsForDay(date)};
     edit(day);
     await LocalDb.putJournalMetrics(date, day);
@@ -240,6 +241,22 @@ void main() {
     await showsTicked(t, false);
     await t.tap(find.text('Reading'));
     await storedTicks(t, {_tue, _wed, _thu});
+  });
+
+  testWidgets('a tap that could not be saved says so', (t) async {
+    now = DateTime(2026, 12, 23, 10);
+    await open(t);
+    await showsTicked(t, false);
+    repo.full = true;
+    await t.tap(find.text('Reading'));
+    await settle(t);
+    expect(find.text('Could not save. Try again.'), findsOneWidget);
+    await showsTicked(t, false);
+
+    repo.full = false; // and the next tap is taken again
+    await t.tap(find.text('Reading'));
+    await showsTicked(t, true);
+    await storedTicks(t, {_tue, _wed});
   });
 
   testWidgets('a habit for certain weekdays is asked for on those',

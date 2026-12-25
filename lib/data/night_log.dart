@@ -512,13 +512,14 @@ bool _sameSpans(List<WakeSpan> a, List<WakeSpan> b) {
 }
 
 /// A clock time entered for the night of [day]: evening times (from 15:00)
-/// are the evening before, morning times the day itself. Epoch seconds, or
-/// null for a malformed label.
-int? anchorNightTime(String day, int hour, int minute) {
+/// are the evening before, morning times the day itself. The [end] of the night
+/// is always on the day itself, which is the day it ends on: also for someone
+/// who sleeps until 15:30. Epoch seconds, or null for a malformed label.
+int? anchorNightTime(String day, int hour, int minute, {bool end = false}) {
   final start = localDayStartSec(day);
   if (start == null) return null;
   final base = DateTime.fromMillisecondsSinceEpoch(start * 1000);
-  final d = hour >= 15
+  final d = hour >= 15 && !end
       ? DateTime(base.year, base.month, base.day - 1, hour, minute)
       : DateTime(base.year, base.month, base.day, hour, minute);
   return d.millisecondsSinceEpoch ~/ 1000;

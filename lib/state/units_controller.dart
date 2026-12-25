@@ -6,7 +6,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../l10n/decimal_text.dart' show parseTypedNumber;
+import '../l10n/decimal_text.dart' show displayFixed, parseTypedNumber;
 
 enum UnitSystem { metric, imperial }
 
@@ -59,6 +59,10 @@ class UnitsController extends ChangeNotifier {
   String _trim(num v) =>
       v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1);
 
+  // Edge+ (fork): [_trim] fills text fields; what is only read takes the
+  // reader's decimal sign, like every other figure in the app.
+  String _shown(num v) => displayFixed(v, v == v.roundToDouble() ? 0 : 1);
+
   /// "70 kg" / "154 lb".
   ///
   /// The odd one out: it still answers a bare dash for null, because its one
@@ -67,7 +71,7 @@ class UnitsController extends ChangeNotifier {
   /// the next time that screen is open for edit.
   String weight(num? kg) {
     if (kg == null) return '—';
-    return isImperial ? '${(kg / _kgPerLb).round()} lb' : '${_trim(kg)} kg';
+    return isImperial ? '${(kg / _kgPerLb).round()} lb' : '${_shown(kg)} kg';
   }
 
   /// "180 cm" / "5′11″", or null when there is no height to show. NULL, not a
@@ -75,7 +79,7 @@ class UnitsController extends ChangeNotifier {
   /// that does must say so rather than print a placeholder.
   String? height(num? cm) {
     if (cm == null) return null;
-    if (!isImperial) return '${_trim(cm)} cm';
+    if (!isImperial) return '${_shown(cm)} cm';
     final totalIn = (cm / _cmPerIn).round();
     return "${totalIn ~/ 12}′${totalIn % 12}″";
   }
@@ -94,7 +98,7 @@ class UnitsController extends ChangeNotifier {
   /// on why this is not a dash.
   String? distance(double? meters, {int decimals = 2}) {
     if (meters == null) return null;
-    return '${distanceValue(meters).toStringAsFixed(decimals)} $distanceUnit';
+    return '${displayFixed(distanceValue(meters), decimals)} $distanceUnit';
   }
 
   /// "/km" / "/mi".
@@ -157,7 +161,7 @@ class UnitsController extends ChangeNotifier {
       return null;
     }
     final perHour = metersPerSec * 3600 / distanceUnitMeters;
-    return '${perHour.toStringAsFixed(decimals)} $speedUnit';
+    return '${displayFixed(perHour, decimals)} $speedUnit';
   }
 
   /// Instantaneous pace from a live speed (m/s) → "5:30 /km" — the LIVE

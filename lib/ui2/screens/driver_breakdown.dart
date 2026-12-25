@@ -31,6 +31,7 @@ import '../../l10n/app_localizations.dart';
 import '../../l10n/decimal_text.dart';
 import '../../l10n/presentation_text.dart';
 import '../../models/metric.dart' show whyFromNote;
+import '../../state/locale_controller.dart';
 import '../ui2.dart';
 import 'home_screen.dart'
     show denseDays, driverLabel, metricValue, pointsOf, unitBeside;
@@ -128,7 +129,9 @@ class DriverFacts {
 
   /// The plain name. `driverLabel`, not `spec.title` — this row says "Breathing
   /// rate", and its own chart must not be headed "Respiratory rate".
-  String get label => driverLabel(key);
+  /// Fork: in the app's language. Without the localizations this stayed English.
+  String get label => driverLabel(
+      key, lookupAppLocalizations(Locale(LocaleController.displayLanguageCode)));
 
   /// Skin temperature is a raw uncalibrated ADC deviation. Its spec suppresses
   /// the chart for that reason, and the same flag suppresses the NUMBERS: a row

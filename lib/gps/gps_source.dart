@@ -120,7 +120,8 @@ class GpsSource {
   static GpsSample _toSample(Position p) => GpsSample(
         lat: p.latitude,
         lng: p.longitude,
-        alt: p.altitude,
+        // Edge+ (fork): 0.0 stands for "no altitude in this fix", not sea level.
+        alt: p.hasAltitude ? p.altitude : null,
         accuracy: p.accuracy,
         // Negative speed is a known platform artifact (bad fix) — treat as
         // unknown rather than a real negative pace.

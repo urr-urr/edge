@@ -216,6 +216,13 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
       });
       unawaited(app.refreshAiReminders());
       await _load();
+    } catch (_) {
+      // Fork: said like a missed habit tick. A tap that did nothing, without a
+      // word, reads as saved.
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(AppLocalizations.of(context)?.wellnessCouldNotSave ??
+              'Could not save. Try again.')));
     } finally {
       if (mounted) setState(() => _writing = false);
     }

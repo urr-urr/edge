@@ -1278,7 +1278,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))),
+          SnackBar(
+              content: Text(errorText(AppLocalizations.of(context), e))),
         );
       }
       return;
@@ -2332,7 +2333,7 @@ class MedRow extends StatelessWidget {
                     style: F.body.copyWith(color: taken ? p.ink3 : p.ink),
                   ),
                   Text(
-                    '${slot.def.doseLabel} · ${slot.timeLabel} · '
+                    '${uiText(c, slot.def.doseLabel)} · ${slot.timeLabel} · '
                     '${_stateLabel(l, slot.state)}',
                     style: F.over.copyWith(color: p.ink3),
                   ),

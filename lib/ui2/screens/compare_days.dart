@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../l10n/decimal_text.dart';
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/vitals_only.dart';
@@ -159,7 +160,7 @@ class _CompareDaysState extends State<CompareDays> {
   String _fmt(String k, num? v) {
     if (v == null) return '—';
     if (k == 'sleep') return hm(v);
-    return k == 'strain' ? v.toStringAsFixed(1) : '${v.round()}';
+    return k == 'strain' ? displayFixed(v, 1) : '${v.round()}';
   }
 
   String _fmtDiff(String k, num? d) {

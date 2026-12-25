@@ -14,6 +14,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../l10n/decimal_text.dart';
 import '../../data/export_retention.dart' show pruneSharedReports;
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
@@ -121,7 +122,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       files.add(r.blob);
       final mb = r.blob.lengthSync() / (1024 * 1024);
       _setStep(l.reportStageUploading(
-          mb >= 10 ? '${mb.round()}' : mb.toStringAsFixed(1)));
+          mb >= 10 ? '${mb.round()}' : displayFixed(mb, 1)));
       final sent = await sendReport(reportServerMeta(draft, r.meta), r.blob);
       if (mounted) {
         // contact stays; the ID card and My reports keep the reference

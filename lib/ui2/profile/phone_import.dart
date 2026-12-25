@@ -34,6 +34,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:openstrap_analytics/onehz.dart' as ana;
 import 'package:provider/provider.dart';
 
+import '../../l10n/decimal_text.dart';
 import '../../data/db.dart';
 import '../../health/health_import_state.dart';
 import '../../health/health_measurement_import.dart';
@@ -133,7 +134,8 @@ class _PhoneImportState extends State<PhoneImport> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _note = AppLocalizations.of(context)?.dataFailed(e.toString()) ??
+          _note = AppLocalizations.of(context)?.dataFailed(
+                  errorText(AppLocalizations.of(context), e)) ??
               'Failed: $e';
           _noteFailed = true;
         });
@@ -330,22 +332,22 @@ class _PhoneImportState extends State<PhoneImport> {
                       cmp.disagrees
                           ? (l?.phoneImportDisagreeBody(
                                   storeName,
-                                  cmp.deltaBpm.abs().toStringAsFixed(1),
+                                  displayFixed(cmp.deltaBpm.abs(), 1),
                                   cmp.deltaBpm > 0
                                       ? (l.phoneImportHigher)
                                       : (l.phoneImportLower),
                                   cmp.bandNights) ??
                               '$storeName puts your resting heart rate '
-                                  '${cmp.deltaBpm.abs().toStringAsFixed(1)} bpm '
+                                  '${displayFixed(cmp.deltaBpm.abs(), 1)} bpm '
                                   '${cmp.deltaBpm > 0 ? 'higher' : 'lower'} than '
                                   'this band over ${cmp.bandNights} nights. They '
                                   'measure different things, so it stays unused.')
                           : (l?.phoneImportAgreeBody(
                                   cmp.bandNights,
-                                  cmp.deltaBpm.abs().toStringAsFixed(1),
+                                  displayFixed(cmp.deltaBpm.abs(), 1),
                                   storeName) ??
                               'Over ${cmp.bandNights} nights the band lands within '
-                                  '${cmp.deltaBpm.abs().toStringAsFixed(1)} bpm of '
+                                  '${displayFixed(cmp.deltaBpm.abs(), 1)} bpm of '
                                   'what $storeName said. It still is not used for '
                                   'anything.'),
                       icon: cmp.disagrees
@@ -426,7 +428,7 @@ class _PhoneImportState extends State<PhoneImport> {
 String _formatValue(Object? v) {
   final d = (v as num?)?.toDouble();
   if (d == null) return '';
-  return d == d.roundToDouble() ? '${d.round()}' : d.toStringAsFixed(1);
+  return d == d.roundToDouble() ? '${d.round()}' : displayFixed(d, 1);
 }
 
 

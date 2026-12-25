@@ -40,8 +40,15 @@ class _FakeNotify implements NotificationService {
     return true;
   }
 
+  /// What the OS shows and what it still has to come. Unset, everything
+  /// scheduled counts as showing.
+  Set<int>? showing, pending;
+
   @override
-  Future<Set<int>?> activeIds() async => scheduled.keys.toSet();
+  Future<Set<int>?> activeIds() async => showing ?? scheduled.keys.toSet();
+
+  @override
+  Future<Set<int>?> pendingIds() async => pending;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -438,6 +445,56 @@ void main() {
       await guard.start(at(first), firedEpochSec: null);
       expect(guard.active, isFalse);
       expect(n.scheduled.values, [rings(second)]);
+    });
+
+    group('reported late, its phone alarm set ahead had its time', () {
+      late int ahead;
+      setUp(() async {
+        // The band's alarm three minutes ago, its phone alarm one minute ago.
+        first = _sec(DateTime.now()) - 180;
+        now = at(first - 60);
+        n.scheduled.clear();
+        SharedPreferences.setMockInitialValues({
+          'plus_wake_upcoming': '$first:${NotificationService.idWakeAheadBase}:2',
+        });
+        await Prefs.reload();
+        ahead = NotificationService.idWakeAheadBase;
+        now = at(first + 180);
+      });
+
+      test('stopped on the lock screen: it does not start over', () async {
+        n
+          ..showing = {}
+          ..pending = {};
+        await guard.start(at(first), firedEpochSec: first);
+        expect(guard.active, isFalse);
+        expect(n.scheduled, isEmpty);
+        expect(upFor, [first]);
+      });
+
+      test('still ringing: the band buzzes too', () async {
+        n
+          ..showing = {ahead}
+          ..pending = {};
+        await guard.start(at(first), firedEpochSec: first);
+        expect(guard.active, isTrue);
+        expect(n.scheduled.keys, [backup]);
+      });
+
+      test('it never rang, or the OS does not say: wake in full', () async {
+        n
+          ..showing = {}
+          ..pending = {ahead};
+        await guard.start(at(first), firedEpochSec: first);
+        expect(guard.active, isTrue);
+        expect(n.scheduled.keys, [backup]);
+      });
+
+      test('no answer from the OS: wake in full', () async {
+        n.showing = {};
+        await guard.start(at(first), firedEpochSec: first);
+        expect(guard.active, isTrue);
+      });
     });
 
     test('the band still buzzes for the first: full time for the second too',

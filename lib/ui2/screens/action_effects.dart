@@ -306,8 +306,9 @@ class _ActionCard extends StatelessWidget {
     unawaited(showModalBottomSheet<void>(
       context: c,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x5),
           child: Column(
             mainAxisSize: MainAxisSize.min,

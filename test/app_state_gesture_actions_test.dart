@@ -192,14 +192,24 @@ void main() {
       expect(post.note, 'felt good');
     });
 
-    test('a journal read that fails starts the day clean and still posts',
+    // Fork: postJournal replaces the day, so a clean start would erase it.
+    test('a journal read that fails writes nothing, and the next tap works',
         () async {
       final (rig, repo) = await newRig(DeviceAction.markMoment);
+      repo.entries.add(
+          {'date': todayLabel(), 'tags': ['gym'], 'note': 'felt good'});
       repo.getJournalThrows = StateError('no journal');
       await tap(rig);
+      await until(() => rig.app.logLines
+          .any((l) => l.startsWith('[gesture] mark moment failed')));
+      expect(repo.journalPosts, isEmpty);
+      expect(haptics.calls, isEmpty);
+      await latchSettles();
+      repo.getJournalThrows = null;
+      await tap(rig);
       await until(() => repo.journalPosts.isNotEmpty);
-      expect(repo.journalPosts.single.tags.single, matches(stamp));
-      expect(repo.journalPosts.single.note, '');
+      expect(repo.journalPosts.single.tags.first, 'gym');
+      expect(repo.journalPosts.single.note, 'felt good');
     });
 
     test('a failing post is logged, plays no haptic, and the next tap works',

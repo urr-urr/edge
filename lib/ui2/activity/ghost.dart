@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../l10n/decimal_text.dart';
 import '../../gps/ghost_math.dart';
 import '../../gps/route_models.dart';
 import '../../l10n/app_localizations.dart';
@@ -62,10 +63,10 @@ String ghostGapText(double meters, [UnitsController? u]) {
   if (u != null && u.isImperial) {
     final ft = m / 0.3048;
     return ft >= 528
-        ? '${(m / 1609.344).toStringAsFixed(1)} mi'
+        ? '${displayFixed(m / 1609.344, 1)} mi'
         : '${ft.round()} ft';
   }
-  if (m >= 1000) return '${(m / 1000).toStringAsFixed(1)} km';
+  if (m >= 1000) return '${displayFixed(m / 1000, 1)} km';
   return '${m.round()} m';
 }
 
@@ -76,7 +77,7 @@ String ghostSplitKm(GhostSplit s) {
       (s.fromM % 1000 < 1 || s.fromM % 1000 > 999) &&
       (s.toM - s.fromM - 1000).abs() < 1;
   if (whole) return '${(s.fromM / 1000).round() + 1}';
-  String k(double m) => (m / 1000).toStringAsFixed(1);
+  String k(double m) => displayFixed(m / 1000, 1);
   return '${k(s.fromM)}-${k(s.toM)}';
 }
 
@@ -653,7 +654,7 @@ typedef GhostPick = ({GhostCandidate? picked});
 String ghostCandidateLabel(BuildContext c, GhostCandidate g) {
   final dist =
       unitsOf(c)?.distance(g.distanceM) ??
-      '${(g.distanceM / 1000).toStringAsFixed(2)} km';
+      '${displayFixed(g.distanceM / 1000, 2)} km';
   return '${displayDate(c, g.start)} · $dist · ${_clock(g.durationSec)}';
 }
 

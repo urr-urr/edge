@@ -314,14 +314,14 @@ String loadText(BuildContext c, double v, UnitsController? u) {
   if (u == null) {
     return v == v.roundToDouble()
         ? '${v.round()} ${uiText(c, 'kg')}'
-        : '${v.toStringAsFixed(1)} ${uiText(c, 'kg')}';
+        : '${displayFixed(v, 1)} ${uiText(c, 'kg')}';
   }
-  if (!u.isImperial) return '${u.weightField(v)} ${uiText(c, u.weightUnit)}';
+  if (!u.isImperial) return '${displayFixed(v, v == v.roundToDouble() ? 0 : 1)} ${uiText(c, u.weightUnit)}';
   // Same half-pound steps the logger and the live list use.
   final lb = roundLbHalf(u.weightValue(v));
   final n = lb == lb.roundToDouble()
       ? '${lb.round()}'
-      : lb.toStringAsFixed(1);
+      : displayFixed(lb, 1);
   return '$n ${uiText(c, u.weightUnit)}';
 }
 
@@ -1266,7 +1266,7 @@ class SessionStats extends StatelessWidget {
     final rows = <Widget>[];
     for (final s in sessionStats(r, unitsOf(c))) {
       if (rows.isNotEmpty) rows.add(Divider(color: p.line, height: S.x5));
-      final (value, unit) = splitStatUnit(s.$2);
+      final (value, unit) = splitStatUnit(uiText(c, s.$2));
       rows.add(
         PosterStatRow(
           icon: statIcon(s.$1),
@@ -2241,7 +2241,7 @@ class _ActivitySummaryState extends State<ActivitySummary> {
       return l?.activitySummaryCaloriesNeedWeight ??
           'Calories need your weight.';
     }
-    final met = a.met?.toStringAsFixed(1);
+    final met = a.met == null ? null : displayFixed(a.met!, 1);
     if (r.calories == null) {
       // Vitals only has no Strain row for the second message to point at.
       return r.strain == null || VitalsOnlyMode.instance.on
@@ -3132,7 +3132,7 @@ class _ActivitySummaryState extends State<ActivitySummary> {
                         child: Text(
                             r.splits[i].km >= .95
                                 ? '${i + 1}'
-                                : r.splits[i].km.toStringAsFixed(1),
+                                : displayFixed(r.splits[i].km, 1),
                             style: F.cap.copyWith(color: p.ink3))),
                     SizedBox(
                         width: 46,

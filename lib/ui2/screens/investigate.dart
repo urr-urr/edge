@@ -616,7 +616,7 @@ class _InvestigateState extends DetailState<Investigate, InvestigateData> {
       MonoTable(l?.investigateNightShape ?? 'Night shape', [
         (l?.investigateBinWidth ?? 'Bin width',
             widthMin == null ? '—' : '${widthMin.round()} min'),
-        (l?.investigateBinsRead ?? 'Bins read', '$drawn of ${bins.length}'),
+        (l?.investigateBinsRead ?? 'Bins read', tr(c, '$drawn of ${bins.length}', '$drawn von ${bins.length}')),
         (l?.investigateFirstThird ?? 'First third', ms(v['first_third_ms'])),
         (l?.investigateLastThird ?? 'Last third', ms(v['last_third_ms'])),
         // A ratio, printed as a ratio. No adjective, no direction word, no
@@ -739,14 +739,14 @@ class _InvestigateState extends DetailState<Investigate, InvestigateData> {
         (l?.investigateStillStretchesOutsideSleep ??
             'Still stretches outside sleep', '${awake.length}'),
         (l?.investigateLowest ?? 'Lowest',
-            '${displayFixed(awake.first, 1)} br/min'),
+            '${displayFixed(awake.first, 1)} ${uiText(context, 'br/min')}'),
         // The next one up, so the lowest is readable as one of several rather
         // than as a lone reading. Not a median of the day — these windows are
         // the stillest slices of it, not a sample of it.
         (l?.investigateNextLowest ?? 'Next lowest',
-            '${displayFixed(awake[1], 1)} br/min'),
+            '${displayFixed(awake[1], 1)} ${uiText(context, 'br/min')}'),
         (l?.investigateHighestOfThem ?? 'Highest of them',
-            '${displayFixed(awake.last, 1)} br/min'),
+            '${displayFixed(awake.last, 1)} ${uiText(context, 'br/min')}'),
       ]),
       const SizedBox(height: S.x3),
       Surface(
@@ -994,9 +994,11 @@ class _InvestigateState extends DetailState<Investigate, InvestigateData> {
       tstSec: tst * 60,
       confidence: conf ?? 0.0,
     );
-    String row(int exact, ana.StageInterval i) =>
-        '$exact min · shown as ${(i.loSec / 60).round()}–'
-        '${(i.hiSec / 60).round()} min';
+    String row(int exact, ana.StageInterval i) {
+      final lo = (i.loSec / 60).round(), hi = (i.hiSec / 60).round();
+      return tr(context, '$exact min · shown as $lo–$hi min',
+          '$exact min · angezeigt als $lo–$hi min');
+    }
     return [
       const SizedBox(height: S.x3),
       MonoTable(l?.investigateStageMinutesAsCounted ?? 'Stage minutes, as counted', [

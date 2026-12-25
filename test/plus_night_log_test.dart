@@ -160,6 +160,10 @@ void main() {
         DateTime(2026, 11, 30, 23, 15));
     expect(DateTime.fromMillisecondsSinceEpoch(wake * 1000),
         DateTime(2026, 12, 1, 6, 40));
+    // Slept until the afternoon: the night still ends on its own day.
+    final late = anchorNightTime('2026-12-01', 15, 30, end: true)!;
+    expect(DateTime.fromMillisecondsSinceEpoch(late * 1000),
+        DateTime(2026, 12, 1, 15, 30));
   });
 
   test('marks belong to the night ending that morning', () {

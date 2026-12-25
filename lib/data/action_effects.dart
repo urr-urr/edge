@@ -279,12 +279,23 @@ List<double> benjaminiHochberg(List<double> ps) {
 }
 
 /// Two-sided p of Welch's t-test, or 1 when both groups are flat and equal.
+///
+/// Two flat groups that differ have no scatter for it to work with, and it
+/// would call them certain. Ratings from 1 to 5 are flat easily: three 4s
+/// against three 3s. So those get what the counts alone allow, the chance that
+/// a shuffle of the days separates them as cleanly: 1 in 10 for three against
+/// three.
 double welchP(List<double> a, List<double> b) {
   final n1 = a.length.toDouble(), n2 = b.length.toDouble();
   final m1 = _mean(a), m2 = _mean(b);
   final v1 = _var(a, m1), v2 = _var(b, m2);
   final se2 = v1 / n1 + v2 / n2;
-  if (se2 <= 0) return m1 == m2 ? 1.0 : 0.0;
+  if (se2 <= 0) {
+    if (m1 == m2) return 1;
+    final ways = math.exp(
+        _lgamma(n1 + n2 + 1) - _lgamma(n1 + 1) - _lgamma(n2 + 1));
+    return math.min(1, 2 / ways);
+  }
   final t = (m1 - m2) / math.sqrt(se2);
   final den = (v1 / n1) * (v1 / n1) / (n1 - 1) + (v2 / n2) * (v2 / n2) / (n2 - 1);
   final df = den <= 0 ? n1 + n2 - 2 : se2 * se2 / den;

@@ -46,7 +46,6 @@ void main() {
     };
     await rig.app.debugAfterDrain();
     expect(derivedSteps, 0);
-    final revision = rig.app.insightsRevision.value;
     final gate = Completer<void>();
     var reads = 0;
     sensor((call) async {
@@ -66,6 +65,9 @@ void main() {
     await rig.jobQueued('derive_light');
     await rig.settleDerive(const Duration(seconds: 8));
     expect(derivedSteps, 0, reason: 'the old pass is not the new result');
+    // Fork: the stored rows already moved the revision once (the wake day reads
+    // them directly); what counts here is the pass publishing its own.
+    final revision = rig.app.insightsRevision.value;
     timers.activeOneShot(const Duration(seconds: 8)).single.fire();
     await rig.waitFor(() => rig.app.insightsRevision.value > revision);
     expect(derivedSteps, reads * 12);

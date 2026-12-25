@@ -9,6 +9,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../l10n/decimal_text.dart';
 import '../../data/day_label.dart';
 import '../../data/served_readiness.dart';
 import '../../health/cuff_readings.dart';
@@ -358,8 +359,8 @@ class CuffReadingRow extends StatelessWidget {
     final b = sameDay;
     final context = [
       if (b?.sleepH case final h?)
-        l?.bpBandSleep(h.toStringAsFixed(1)) ??
-            'Sleep ${h.toStringAsFixed(1)} h',
+        l?.bpBandSleep(displayFixed(h, 1)) ??
+            'Sleep ${displayFixed(h, 1)} h',
       if (b?.recovery case final v?)
         l?.bpBandRecovery(v.round().toString()) ?? 'Recovery ${v.round()}',
     ];

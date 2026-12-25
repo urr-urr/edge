@@ -432,13 +432,19 @@ class _InitFailed extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('OpenStrap could not start',
+                Text(tr(c, 'OpenStrap could not start',
+                        'OpenStrap konnte nicht starten'),
                     style: F.t2.copyWith(color: p.ink)),
                 const SizedBox(height: 8),
                 Text(
-                  'Your data is still on this device — nothing was deleted. '
-                  'This is a start-up step failing, and it will fail the same '
-                  'way each launch until it is fixed.',
+                  tr(
+                      c,
+                      'Your data is still on this device — nothing was deleted. '
+                          'This is a start-up step failing, and it will fail the same '
+                          'way each launch until it is fixed.',
+                      'Deine Daten sind noch auf diesem Gerät, nichts wurde '
+                          'gelöscht. Ein Schritt beim Start schlägt fehl, und das '
+                          'bleibt bei jedem Start so, bis es behoben ist.'),
                   style: F.body.copyWith(color: p.ink2, height: 1.5),
                 ),
                 const SizedBox(height: 16),
@@ -450,14 +456,16 @@ class _InitFailed extends StatelessWidget {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: SelectableText(
-                    app.initError ?? 'No error was recorded.',
+                    app.initError ??
+                        tr(c, 'No error was recorded.',
+                            'Es wurde kein Fehler aufgezeichnet.'),
                     style: F.cap.copyWith(color: p.ink2),
                   ),
                 ),
                 const SizedBox(height: 20),
                 FilledButton(
                   onPressed: app.retryInit,
-                  child: const Text('Try again'),
+                  child: Text(tr(c, 'Try again', 'Erneut versuchen')),
                 ),
               ],
             ),
@@ -827,14 +835,17 @@ class _LiveSessionBar extends StatelessWidget {
           border: Border(top: BorderSide(color: p.line)),
         ),
         child: Pressable(
-          semanticLabel: 'Finish the session that is still running',
+          semanticLabel: tr(c, 'Finish the session that is still running',
+              'Das noch laufende Training beenden'),
           onTap: () => app.stopWorkout(),
           child: Padding(
             padding:
                 const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x3),
             child: Row(children: [
               Expanded(
-                child: Text('Session running — tap to finish',
+                child: Text(
+                    tr(c, 'Session running — tap to finish',
+                        'Training läuft – zum Beenden tippen'),
                     style: F.body.copyWith(color: p.ink)),
               ),
               Icon(LucideIcons.square, size: 18, color: p.ink3),
@@ -849,7 +860,8 @@ class _LiveSessionBar extends StatelessWidget {
         border: Border(top: BorderSide(color: p.line)),
       ),
       child: Pressable(
-        semanticLabel: 'Back to your ${a.name.toLowerCase()} session',
+        semanticLabel: tr(c, 'Back to your ${a.name.toLowerCase()} session',
+            'Zurück zum Training: ${a.displayName(c)}'),
         onTap: () => _resume(c),
         child: Padding(
           padding: const EdgeInsets.symmetric(
@@ -867,12 +879,12 @@ class _LiveSessionBar extends StatelessWidget {
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(a.name,
+                    Text(a.displayName(c),
                         style: F.body.copyWith(
                             color: p.ink, fontWeight: FontWeight.w600),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis),
-                    Text('Session running',
+                    Text(tr(c, 'Session running', 'Training läuft'),
                         style: F.over.copyWith(color: p.ink3)),
                   ]),
             ),

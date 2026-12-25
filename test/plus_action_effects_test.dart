@@ -29,9 +29,12 @@ void main() {
       expect(studentTwoSidedP(0, 10), closeTo(1, 1e-9));
     });
 
-    test('flat groups: equal is no difference, unequal is total', () {
+    test('flat groups: equal is no difference, unequal is what the counts allow',
+        () {
       expect(welchP([2, 2, 2], [2, 2, 2]), 1);
-      expect(welchP([2, 2, 2], [3, 3, 3]), 0);
+      // One of the 20 ways to deal six days out, on either side.
+      expect(welchP([2, 2, 2], [3, 3, 3]), closeTo(0.1, 1e-6));
+      expect(welchP(List.filled(8, 2), List.filled(8, 3)), lessThan(0.001));
     });
 
     test('Benjamini–Hochberg in input order, monotone', () {
