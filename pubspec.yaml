@@ -6,7 +6,7 @@ publish_to: 'none'
 # Watch App" targets in ios/Runner.xcodeproj/project.pbxproj — they aren't wired
 # to FLUTTER_BUILD_NAME/FLUTTER_BUILD_NUMBER. See guides/IOS_INSTALLATION.md
 # "Version Numbers".
-version: 0.14.0-plus.25+108
+version: 0.14.0-plus.26+109
 
 environment:
   sdk: ^3.11.4
@@ -790,6 +790,8 @@ flutter:
     # Lucide glyph can't stand in for GitHub/Discord/Reddit's own logos.
     # Official simple-icons SVGs, single fill path, tinted at paint time.
     - assets/icons/
+    # One blurred motion texture for the streak share card, turned to each tier's colour.
+    - assets/streak/
     # Exercise drawings, CC BY-SA 4.0 (NOTICE.md). Written by
     # tool/update_exercise_drawings.dart.
     - assets/exercise_drawings/

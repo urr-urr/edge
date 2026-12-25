@@ -5,7 +5,7 @@ reads a WHOOP band without a subscription. Same app, same analytics, plus change
 alarm, sleep, sync, check-ins and band notifications. No account, no fees, everything stays on
 the phone.
 
-Based on OpenStrap Edge **0.14.0**, merged with its `main` of 23 December 2026. This is an
+Based on OpenStrap Edge **0.14.0**, merged with its `main` of 25 December 2026. This is an
 independent fork: not official, not endorsed and not supported by the OpenStrap project. Please
 report problems with Edge+ here, not upstream.
 

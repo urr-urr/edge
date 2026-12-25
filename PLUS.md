@@ -1,7 +1,7 @@
 # Edge+ — persönliche Variante von OpenStrap Edge
 
 Basis: [OpenStrap/edge](https://github.com/OpenStrap/edge) `main` (0.14.0),
-zuletzt abgeglichen am 23.12.2026 (Stand `main` vom 23.12.2026, Auswertung `kAlgoVersion` 157).
+zuletzt abgeglichen am 25.12.2026 (Stand `main` `f1bfd8dd8`, Auswertung `kAlgoVersion` 158).
 Zahl und Auswertungs-Paket sind die von Upstream; eigen ist an der Auswertung nur die
 Atemfrequenz unruhiger Nächte (siehe „Atemfrequenz & Temperatur“). **Beim nächsten Abgleich**
 gelten bei `kAlgoVersion`, beim Paket (`kAnalyticsPin`, `pubspec.yaml`, `pubspec.lock`) und bei
