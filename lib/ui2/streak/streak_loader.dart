@@ -12,9 +12,12 @@ import 'streak_logic.dart';
 /// Builds [StreakData] from raw workout starts. Pure, so it is testable
 /// without a database. A workout counts as at least one minute so a counted
 /// day never shows as an empty heat-map cell.
+///
+/// Fork: the streak pauses on [sickDays].
 StreakData streakFromStarts(
   Iterable<({int startTs, int? minutes})> starts, {
   DateTime? now,
+  Set<String> sickDays = const {},
 }) {
   final at = now ?? DateTime.now();
   final minutes = <String, int>{};
@@ -30,6 +33,7 @@ StreakData streakFromStarts(
     workoutsByDay: workouts,
     today: todayLabel(at),
     weekday: at.weekday,
+    skip: sickDays.isEmpty ? null : sickDays.contains,
   );
 }
 
@@ -40,8 +44,19 @@ StreakData streakFromStarts(
 Future<StreakData?> loadStreak(LocalRepository? repo, {DateTime? now}) async {
   if (repo == null) return null;
   try {
-    return streakFromStarts(await repo.workoutStartsForStreak(), now: now);
+    return streakFromStarts(await repo.workoutStartsForStreak(),
+        now: now, sickDays: await sickDaysOf(repo));
   } catch (_) {
     return null;
+  }
+}
+
+/// Fork: the journal's sick days. Unreadable means none: the streak is then
+/// the plain one, not gone.
+Future<Set<String>> sickDaysOf(LocalRepository repo) async {
+  try {
+    return await repo.sickDays();
+  } catch (_) {
+    return const {};
   }
 }

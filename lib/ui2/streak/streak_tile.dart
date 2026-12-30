@@ -62,9 +62,7 @@ class StreakTile extends StatelessWidget {
     final next = d.next;
     final status = none
         ? (l?.streakNoneSub ?? 'Record a workout today (not private) to start one')
-        : d.doneToday
-        ? (l?.streakDone ?? 'Done today')
-        : (l?.streakOpen ?? 'Today still open');
+        : streakTodayText(c, d);
 
     final title = none
         ? Text(
@@ -258,9 +256,7 @@ class StreakHomeCard extends StatelessWidget {
           unit: l?.streakDaysUnit(data.days) ?? (data.days == 1 ? 'day' : 'days'),
           sub: data.days == 0
               ? (l?.streakHomeNoneSub ?? 'Record a workout (not private) to start one')
-              : data.doneToday
-                  ? (l?.streakDone ?? 'Done today')
-                  : (l?.streakOpen ?? 'Today still open'),
+              : streakTodayText(c, data),
           trailing: StreakHomeBadge(data),
           onTap: onTap),
     );

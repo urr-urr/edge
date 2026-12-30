@@ -12,6 +12,17 @@
 // the night BEFORE the action, which the action cannot have moved — sleeping
 // worse does not come from a workout hours later.
 //
+// A long NIGHT is an action too: more than the range's own average, and more
+// than 8:30 h. It is filed under the day it ends on, so its own readings
+// (resting HR, HRV, recovery, …) are the same-day value and are compared; the
+// other parts of the same sleep (its length, stages, efficiency) are not, only
+// those of the night after.
+//
+// SICK DAYS are left out on both sides, with the nights around them (see
+// sick_days.dart): nobody trains while ill, so every bad night of a flu would
+// otherwise count as a night "without" the workout. Only the "sick" tag's own
+// card keeps them, since that is what it is about.
+//
 // The comparison is a Welch t-test per cell. With a dozen actions, a dozen
 // outcomes and two days, hundreds of cells are tested at once and ~5 % of them
 // would look "significant" by chance, so a cell is only called CLEAR after a
@@ -20,7 +31,6 @@
 // "too few" and no number is claimed. A link, never a cause — the screen says
 // that too.
 
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -29,13 +39,14 @@ import 'day_label.dart';
 import 'db.dart';
 import 'journal_fields.dart';
 import 'med_store.dart';
+import 'sick_days.dart';
 import 'wake_day_steps.dart';
 
 // ══════════════════ MODEL ══════════════════
 
 enum EffectEvidence { tooFew, none, hint, clear }
 
-enum EffectActionKind { habit, tag, dose, medication, steps, workout }
+enum EffectActionKind { habit, tag, dose, medication, steps, workout, sleep }
 
 /// One thing the user does, as two sets of days.
 @immutable
@@ -61,21 +72,25 @@ class EffectAction {
   final Set<String> withDays, withoutDays;
 
   /// Set when the action is "more than [threshold]" (steps, a dose split at
-  /// its median) instead of "did it at all".
+  /// its median, minutes slept) instead of "did it at all".
   final double? threshold;
   final String unit;
 
   /// A habit the user has retired: its days end there.
   final bool retired;
 
-  EffectAction since(String from) => EffectAction(
+  EffectAction since(String from) => _where((d) => d.compareTo(from) >= 0);
+
+  /// The same thing with [days] left out of both sides.
+  EffectAction except(Set<String> days) =>
+      days.isEmpty ? this : _where((d) => !days.contains(d));
+
+  EffectAction _where(bool Function(String day) keep) => EffectAction(
         id: id,
         kind: kind,
         label: label,
-        withDays: {for (final d in withDays) if (d.compareTo(from) >= 0) d},
-        withoutDays: {
-          for (final d in withoutDays) if (d.compareTo(from) >= 0) d
-        },
+        withDays: {for (final d in withDays) if (keep(d)) d},
+        withoutDays: {for (final d in withoutDays) if (keep(d)) d},
         threshold: threshold,
         unit: unit,
         retired: retired,
@@ -108,6 +123,22 @@ class EffectOutcome {
 
   /// A user-given name (custom rating); built-ins are translated by [id].
   final String? label;
+
+  /// The same outcome with [days] left out.
+  EffectOutcome except(Set<String> days) => days.isEmpty
+      ? this
+      : EffectOutcome(
+          id: id,
+          byDay: {
+            for (final e in byDay.entries)
+              if (!days.contains(e.key)) e.key: e.value,
+          },
+          higherBetter: higherBetter,
+          night: night,
+          unit: unit,
+          decimals: decimals,
+          label: label,
+        );
 }
 
 @immutable
@@ -150,6 +181,8 @@ class OutcomeEffect {
   final EffectOutcome outcome;
 
   /// Null for a night outcome: the night before the action is not compared.
+  /// For a long night it is that same night, and null only for the other parts
+  /// of the same sleep.
   final EffectCell? sameDay;
 
   /// The day after; for a night outcome, the night after.
@@ -211,20 +244,40 @@ EffectCell compareEffect(
 String? _shift(String day, int lag) =>
     lag == 0 ? day : dayLabelBefore(day, -lag);
 
+/// Outcomes that are parts of the sleep itself. A long night has more deep
+/// sleep because it is long, so a night's length is never compared with these
+/// of the same night.
+const Set<String> kSleepParts = {
+  'tst_min',
+  'efficiency',
+  'deep_min',
+  'rem_min',
+  'awakenings',
+};
+
+/// Whether [a] can be compared with [o] on the action's own day: a day outcome
+/// always, a night outcome only when the action IS that night.
+bool comparesSameDay(EffectAction a, EffectOutcome o) =>
+    a.kind == EffectActionKind.sleep ? !kSleepParts.contains(o.id) : !o.night;
+
 /// Every action against every outcome — day outcomes on both days, night
-/// outcomes on the night after only — with the evidence label settled over
-/// the whole table.
+/// outcomes on the night after only (a long night: see [comparesSameDay]) —
+/// with the evidence label settled over the whole table.
+///
+/// [outcomesOf] gives one action its own version of the outcomes, for the one
+/// that is about the days the rest leave out.
 List<ActionEffects> computeActionEffects(
   List<EffectAction> actions,
-  List<EffectOutcome> outcomes,
-) {
+  List<EffectOutcome> outcomes, {
+  List<EffectOutcome>? Function(EffectAction a)? outcomesOf,
+}) {
   final table = <ActionEffects>[
     for (final a in actions)
       ActionEffects(a, [
-        for (final o in outcomes)
+        for (final o in outcomesOf?.call(a) ?? outcomes)
           OutcomeEffect(
             o,
-            o.night ? null : compareEffect(a, o.byDay, lag: 0),
+            comparesSameDay(a, o) ? compareEffect(a, o.byDay, lag: 0) : null,
             compareEffect(a, o.byDay, lag: 1),
           ),
       ]),
@@ -455,6 +508,34 @@ EffectAction? presenceAction({
       retired: retired);
 }
 
+/// "Slept longer than 8:30 h", in minutes.
+const double kLongSleepMin = 8 * 60 + 30;
+
+/// The two long-night actions over [asleep], minutes slept by the day the night
+/// ended on: longer than the average of these very nights, and longer than
+/// [kLongSleepMin]. Empty without a night.
+List<EffectAction> sleepActions(Map<String, double> asleep) {
+  if (asleep.isEmpty) return const [];
+  EffectAction over(String id, double min) => EffectAction(
+        id: id,
+        kind: EffectActionKind.sleep,
+        label: id,
+        withDays: {for (final e in asleep.entries) if (e.value > min) e.key},
+        withoutDays: {
+          for (final e in asleep.entries) if (e.value <= min) e.key
+        },
+        threshold: min,
+        unit: 'min',
+      );
+  return [
+    over(kSleepOverAverageId, _mean([...asleep.values])),
+    over(kSleepOverLongId, kLongSleepMin),
+  ];
+}
+
+const String kSleepOverAverageId = 'sleep:average';
+const String kSleepOverLongId = 'sleep:long';
+
 /// Every day label from [from] to [to], both included.
 Set<String> daysBetween(String from, String to) {
   final out = <String>{};
@@ -473,23 +554,56 @@ const int kEffectWornSteps = 1000;
 
 /// Everything the screen compares, read once for [days] days back.
 class ActionEffectsData {
-  ActionEffectsData(this.actions, this.outcomes);
+  ActionEffectsData(this.actions, this.outcomes, {this.sickDays = const {}});
 
   final List<EffectAction> actions;
   final List<EffectOutcome> outcomes;
 
+  /// Days the journal says the user was ill.
+  final Set<String> sickDays;
+
+  static String _firstDay(int days, DateTime? now) {
+    final t = now ?? DateTime.now();
+    return dayLabelOf(DateTime(t.year, t.month, t.day - (days - 1)));
+  }
+
+  /// How many sick days the last [days] days leave out.
+  int sickDaysLeftOut(int days, {DateTime? now}) {
+    final from = _firstDay(days, now);
+    return sickDays.where((d) => d.compareTo(from) >= 0).length;
+  }
+
   /// The table for the last [days] days.
   List<ActionEffects> table(int days, {DateTime? now}) {
-    final t = now ?? DateTime.now();
-    final from = dayLabelOf(DateTime(t.year, t.month, t.day - (days - 1)));
-    return computeActionEffects([
-      for (final a in actions)
-        // A habit retired before this range has nothing to say about it.
-        if (a.since(from) case final s
-            when s.withDays.isNotEmpty || s.withoutDays.isNotEmpty)
-          s,
-    ], outcomes);
+    final from = _firstDay(days, now);
+    final sickNights = sickNightsOf(sickDays);
+    final well = [
+      for (final o in outcomes) o.except(o.night ? sickNights : sickDays),
+    ];
+    // The average is the range's own, so these two are built here and not once
+    // for all ranges.
+    final asleep = {
+      for (final o in well)
+        if (o.id == 'tst_min')
+          for (final e in o.byDay.entries)
+            if (e.key.compareTo(from) >= 0) e.key: e.value,
+    };
+    return computeActionEffects(
+      [
+        ...sleepActions(asleep),
+        for (final a in actions)
+          // A habit retired before this range has nothing to say about it.
+          if ((a.id == _sickAction ? a : a.except(sickDays)).since(from)
+              case final s
+              when s.withDays.isNotEmpty || s.withoutDays.isNotEmpty)
+            s,
+      ],
+      well,
+      outcomesOf: (a) => a.id == _sickAction ? outcomes : null,
+    );
   }
+
+  static const _sickAction = 'tag:$kSickTag';
 
   static const metricOutcomes = <EffectOutcome>[
     EffectOutcome(id: 'rhr', byDay: {}, higherBetter: false, night: true, unit: 'bpm', decimals: 1),
@@ -555,18 +669,9 @@ class ActionEffectsData {
       final d = r['date'];
       if (d is! String) continue;
       tagDays.add(d);
-      final raw = r['tags_json'];
-      if (raw is! String || raw.isEmpty) continue;
-      try {
-        final v = jsonDecode(raw);
-        if (v is List) {
-          for (final tag in v) {
-            if (tag is String && tag.trim().isNotEmpty) {
-              (byTag[tag.trim()] ??= {}).add(d);
-            }
-          }
-        }
-      } catch (_) {}
+      for (final tag in journalTagsOf(r['tags_json'])) {
+        (byTag[tag] ??= {}).add(d);
+      }
     }
     final fieldDays = <String, Map<String, double>>{};
     for (final e in metrics.entries) {
@@ -725,6 +830,6 @@ class ActionEffectsData {
       debugPrint('[effects] workouts: $e');
     }
 
-    return ActionEffectsData(actions, outcomes);
+    return ActionEffectsData(actions, outcomes, sickDays: sickDaysIn(journal));
   }
 }

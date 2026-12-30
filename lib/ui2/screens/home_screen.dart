@@ -67,7 +67,8 @@ import '../../ble/band_status_l10n.dart' show localizedBandStatus;
 import '../../ble/ble_state.dart' show BandCondition, BandStatus;
 import '../../data/db.dart' show DbRebuild, LocalDb;
 import '../../data/wake_day_steps.dart';
-import '../../data/journal_fields.dart' show formatMinuteOfDay;
+import '../../data/journal_fields.dart'
+    show formatMinuteOfDay, journalFieldsRevision;
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/presentation_text.dart';
@@ -3186,10 +3187,16 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  /// Fork: a day marked sick in the journal pauses the streak.
+  void _onJournal() {
+    if (mounted) _loadStreak();
+  }
+
   @override
   void dispose() {
     _bandComingTimer?.cancel();
     VitalsOnlyMode.instance.removeListener(_onNoScores);
+    journalFieldsRevision.removeListener(_onJournal);
     _lifecycle?.dispose();
     _model.dispose();
     super.dispose();
@@ -3257,6 +3264,7 @@ class _HomeScreenState extends State<HomeScreen>
     VitalsOnlyMode.instance.addListener(_onNoScores);
     if (widget.data != null) return;
     _loadStreak();
+    journalFieldsRevision.addListener(_onJournal);
     _lifecycle = AppLifecycleListener(
         onHide: _onHide, onRestart: _onReturnFromBackground,
     );

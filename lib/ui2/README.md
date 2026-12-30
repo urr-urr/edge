@@ -277,6 +277,9 @@ number. The one streak in the app is the activity streak (`StreakTile` and its
 sheet): a day counts when it has a workout session, and one missed day in any
 seven is kept. No other metric, card or screen gets a streak.
 
+Edge+: a habit does (`HabitStreakScreen`), over the days it was due and beside
+its count, never instead of it. A sick day pauses both streaks.
+
 ### Chrome
 
 ```dart
@@ -317,6 +320,9 @@ ZoneRows(List<double> minutes, {List<num>? lowerBpm, String? title, footnote, bo
         // a widget: five labelled rows, zone + bpm range + bar + minutes
 Actogram(List<List<double>?> days, Color color)      // per day, 24 slots; null = no record
 HeatMap(List<List<double?>> weeks, Color color, Color track)  // null = no data
+DayHeatMap({today, squareOf, label, back = 0, week, onWeek, describeWeek})
+        // Edge+, a widget: 26 weeks with month and weekday names, one HeatSquare
+        // per day in the caller's own colours; a drag picks a week
 NightStack(List<List<double>> series, List<Color> colors,
            {List<AxisSpec?>? axes})   // one per lane; lanes are different units
 

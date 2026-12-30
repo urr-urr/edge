@@ -7,8 +7,10 @@
 // Cycle 4) so a deep link to [medsTab] means the same thing it always did.
 //
 // Three rules this screen exists to hold:
-//   · Habits are a CONSISTENCY, never a streak. "5 of 7 days" cannot reset to
-//     zero, so a missed day costs a day rather than costing everything.
+//   · Habits are a CONSISTENCY first. "5 of 7 days" cannot reset to zero, so a
+//     missed day costs a day rather than costing everything. Fork: the streak
+//     stands beside it, under the activity streak's forgiving rule (one miss in
+//     seven is kept, days off and sick days do not count), never instead of it.
 //   · Adherence is a COUNT with its window stated, and a dose still ahead of
 //     you today is in no denominator.
 //   · There is no drug-interaction checking. The screen does not carry a card
@@ -41,6 +43,8 @@ import '../../state/app_state.dart';
 import '../../state/vitals_only.dart';
 import '../../state/prefs.dart';
 import '../ui2.dart';
+import '../streak/habit_streak.dart';
+import '../streak/habit_streak_screen.dart';
 import 'action_effects.dart';
 import 'detail_load.dart';
 import 'driver_breakdown.dart';
@@ -95,12 +99,13 @@ Map<String, Map<String, JournalMetricValue>> habitWindow(
 
 // Fork: [logDate] is the day Mind and Habits show, picked or the log day, and
 // [fields] what is asked on it. [habits] are the ones still asked for,
-// [windowEnd] the last day of their strip, [retired] the ones the user ended,
-// with the days each was done on.
+// [windowEnd] the last day of their strip, [streaks] their runs as of the log
+// day, [retired] the ones the user ended, with the days each was done on.
 typedef _WellnessData = ({
   String logDate,
   String windowEnd,
   List<JournalFieldSpec> habits,
+  Map<String, HabitStreak> streaks,
   List<JournalFieldSpec> retired,
   Map<String, int> retiredDays,
   Map<String, dynamic> stress,
@@ -202,8 +207,9 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
   ///
   /// [shown]: the caller just published the saved value, so let it be drawn
   /// before the re-read, which would otherwise hold the value before it.
-  Future<void> _wrote({bool remind = false, bool shown = false}) async {
-    if (!mounted) return;
+  Future<RefreshOutcome> _wrote(
+      {bool remind = false, bool shown = false}) async {
+    if (!mounted) return const RefreshSuperseded();
     final app = context.read<AppState>();
     // A time saved with "Remind me" on is the user asking to be reminded:
     // the master switch follows it, or the choice would do nothing.
@@ -211,7 +217,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         ? app.enableMedicationReminders()
         : app.refreshAiReminders());
     if (shown) await WidgetsBinding.instance.endOfFrame;
-    await _load();
+    return _load();
   }
 
   Future<RefreshOutcome> _load(
@@ -289,6 +295,17 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       ];
       final retiredDays =
           await LocalDb.journalFieldDoneDays([for (final s in retired) s.key]);
+      // A habit is a custom field with a ceiling of one — a per-day yes/no.
+      // That is exactly what journal_field_def already stores, which is why
+      // there is no habit table.
+      final habits = [
+        for (final s in specs)
+          if (s.custom && s.max == 1 && s.retiredOn == null) s,
+      ];
+      final streaks = repo == null
+          ? const <String, HabitStreak>{}
+          : await loadHabitStreaks(repo, habits,
+              today: logDayLabel(now, Prefs.logDayRollover));
 
       final doneNow = DateTime.now();
       final medNow = todayLabel(doneNow) == date ? doneNow : now;
@@ -299,13 +316,8 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       return (
         logDate: day,
         windowEnd: windowEnd,
-        // A habit is a custom field with a ceiling of one — a per-day yes/no.
-        // That is exactly what journal_field_def already stores, which is why
-        // there is no habit table.
-        habits: [
-          for (final s in specs)
-            if (s.custom && s.max == 1 && s.retiredOn == null) s,
-        ],
+        habits: habits,
+        streaks: streaks,
         retired: retired,
         retiredDays: retiredDays,
         meds: meds,
@@ -320,10 +332,11 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         fields: [for (final s in specs) if (s.askedOn(day)) s],
         habitHistory: habitWindow(history, since, windowEnd),
       );
-    }, (_) {
+    }, (d) {
       // Only the winning read refreshes reminders. Preferences need not
       // hold up the rest of the tab.
       unawaited(_loadHabitReminders());
+      _celebrate(d.streaks);
       return about;
     });
   }
@@ -402,6 +415,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     logDate: _jDay,
     windowEnd: _date,
     habits: _model.last?.habits ?? const [],
+    streaks: const {},
     retired: const [],
     retiredDays: const {},
     stress: const {},
@@ -477,6 +491,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       return;
     }
     setState(() => _writingField = true);
+    final streak = _model.last?.streaks[key];
     try {
       // RE-READ THE DAY, do not write from the snapshot this tab loaded with.
       //
@@ -496,6 +511,11 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       });
       if (!mounted) return;
       _showField(day, key, v);
+      if (v == null) {
+        _ticked.remove(key);
+      } else {
+        _ticked[key] = (day: day, before: streak);
+      }
       // Not awaited: the next tick must not wait for the whole tab.
       unawaited(_wrote(shown: true));
     } on Object catch (_) {
@@ -503,6 +523,21 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
     } finally {
       if (mounted) setState(() => _writingField = false);
     }
+  }
+
+  /// Fork: the habits ticked since the last read that knew the tick, with the
+  /// streak each had before it. The re-read is not awaited, and the next tick
+  /// can overtake it.
+  final _ticked = <String, ({String day, HabitStreak? before})>{};
+
+  /// Says it when a tick has reached a new streak tier.
+  void _celebrate(Map<String, HabitStreak> now) {
+    _ticked.removeWhere((key, t) {
+      final after = now[key];
+      if (after == null || !after.done.contains(t.day)) return false;
+      if (mounted) celebrateHabitTier(context, t.before, after);
+      return true;
+    });
   }
 
   /// Draw a saved journal field now, ahead of the re-read of the tab.
@@ -523,6 +558,7 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
       logDate: d.logDate,
       windowEnd: d.windowEnd,
       habits: d.habits,
+      streaks: d.streaks,
       retired: d.retired,
       retiredDays: d.retiredDays,
       meds: d.meds,
@@ -772,12 +808,16 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                         (
                           date: d,
                           done: (data.habitHistory[d]?[h.key]?.value ?? 0) >= 1,
+                          // Fork: a sick day asks for nothing either.
                           scheduled: h.scheduledOn(
-                              DateTime.tryParse(d) ?? DateTime.now()),
+                                  DateTime.tryParse(d) ?? DateTime.now()) &&
+                              !(data.streaks[h.key]?.sick.contains(d) ??
+                                  false),
                         ),
                     ],
                     label: l?.wellnessDaysYouDidIt ?? 'Days you did it',
                     color: C.domMind,
+                    streak: habitStreakButton(c, data.streaks[h.key]),
                     // Fork: the outlined cell is the day the tick above
                     // writes (the stepper's), not always the last one.
                     current: data.logDate,
@@ -2218,7 +2258,11 @@ class _HabitStrip extends StatelessWidget {
     required this.color,
     required this.onToggle,
     this.current,
+    this.streak,
   });
+
+  /// Fork: the habit's streak, beside the count.
+  final Widget? streak;
 
   /// Oldest first, today last — [habitWindowDates] order. `scheduled` is
   /// whether the habit is due that weekday; unscheduled days are shown muted
@@ -2246,15 +2290,23 @@ class _HabitStrip extends StatelessWidget {
     // The strip still spans the whole window; only the count is schedule-aware.
     final len = days.length;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text.rich(TextSpan(
-          text: '$have',
-          style: F.n24.copyWith(color: p.ink),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: S.x4,
           children: [
-            TextSpan(text: ' / $n', style: F.cap.copyWith(color: p.ink3)),
+            Text.rich(TextSpan(
+              text: '$have',
+              style: F.n24.copyWith(color: p.ink),
+              children: [
+                TextSpan(text: ' / $n', style: F.cap.copyWith(color: p.ink3)),
+              ],
+            )),
+            ?streak,
           ],
-        )),
+        ),
         const SizedBox(height: S.x2),
         Row(
           children: [
@@ -2370,6 +2422,9 @@ class JournalFindings extends StatefulWidget {
 typedef _Findings = ({
   List<Map<String, dynamic>> rows,
   Map<String, dynamic> weekday,
+
+  /// Fork: days tagged "sick" the comparison left out.
+  int sick,
 });
 
 /// Vitals only hides scores, so the weekday test runs on HRV, not recovery.
@@ -2377,14 +2432,15 @@ class _JournalFindingsState extends DetailState<JournalFindings, _Findings> {
   // The findings card with nothing found yet: no row or weekday figure is
   // carried over.
   @override
-  _Findings shape(_Findings? last) => (rows: const [], weekday: const {});
+  _Findings shape(_Findings? last) =>
+      (rows: const [], weekday: const {}, sick: 0);
 
   _JournalFindingsState() : super('journal-findings');
 
   @override
   _Findings? get handed => widget.rows == null
       ? null
-      : (rows: widget.rows!, weekday: widget.weekday ?? const {});
+      : (rows: widget.rows!, weekday: widget.weekday ?? const {}, sick: 0);
 
   String get _series => VitalsOnlyMode.instance.on ? 'rmssd' : 'readiness';
 
@@ -2422,6 +2478,7 @@ class _JournalFindingsState extends DetailState<JournalFindings, _Findings> {
           if (e is Map) e.cast<String, dynamic>(),
       ],
       weekday: {...weekday, 'key': key},
+      sick: (insights['sick_days_left_out'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -2518,6 +2575,10 @@ class _JournalFindingsState extends DetailState<JournalFindings, _Findings> {
               ? StatusCard('', '', icon: LucideIcons.calendarDays)
               : _weekdayCard(c, data.weekday, hrv: weekdayKey == 'rmssd'),
         ),
+      if (data.sick > 0) ...[
+        const SizedBox(height: S.x4),
+        sickDaysNote(c, data.sick),
+      ],
     ]);
   }
 

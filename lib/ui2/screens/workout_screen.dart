@@ -23,6 +23,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:provider/provider.dart';
 
 import '../../data/db.dart';
+import '../../data/journal_fields.dart' show journalFieldsRevision;
 import '../../gps/gps_source.dart';
 import '../../gps/ghost_math.dart' show ghostUnusableReason;
 import '../../gps/route_math.dart' show kMetersPerMile, totalDistanceMeters;
@@ -124,10 +125,16 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
     if (mounted) setState(() {});
   }
 
+  /// Fork: a day marked sick in the journal pauses the streak.
+  void _onJournal() {
+    if (mounted) _loadStreak();
+  }
+
   @override
   void dispose() {
     VitalsOnlyMode.instance.removeListener(_onNoScores);
     FavoriteActivities.instance.removeListener(_onFavorites);
+    journalFieldsRevision.removeListener(_onJournal);
     _lifecycle?.dispose();
     _model.dispose();
     super.dispose();
@@ -1281,6 +1288,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> with RevisionReload {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onRestart: _loadStreak);
+    journalFieldsRevision.addListener(_onJournal);
     VitalsOnlyMode.instance.addListener(_onNoScores);
     FavoriteActivities.instance.addListener(_onFavorites);
     () async {

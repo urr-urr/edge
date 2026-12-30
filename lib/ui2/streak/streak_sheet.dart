@@ -18,6 +18,7 @@ import '../../data/local_repository.dart';
 import '../../l10n/display_text.dart';
 import '../../state/app_state.dart';
 import '../grammar.dart';
+import '../plus_text.dart';
 import '../screens/metric_detail.dart' show detailScaffold;
 import '../theme.dart';
 import 'award_hero.dart';
@@ -81,7 +82,20 @@ class _StreakScreenState extends State<StreakScreen> {
     return detailScaffold(
       c,
       l?.streakTitle ?? 'Streak',
-      [StreakSheetBody(data, header: false)],
+      [
+        StreakSheetBody(data, header: false, below: [
+          // Fork: the days in the row above are fewer for it.
+          if (data.offDays > 0)
+            Text(
+              data.offDays == 1
+                  ? tr(c, '1 sick day left out: it neither counts nor breaks the streak.',
+                      '1 Krank-Tag herausgerechnet: Er zählt nicht und bricht die Serie nicht ab.')
+                  : tr(c, '${data.offDays} sick days left out: they neither count nor break the streak.',
+                      '${data.offDays} Krank-Tage herausgerechnet: Sie zählen nicht und brechen die Serie nicht ab.'),
+              style: F.cap.copyWith(color: P.of(c).ink3),
+            ),
+        ]),
+      ],
       trailing: AwardTier.at(data.tier) == null
           ? null
           : _ShareButton((bc) => shareStreakCard(bc, data)),
@@ -130,7 +144,18 @@ class StreakSheetBody extends StatelessWidget {
   /// carries both.
   final bool header;
 
-  const StreakSheetBody(this.data, {super.key, this.onShare, this.header = true});
+  /// Fork: the line about today, what the days of the window were, and what
+  /// stands between the rows and the tiers, for a habit's streak.
+  final String? status, activeLabel;
+  final List<Widget> below;
+
+  const StreakSheetBody(this.data,
+      {super.key,
+      this.onShare,
+      this.header = true,
+      this.status,
+      this.activeLabel,
+      this.below = const []});
 
   @override
   Widget build(BuildContext c) {
@@ -140,9 +165,7 @@ class StreakSheetBody extends StatelessWidget {
     final next = d.next;
     final tier = AwardTier.at(d.tier);
     final unitDays = l == null ? 'days' : localizedText(l, 'days');
-    final status = d.doneToday
-        ? (l?.streakDone ?? 'Done today')
-        : (l?.streakOpen ?? 'Today still open');
+    final status = this.status ?? streakTodayText(c, d);
     final sec = F.head.copyWith(color: p.ink);
     final cap = F.cap.copyWith(color: p.ink3);
 
@@ -227,7 +250,7 @@ class StreakSheetBody extends StatelessWidget {
         _Row(l?.streakBest ?? 'Best streak',
             l?.streakDaysCount(d.best) ?? '${d.best} $unitDays'),
         _Row(
-          l?.streakActive ?? 'Active days, last 26 weeks',
+          activeLabel ?? l?.streakActive ?? 'Active days, last 26 weeks',
           l?.monthGridCoverage(d.activeDays, d.windowDays) ??
               '${d.activeDays} of ${d.windowDays} days',
         ),
@@ -236,6 +259,7 @@ class StreakSheetBody extends StatelessWidget {
           l?.streakTiersOf(d.bestTier + 1, kStreakTierDays.length) ??
               '${d.bestTier + 1} of ${kStreakTierDays.length}',
         ),
+        ...below,
         // The 26-week heat map is off for now (the owner is undecided on it,
         // 2026-12-23). Flip _kShowHeatMap to bring it back; the widget, its
         // strings and its tests stay.

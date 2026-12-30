@@ -10,6 +10,7 @@ import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
 import 'package:openstrap_edge/data/journal_fields.dart';
 import 'package:openstrap_edge/data/med_store.dart';
+import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/ui2/screens/action_effects.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
 import 'package:path/path.dart' as p;
@@ -84,6 +85,109 @@ void main() {
       expect(presenceAction(
           id: 'h', kind: EffectActionKind.habit, label: 'h',
           done: const {}, tracked: {_day(0)}), isNull);
+    });
+  });
+
+  group('a long night', () {
+    // Sixty nights around seven hours, every fourth over 8:30 h. Recovery is
+    // better after a long one, the same morning; the next night knows nothing
+    // of it.
+    final rnd = math.Random(9);
+    final asleep = <String, double>{}, recovery = <String, double>{};
+    final mood = <String, double>{}, deep = <String, double>{};
+    for (var i = 0; i < 60; i++) {
+      final long = i % 4 == 0;
+      asleep[_day(i)] = (long ? 520 : 400) + rnd.nextDouble() * 20;
+      recovery[_day(i)] = (long ? 75 : 55) + rnd.nextDouble() * 8;
+      deep[_day(i)] = (long ? 110 : 80) + rnd.nextDouble() * 10;
+      mood[_day(i)] = 3 + rnd.nextInt(2).toDouble();
+    }
+    final outcomes = [
+      EffectOutcome(id: 'readiness', byDay: recovery, higherBetter: true, night: true),
+      EffectOutcome(id: 'tst_min', byDay: asleep, higherBetter: true, night: true, unit: 'min'),
+      EffectOutcome(id: 'deep_min', byDay: deep, higherBetter: true, night: true, unit: 'min'),
+      EffectOutcome(id: 'j:mood', byDay: mood, higherBetter: true, decimals: 1),
+    ];
+    final now = DateTime.parse('${_day(59)} 12:00:00');
+
+    test('over the average and over 8:30 h, at it is not over it', () {
+      final a = sleepActions({_day(0): 400, _day(1): 440, _day(2): 510, _day(3): 530});
+      expect([for (final x in a) x.id], [kSleepOverAverageId, kSleepOverLongId]);
+      expect(a[0].threshold, 470);
+      expect(a[0].withDays, {_day(2), _day(3)});
+      expect(a[1].threshold, 510);
+      expect(a[1].withDays, {_day(3)});
+      expect(a[1].withoutDays, {_day(0), _day(1), _day(2)});
+      expect(sleepActions(const {}), isEmpty);
+    });
+
+    test('its own readings are compared, its own parts are not', () {
+      final long = ActionEffectsData(const [], outcomes)
+          .table(90, now: now)
+          .firstWhere((a) => a.action.id == kSleepOverLongId);
+      expect(long.action.withDays, hasLength(15));
+      final of = {for (final o in long.outcomes) o.outcome.id: o};
+      expect(of['readiness']!.sameDay!.evidence, EffectEvidence.clear);
+      expect(of['readiness']!.sameDay!.delta!, greaterThan(15));
+      expect(of['readiness']!.nextDay.nWith, 15);
+      // A long night has more deep sleep because it is long.
+      expect(of['tst_min']!.sameDay, isNull);
+      expect(of['deep_min']!.sameDay, isNull);
+      expect(of['deep_min']!.nextDay.nWith, 15);
+      // The day woken into, and the one after it.
+      expect(of['j:mood']!.sameDay, isNotNull);
+    });
+
+    test('the average is the range\'s own, without the sick nights', () {
+      final data = ActionEffectsData(const [], outcomes,
+          sickDays: {_day(56), _day(57)});
+      double average(int days, {DateTime? at}) => data
+          .table(days, now: at ?? now)
+          .firstWhere((a) => a.action.id == kSleepOverAverageId)
+          .action
+          .threshold!;
+      double mean(Iterable<int> nights) =>
+          nights.map((i) => asleep[_day(i)]!).reduce((a, b) => a + b) /
+          nights.length;
+      // The 56th, 57th and 58th belong to the two days in bed.
+      expect(average(10), closeTo(mean([50, 51, 52, 53, 54, 55, 59]), 1e-9));
+      expect(average(90),
+          closeTo(mean([for (var i = 0; i < 56; i++) i, 59]), 1e-9));
+    });
+
+    testWidgets('says so in both languages, with its own columns', (t) async {
+      for (final (lang, average, long, columns, detail) in [
+        ('en', 'Slept longer than your average', 'Slept longer than 8:30\u00A0h',
+            ['SAME NIGHT', 'NEXT NIGHT', 'DAY AFTER', '2ND DAY'],
+            'part of that very sleep'),
+        ('de', 'Länger geschlafen als dein Schnitt',
+            'Länger als 8:30\u00A0h geschlafen',
+            ['SELBE NACHT', 'NACHT DANACH', 'TAG DANACH', '2. TAG'],
+            'ein Teil genau dieses Schlafs'),
+      ]) {
+        t.view.physicalSize = const Size(390 * 3, 3200 * 3);
+        t.view.devicePixelRatio = 3;
+        addTearDown(t.view.reset);
+        await t.pumpWidget(MaterialApp(
+          key: UniqueKey(),
+          locale: Locale(lang),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildTheme(Brightness.light),
+          home: ActionEffectsScreen(data: _FixedData(const [], outcomes, now)),
+        ));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.textContaining(average), findsOneWidget);
+        expect(find.text(long), findsOneWidget);
+        for (final column in columns) {
+          expect(find.text(column), findsNWidgets(2), reason: column);
+        }
+        // Deep sleep: only the night after, and why.
+        await t.tap(find.text(lang == 'de' ? 'Tiefschlaf' : 'Deep sleep').first);
+        await t.pumpAndSettle();
+        expect(find.textContaining(detail), findsOneWidget);
+      }
     });
   });
 

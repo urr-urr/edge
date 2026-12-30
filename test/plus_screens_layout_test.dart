@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/data/action_effects.dart';
 import 'package:openstrap_edge/data/day_label.dart';
 import 'package:openstrap_edge/data/db.dart';
+import 'package:openstrap_edge/data/habit_schedule.dart';
 import 'package:openstrap_edge/data/journal_fields.dart';
 import 'package:openstrap_edge/data/local_repository_impl.dart';
 import 'package:openstrap_edge/data/night_log.dart';
@@ -34,8 +35,11 @@ import 'package:openstrap_edge/ui2/profile/wake_settings.dart';
 import 'package:openstrap_edge/ui2/screens/action_effects.dart';
 import 'package:openstrap_edge/ui2/screens/band_timers.dart';
 import 'package:openstrap_edge/ui2/screens/day_check_in.dart';
+import 'package:openstrap_edge/ui2/screens/mood_overview.dart';
 import 'package:openstrap_edge/ui2/screens/night_edit.dart';
 import 'package:openstrap_edge/ui2/screens/stress_explained.dart';
+import 'package:openstrap_edge/ui2/streak/habit_streak.dart';
+import 'package:openstrap_edge/ui2/streak/habit_streak_screen.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
@@ -140,8 +144,34 @@ ActionEffectsData _effects() {
     outcome('deep_min', 90.3, 90, night: true, unit: 'min'),
     outcome('j:sleep_quality', 4, 3, decimals: 1),
     outcome('j:mood', 4, 3, decimals: 1),
-  ]);
+  ], sickDays: {day(30), day(31)});
 }
+
+/// A year and a half of moods, one day in five left out.
+final _moods = {
+  for (var i = 0; i < 540; i++)
+    if (i % 5 != 2) dayLabelBefore(_night, i)!: 1.0 + (i ~/ 9) % 5,
+};
+
+/// Five weeks of a habit with a miss, days off and two days in bed.
+final _streak = HabitStreak.of(
+  JournalFieldSpec(
+    key: 'meditation',
+    label: 'Zehn Minuten Meditation vor dem Schlafengehen',
+    kind: JournalFieldKind.rating,
+    unit: '',
+    max: 1,
+    step: 1,
+    weekdays: habitMaskFromDays([1, 2, 3, 4, 5]),
+    custom: true,
+  ),
+  {
+    for (var i = 0; i < 35; i++)
+      if (i != 8 && i != 20 && i != 21) dayLabelBefore(_night, i)!,
+  },
+  today: _night,
+  sick: {dayLabelBefore(_night, 20)!, dayLabelBefore(_night, 21)!},
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -247,6 +277,11 @@ void main() {
       formatClockOf(posted)
     ),
     'effects': (() => ActionEffectsScreen(data: _effects()), habit),
+    'mood overview': (
+      () => MoodOverview(today: _night, byDay: _moods),
+      RegExp('Logged on|eingetragen')
+    ),
+    'habit streak': (() => HabitStreakScreen(_streak), habit),
     'check-in': (() => card(const DayCheckIn()), habit),
     'check-in on a past day': (
       () => card(const DayCheckIn(day: _night)),

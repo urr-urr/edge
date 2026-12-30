@@ -17844,6 +17844,16 @@ class LocalDb {
     return out;
   }
 
+  /// Fork: one field's value on every day it was recorded.
+  static Future<Map<String, double>> journalFieldByDay(String field) =>
+      withReadExecutor((db) async => {
+            for (final r in await db.query('journal_metric',
+                columns: ['date', 'value'],
+                where: 'field = ?',
+                whereArgs: [field]))
+              r['date'] as String: (r['value'] as num).toDouble(),
+          });
+
   /// Custom field definitions, ordered by label.
   static Future<List<JournalFieldSpec>> journalFieldDefs() async {
     final db = await instance;

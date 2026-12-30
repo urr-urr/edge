@@ -137,6 +137,13 @@ abstract class LocalRepository {
   Future<YearWrapRows> yearWrapRows(int year) =>
       throw UnimplementedError('re-layer: yearWrapRows');
 
+  /// Fork: the days the journal says the user was ill (tag "sick"). A streak
+  /// pauses on them.
+  Future<Set<String>> sickDays() async => const {};
+
+  /// Fork: one journal field's value on every day it was recorded.
+  Future<Map<String, double>> journalFieldByDay(String field) async => const {};
+
   /// Cross-day analytics rollup (illness/anomaly/load/SRI/jetlag/chronotype/
   /// sleep-debt/percentile/glass-box/BRV) — the seam the cross-day screens and
   /// notifications read. Empty map when no rollup has been computed yet.

@@ -59,6 +59,12 @@ report problems with Edge+ here, not upstream.
 - **What leads to what.** For each habit, tag, dose, medication, steps and workouts: how resting
   heart rate, HRV, recovery and sleep differed in the night after, and mood, energy and more on
   the same day and the day after — days with it vs without, corrected for the many comparisons.
+  Also for nights longer than your average and longer than 8:30 h.
+- **Sick days don't distort it.** A day tagged "sick" in the journal, and the nights around it, are
+  left out where days are compared, and streaks pause on it.
+- **Habit streaks.** Every habit has a streak with the tiers of the workout streak. One missed day
+  in seven is forgiven, and days it isn't due don't count.
+- **Your mood as a calendar.** Every mood you logged as a heat map, from half a year to all of it.
 - **Retire a habit.** Done with one? It is no longer asked for or reminded of, keeps its name and
   its days, and can be brought back any time.
 - **The recommended strain on the day's curve.** The range the plan aims for, drawn behind the

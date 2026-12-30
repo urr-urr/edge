@@ -7,6 +7,11 @@
 // before it is counted and no other day was kept in the 6 days after it, so one
 // miss a week is free and two in a row, or two inside a week, end the run.
 //
+// Fork: a sick day (journal tag "sick") without a workout is not part of the
+// run at all: it neither counts nor breaks it, however many there are. The
+// habit streaks (habit_streak.dart) use the same rule over the days a habit was
+// due.
+//
 // Nothing here is stored: it is recomputed from sessions, so importing or
 // backfilling a workout changes it. No dart:ui, no Flutter, no I/O.
 
@@ -257,6 +262,12 @@ class StreakData {
   /// Workouts inside the current run (the streak the number above counts).
   final int streakWorkouts;
 
+  /// Fork: today is one of the days left out, so nothing is open today.
+  final bool pausedToday;
+
+  /// Fork: days of the window that are left out of [windowDays].
+  final int offDays;
+
   const StreakData({
     required this.days,
     required this.best,
@@ -271,6 +282,8 @@ class StreakData {
     required this.windowDays,
     required this.workouts,
     this.streakWorkouts = 0,
+    this.pausedToday = false,
+    this.offDays = 0,
   });
 
   NextTier? get next => nextTierOf(days);
@@ -280,6 +293,11 @@ class StreakData {
 /// ('YYYY-MM-DD') and the workout count per day. [today] is the local label
 /// of today and [weekday] its weekday (Monday = 1). Days after [today] are
 /// ignored. [restDays] (optional) are days the app told the user to rest.
+///
+/// Fork: a day [skip] names is left out of the run unless something was done on
+/// it: sick days, and for a habit the days it was not asked for. With
+/// [windowFromFirst] the window starts at the first day done, for a habit that
+/// is younger than it.
 StreakData buildStreak({
   required Map<String, int> minutesByDay,
   required Map<String, int> workoutsByDay,
@@ -287,6 +305,8 @@ StreakData buildStreak({
   required int weekday,
   Set<String> restDays = const {},
   StreakRestMode rest = StreakRestMode.free,
+  bool Function(String day)? skip,
+  bool windowFromFirst = false,
 }) {
   final counted = <String>{
     for (final e in workoutsByDay.entries)
@@ -313,9 +333,11 @@ StreakData buildStreak({
     DateTime.parse(first),
     DateTime.parse(today),
   );
+  bool off(String l) => skip != null && !counted.contains(l) && skip(l);
   // Cells oldest first: index 0 is [first], the last is [today].
   final labels = <String>[
-    for (var k = span; k >= 0; k--) dayLabelBefore(today, k)!,
+    for (var k = span; k >= 0; k--)
+      if (dayLabelBefore(today, k)! case final l when !off(l)) l,
   ];
   final cells = <StreakDay>[
     for (final l in labels)
@@ -330,8 +352,17 @@ StreakData buildStreak({
   ];
   final cur = streakOf(cells, rest: rest);
   final best = bestStreakOf(cells, rest: rest);
-  final windowDays = (kStreakWeeks - 1) * 7 + weekday;
-  final windowStart = dayLabelBefore(today, windowDays - 1)!;
+  final wholeWindow = (kStreakWeeks - 1) * 7 + weekday;
+  final windowStart = windowFromFirst && span < wholeWindow
+      ? first
+      : dayLabelBefore(today, wholeWindow - 1)!;
+  final window = windowFromFirst && span < wholeWindow ? span + 1 : wholeWindow;
+  final offDays = skip == null
+      ? 0
+      : [
+          for (var k = window - 1; k >= 0; k--)
+            if (off(dayLabelBefore(today, k)!)) k,
+        ].length;
   final inWindow = <String, int>{
     for (final e in minutesByDay.entries)
       if (e.key.compareTo(windowStart) >= 0 && e.key.compareTo(today) <= 0)
@@ -360,8 +391,10 @@ StreakData buildStreak({
     keptDays: {for (final i in cur.kept) labels[i]},
     today: today,
     activeDays: active,
-    windowDays: windowDays,
+    windowDays: window - offDays,
     workouts: workouts,
     streakWorkouts: cur.days == 0 ? 0 : inRun,
+    pausedToday: off(today),
+    offDays: offDays,
   );
 }

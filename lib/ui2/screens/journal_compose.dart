@@ -34,9 +34,10 @@ import '../../state/units_controller.dart';
 import '../ui2.dart';
 import 'coach.dart' show coachReady;
 import 'detail_load.dart';
-import 'home_screen.dart' show unitsOf;
+import 'home_screen.dart' show go, unitsOf;
 import 'custom_journal_field_sheet.dart';
 import 'metric_detail.dart' show detailScaffold;
+import 'mood_overview.dart';
 
 /// Edge+ (fork): the `getJournal` range that reaches back to [date]. Any day
 /// can be opened here, and saving REPLACES it: read with a fixed 30 days, an
@@ -421,6 +422,7 @@ class _JournalComposeState extends State<_JournalEditor> {
                         MoodPicker(
                           value: _values['mood']?.value.round(),
                           onChanged: (v) => _set('mood', v?.toDouble()),
+                          onOverview: () => go(c, const MoodOverview()),
                         ),
                         Section(
                           _date == dayLabelOf(_now)
@@ -606,9 +608,16 @@ class _JournalComposeState extends State<_JournalEditor> {
 /// ten distinguishable states, and the extra resolution is noise a rank
 /// correlation then has to see through.
 class MoodPicker extends StatelessWidget {
-  const MoodPicker({super.key, this.value, required this.onChanged});
+  const MoodPicker(
+      {super.key, this.value, required this.onChanged, this.onOverview});
 
   final int? value;
+
+  /// Fork: opens every mood logged so far. Null shows no way there.
+  final VoidCallback? onOverview;
+
+  /// Fork: the face of [mood], 1 to 5.
+  static IconData faceOf(int mood) => _faces[mood - 1];
 
   /// Null means "clear it". A mis-tap used to be permanent: every face wrote a
   /// mood and none of them could write absence back, so the only way out of a
@@ -634,17 +643,50 @@ class MoodPicker extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            l?.journalComposeHowAreYouFeeling ?? 'How are you feeling?',
-            style: F.body.copyWith(color: p.ink, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: S.x1),
-          Text(
-            value == null
-                ? (l?.journalComposeNotAnsweredYet ?? 'Not answered yet')
-                : (l?.journalComposeMoodOfFive(value!) ??
-                    'Mood $value of 5 · tap it again to clear'),
-            style: F.cap.copyWith(color: p.ink3),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l?.journalComposeHowAreYouFeeling ?? 'How are you feeling?',
+                      style: F.body
+                          .copyWith(color: p.ink, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: S.x1),
+                    Text(
+                      value == null
+                          ? (l?.journalComposeNotAnsweredYet ??
+                              'Not answered yet')
+                          : (l?.journalComposeMoodOfFive(value!) ??
+                              'Mood $value of 5 · tap it again to clear'),
+                      style: F.cap.copyWith(color: p.ink3),
+                    ),
+                  ],
+                ),
+              ),
+              if (onOverview case final open?)
+                Pressable(
+                  semanticLabel: tr(c, 'Mood overview', 'Stimmungs-Überblick'),
+                  onTap: open,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(LucideIcons.layoutGrid,
+                        size: 16, color: p.on(C.domMind)),
+                    // At large text the words need the room the button has.
+                    if (!bigText(c)) ...[
+                      const SizedBox(width: S.x1),
+                      Text(
+                        tr(c, 'Overview', 'Überblick'),
+                        style: F.cap.copyWith(
+                            color: p.on(C.domMind),
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ]),
+                ),
+            ],
           ),
           const SizedBox(height: S.x4),
           Row(

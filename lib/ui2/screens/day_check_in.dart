@@ -19,9 +19,12 @@ import '../../data/journal_fields.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../../state/prefs.dart';
+import '../streak/habit_streak.dart';
+import '../streak/habit_streak_screen.dart';
 import '../ui2.dart';
-import 'home_screen.dart' show prettyDay;
+import 'home_screen.dart' show go, prettyDay;
 import 'journal_compose.dart';
+import 'mood_overview.dart';
 import 'wellness_screen.dart';
 
 /// The wall clock the card goes by; tests move it.
@@ -55,6 +58,9 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
   bool _writing = false;
   Map<String, JournalMetricValue> _values = const {};
   List<JournalFieldSpec> _habits = const [];
+
+  /// The habits' streaks as of the day on screen.
+  Map<String, HabitStreak> _streaks = const {};
 
   /// Whether there is any habit to manage: on a day none is due, [_habits] is
   /// empty and there still is.
@@ -152,9 +158,13 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
     try {
       final values = await repo.getJournalMetrics(day);
       final specs = await repo.getJournalFields();
+      final streaks = await loadHabitStreaks(
+          repo, specs.where((s) => s.custom && s.max == 1),
+          today: day);
       if (!stillNewest(#checkIn, t)) return;
       setState(() {
         _values = {...values};
+        _streaks = streaks;
         // A habit is a custom field with a ceiling of one — the same rule the
         // Wellness screen uses. A retired one is gone from the day it was
         // retired on; the days before still show it, so yesterday's tick can
@@ -204,6 +214,7 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
       return;
     }
     setState(() => _writing = true);
+    final streak = _streaks[key];
     try {
       // Read-modify-write of the whole day goes through the serialised editor
       // — a separate get + post would erase a field written in between.
@@ -216,6 +227,10 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
       });
       unawaited(app.refreshAiReminders());
       await _load();
+      // Not on a past day of Home's: a run that ended months ago is no news.
+      if (v != null && mounted && _onToday) {
+        celebrateHabitTier(context, streak, _streaks[key]);
+      }
     } catch (_) {
       // Fork: said like a missed habit tick. A tap that did nothing, without a
       // word, reads as saved.
@@ -293,6 +308,7 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
             MoodPicker(
               value: _values['mood']?.value.round(),
               onChanged: (v) => _set('mood', v?.toDouble()),
+              onOverview: () => go(c, const MoodOverview()),
             ),
             if (_habits.isNotEmpty) ...[
               const SizedBox(height: S.x3),
@@ -301,6 +317,7 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
                 _HabitRow(
                   label: h.label,
                   on: (_values[h.key]?.value ?? 0) >= 1,
+                  streak: habitStreakBadge(c, _streaks[h.key]),
                   onTap: _writing
                       ? null
                       : () => _set(
@@ -409,11 +426,15 @@ class _DaySwitch extends StatelessWidget {
 }
 
 class _HabitRow extends StatelessWidget {
-  const _HabitRow({required this.label, required this.on, this.onTap});
+  const _HabitRow(
+      {required this.label, required this.on, this.onTap, this.streak});
 
   final String label;
   final bool on;
   final VoidCallback? onTap;
+
+  /// Its streak, before the tick.
+  final Widget? streak;
 
   @override
   Widget build(BuildContext c) {
@@ -429,6 +450,11 @@ class _HabitRow extends StatelessWidget {
             Expanded(
               child: Text(label, style: F.body.copyWith(color: p.ink)),
             ),
+            if (streak case final s?) ...[
+              const SizedBox(width: S.x2),
+              s,
+              const SizedBox(width: S.x3),
+            ],
             AnimatedContainer(
               duration: motion(c, Motion.fast),
               width: 28,

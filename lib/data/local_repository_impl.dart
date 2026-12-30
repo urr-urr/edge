@@ -56,6 +56,7 @@ import '../ble/adapters/_registry.dart' show kBandRegistry;
 import 'local_repository.dart';
 import 'year_wrap_rows.dart';
 import 'series_codec.dart';
+import 'sick_days.dart';
 import '../gps/route_models.dart';
 import '../gps/route_math.dart' as rmath;
 
@@ -2416,6 +2417,13 @@ class LocalRepositoryImpl extends LocalRepository {
   }
 
   @override
+  Future<Set<String>> sickDays() => loadSickDays();
+
+  @override
+  Future<Map<String, double>> journalFieldByDay(String field) =>
+      LocalDb.journalFieldByDay(field);
+
+  @override
   Future<List<Map<String, dynamic>>> getSessions({
     int? from,
     int? to,
@@ -4595,6 +4603,8 @@ class LocalRepositoryImpl extends LocalRepository {
   @override
   Future<void> postJournal(String date, List<String> tags, String note) async {
     await LocalDb.putJournal(date, jsonEncode(tags), note);
+    // Fork: a day tagged sick pauses the streaks, which other screens show.
+    journalFieldsRevision.value++;
   }
 
   @override
@@ -4778,17 +4788,36 @@ class LocalRepositoryImpl extends LocalRepository {
     }.toList()
       ..sort();
 
+    // Fork: a sick day is compared with nothing, and neither are the nights
+    // around it (sick_days.dart). The tag "sick" itself still is, below.
+    final sick = sickDaysIn(journal);
+    final sickNights = sickNightsOf(sick);
+    final well = <String, Map<String, double>>{
+      for (final m in maps.entries)
+        m.key: {
+          for (final e in m.value.entries)
+            if (!sickNights.contains(e.key)) e.key: e.value,
+        },
+    };
+
     final numericInsights = await _numericJournalInsights(
-      metricsByDay: metricsByDay,
+      metricsByDay: {
+        for (final e in metricsByDay.entries)
+          if (!sick.contains(e.key)) e.key: e.value,
+      },
       outcomeDefs: outcomeDefs,
-      maps: maps,
+      maps: well,
     );
 
     // The tag pass needs four tagged days before it says anything. The numeric
     // pass has its own, stricter floor and is already computed, so an early
     // return here must not take it down with it.
     if (journalDates.length < 4) {
-      return {'insights': const [], 'numeric_insights': numericInsights};
+      return {
+        'insights': const [],
+        'numeric_insights': numericInsights,
+        'sick_days_left_out': sick.length,
+      };
     }
 
     final tagsByDate = <String, Set<String>>{};
@@ -4803,16 +4832,32 @@ class LocalRepositoryImpl extends LocalRepository {
       for (final d in journalDates)
         ana.JournalDay(d, tagsByDate[d] ?? const {}),
     ];
-    final outcomes = <String, List<double?>>{
-      for (final od in outcomeDefs)
-        (od['key'] as String): [for (final d in dates) maps[od['key']]![d]],
-    };
+    Map<String, List<double?>> outcomesOf(Map<String, Map<String, double>> m) =>
+        {
+          for (final od in outcomeDefs)
+            (od['key'] as String): [for (final d in dates) m[od['key']]![d]],
+        };
 
-    final corr = ana.journalCorrelations(
-      journal: jdays,
-      dates: dates,
-      outcomes: outcomes,
-    );
+    final corr = [
+      ...ana.journalCorrelations(
+        journal: [
+          for (final j in jdays)
+            if (!sick.contains(j.date)) j,
+        ],
+        dates: dates,
+        outcomes: outcomesOf(well),
+      ),
+      // Fork: "sick" on its own, over every night: those days are its subject.
+      if (sick.isNotEmpty)
+        ...ana.journalCorrelations(
+          journal: [
+            for (final j in jdays)
+              ana.JournalDay(j.date, j.tags.intersection(const {kSickTag})),
+          ],
+          dates: dates,
+          outcomes: outcomesOf(maps),
+        ),
+    ];
 
     // Flatten to UI rows: one row per (tag, outcome) that is meaningful, phrased
     // by the outcome's direction. Sorted by absolute effect, strongest first.
@@ -4852,7 +4897,11 @@ class LocalRepositoryImpl extends LocalRepository {
         (a['delta_pct'] as double).abs(),
       ),
     );
-    return {'insights': insights, 'numeric_insights': numericInsights};
+    return {
+      'insights': insights,
+      'numeric_insights': numericInsights,
+      'sick_days_left_out': sick.length,
+    };
   }
 
   /// Rank correlations between the numeric journal fields and each outcome.
@@ -4998,9 +5047,11 @@ class LocalRepositoryImpl extends LocalRepository {
     // different algorithms reports the splice, not the weekday (same reasoning
     // as the journal outcomes above).
     final notOurs = await LocalDb.metricNotOursDates(key);
+    // Fork: a flu is not the Tuesday it fell on.
+    final sickNights = sickNightsOf(await loadSickDays());
     final rows = [
       for (final r in await LocalDb.metricSeries(key, measuredOnly: true))
-        if (!notOurs.contains(r['date'])) r,
+        if (!notOurs.contains(r['date']) && !sickNights.contains(r['date'])) r,
     ];
     if (rows.isEmpty) return const {};
     final dates = <String>[];

@@ -286,7 +286,9 @@ const _notComponents = {
   'NightTimelineCard', 'NightEditScreen', 'DayCheckIn', 'ActionEffectsScreen',
   'BandTimersScreen', 'BandTimerRuns', 'BandTimerHomeSection', 'RoutineEditor',
   'WakeGuardSettings', 'SyncScheduleScreen', 'RelayNightSettings',
-  'StressExplained', 'WakeRingingScreen',
+  'StressExplained', 'WakeRingingScreen', 'MoodOverview', 'HabitStreakScreen',
+  // Edge+: the calendar on those two pages, swept with them there.
+  'DayHeatMap',
   // Edge+: draws nothing of its own. test/plus_wake_ringing_test.dart.
   'WakeRingingScope',
   // Edge+: the search over the Profile page's groups and the way to a found

@@ -10,7 +10,9 @@ import 'package:flutter/widgets.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart';
+import '../plus_text.dart';
 import 'award_tier.dart';
+import 'streak_logic.dart';
 
 /// The tier's display name: one word, translated per locale.
 String awardTierName(AppLocalizations? l, AwardTier t) => switch (t) {
@@ -62,6 +64,17 @@ String streakLockedA11y(
 String streakTierA11y(AppLocalizations? l, AwardTier t, int days) =>
     l?.streakA11y(awardTierName(l, t), days) ??
     '${awardTierName(l, t)} tier, $days day streak';
+
+/// What today is to the streak: done, still open, or (fork) a sick day it waits
+/// out.
+String streakTodayText(BuildContext c, StreakData d) {
+  final l = AppLocalizations.of(c);
+  if (d.doneToday) return l?.streakDone ?? 'Done today';
+  if (d.pausedToday) {
+    return tr(c, 'Sick today: the streak waits', 'Heute krank: Die Serie wartet');
+  }
+  return l?.streakOpen ?? 'Today still open';
+}
 
 /// Locale code the date helpers want.
 String streakLocaleOf(BuildContext c) =>

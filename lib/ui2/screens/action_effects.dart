@@ -1,6 +1,6 @@
-// "What leads to what" (fork addition): per thing you do, how your numbers
-// differed on the same day and on the day after. The analysis lives in
-// lib/data/action_effects.dart.
+// "What leads to what" (fork addition): per thing you do, and per long night,
+// how your numbers differed on the same day and on the day after. The analysis
+// lives in lib/data/action_effects.dart.
 
 import 'dart:async';
 
@@ -110,6 +110,10 @@ class _ActionEffectsScreenState extends State<ActionEffectsScreen> {
         ),
         style: F.cap.copyWith(color: p.ink2, height: 1.45),
       ),
+      if (_data?.sickDaysLeftOut(_ranges[_range]) case final n? when n > 0) ...[
+        const SizedBox(height: S.x2),
+        sickDaysNote(c, n),
+      ],
       if (_error != null) ...[
         const SizedBox(height: S.x3),
         StatusCard(
@@ -172,9 +176,28 @@ class _ActionEffectsScreenState extends State<ActionEffectsScreen> {
   }
 }
 
+/// A long night, whose own readings are "the same day".
+bool _isSleep(EffectAction a) => a.kind == EffectActionKind.sleep;
+
+/// What the two columns stand for: the action's own day (or night), and the
+/// one after it.
+(String, String) _columns(BuildContext c, EffectAction a, EffectOutcome o) {
+  if (o.night) {
+    return (
+      tr(c, 'SAME NIGHT', 'SELBE NACHT'),
+      tr(c, 'NEXT NIGHT', 'NACHT DANACH'),
+    );
+  }
+  return _isSleep(a)
+      ? (tr(c, 'DAY AFTER', 'TAG DANACH'), tr(c, '2ND DAY', '2. TAG'))
+      : (tr(c, 'SAME DAY', 'SELBER TAG'), tr(c, 'DAY AFTER', 'TAG DANACH'));
+}
+
 String _counts(BuildContext c, EffectAction a) {
   final w = a.withDays.length, wo = a.withoutDays.length;
-  final days = w == 1 ? tr(c, 'day', 'Tag') : tr(c, 'days', 'Tage');
+  final days = _isSleep(a)
+      ? (w == 1 ? tr(c, 'night', 'Nacht') : tr(c, 'nights', 'Nächte'))
+      : (w == 1 ? tr(c, 'day', 'Tag') : tr(c, 'days', 'Tage'));
   final n = a.threshold != null
       ? tr(c, '$w $days above · $wo below', '$w $days darüber · $wo darunter')
       : tr(c, '$w $days with · $wo without', '$w $days mit · $wo ohne');
@@ -256,14 +279,17 @@ class _ActionCard extends StatelessWidget {
           const SizedBox(height: 2),
           Text(_counts(c, a), style: F.cap.copyWith(color: p.ink3)),
           if (nights.isNotEmpty) ...[
-            header(tr(c, 'NIGHT', 'NACHT'),
-                [tr(c, 'NEXT NIGHT', 'NACHT DANACH')]),
+            header(tr(c, 'NIGHT', 'NACHT'), [
+              if (nights.any((o) => o.sameDay != null))
+                _columns(c, a, nights.first.outcome).$1,
+              _columns(c, a, nights.first.outcome).$2,
+            ]),
             for (final o in nights) row(o),
           ],
           if (days.isNotEmpty) ...[
             header(tr(c, 'DAY', 'TAG'), [
-              tr(c, 'SAME DAY', 'SELBER TAG'),
-              tr(c, 'DAY AFTER', 'TAG DANACH'),
+              _columns(c, a, days.first.outcome).$1,
+              _columns(c, a, days.first.outcome).$2,
             ]),
             for (final o in days) row(o),
           ],
@@ -278,12 +304,16 @@ class _ActionCard extends StatelessWidget {
       final u = o.outcome.unit;
       String v(double? x) =>
           x == null ? '–' : '${fmtNum(c, x, o.outcome.decimals)}${u.isEmpty ? '' : ' $u'}';
-      final withWord = a.threshold != null
-          ? tr(c, 'Days above', 'Tage darüber')
-          : tr(c, 'Days with', 'Tage mit');
-      final withoutWord = a.threshold != null
-          ? tr(c, 'Days below', 'Tage darunter')
-          : tr(c, 'Days without', 'Tage ohne');
+      final withWord = _isSleep(a)
+          ? tr(c, 'Nights above', 'Nächte darüber')
+          : a.threshold != null
+              ? tr(c, 'Days above', 'Tage darüber')
+              : tr(c, 'Days with', 'Tage mit');
+      final withoutWord = _isSleep(a)
+          ? tr(c, 'Nights below', 'Nächte darunter')
+          : a.threshold != null
+              ? tr(c, 'Days below', 'Tage darunter')
+              : tr(c, 'Days without', 'Tage ohne');
       return Padding(
         padding: const EdgeInsets.only(top: S.x3),
         child: Column(
@@ -316,22 +346,31 @@ class _ActionCard extends StatelessWidget {
             children: [
               Text('${actionTitle(ctx, a)} → ${outcomeLabel(ctx, o.outcome)}',
                   style: F.body.copyWith(color: p.ink, fontWeight: FontWeight.w700)),
-              if (o.sameDay case final same?) ...[
-                block(tr(ctx, 'SAME DAY', 'SELBER TAG'), same),
-                block(tr(ctx, 'DAY AFTER', 'TAG DANACH'), o.nextDay),
-              ] else ...[
-                block(tr(ctx, 'NEXT NIGHT', 'NACHT DANACH'), o.nextDay),
+              if (o.sameDay case final same?)
+                block(_columns(ctx, a, o.outcome).$1, same),
+              block(_columns(ctx, a, o.outcome).$2, o.nextDay),
+              if (o.sameDay == null) ...[
                 const SizedBox(height: S.x3),
                 Text(
-                  tr(
-                    ctx,
-                    'The night that follows the day of the action. The night '
-                        'before it is not compared: the action cannot have '
-                        'changed it.',
-                    'Die Nacht, die auf den Tag der Handlung folgt. Die Nacht '
-                        'davor wird nicht verglichen: Die Handlung kann sie nicht '
-                        'beeinflusst haben.',
-                  ),
+                  _isSleep(a)
+                      ? tr(
+                          ctx,
+                          'The night after the long one. The long night itself '
+                              'is not compared: this value is part of that very '
+                              'sleep.',
+                          'Die Nacht nach der langen. Die lange Nacht selbst wird '
+                              'nicht verglichen: Dieser Wert ist ein Teil genau '
+                              'dieses Schlafs.',
+                        )
+                      : tr(
+                          ctx,
+                          'The night that follows the day of the action. The night '
+                              'before it is not compared: the action cannot have '
+                              'changed it.',
+                          'Die Nacht, die auf den Tag der Handlung folgt. Die Nacht '
+                              'davor wird nicht verglichen: Die Handlung kann sie nicht '
+                              'beeinflusst haben.',
+                        ),
                   style: F.cap.copyWith(color: p.ink3, height: 1.4),
                 ),
               ],
@@ -365,6 +404,35 @@ class _ActionCard extends StatelessWidget {
                 'für alle Vergleiche auf diesem Bildschirm).');
     }
   }
+}
+
+/// "3 sick days left out": said on the page, because the day counts are lower
+/// for it.
+Widget sickDaysNote(BuildContext c, int days) {
+  final p = P.of(c);
+  final one = days == 1;
+  return Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Icon(LucideIcons.thermometer, size: 14, color: p.ink3),
+      ),
+      const SizedBox(width: S.x1),
+      Expanded(
+        child: Text(
+          tr(
+            c,
+            '$days sick ${one ? 'day' : 'days'} left out (journal tag '
+                '“sick”), with the nights around ${one ? 'it' : 'them'}.',
+            '$days ${one ? 'Krank-Tag' : 'Krank-Tage'} herausgerechnet '
+                '(Journal-Stichwort „krank“), samt den Nächten davor und danach.',
+          ),
+          style: F.cap.copyWith(color: p.ink3, height: 1.4),
+        ),
+      ),
+    ],
+  );
 }
 
 class _Cell extends StatelessWidget {
@@ -452,6 +520,35 @@ class _Legend extends StatelessWidget {
         Text(
           tr(
             c,
+            'A long night is compared by the values of that same night, the day '
+                'after it and the night after that. The average is the one of '
+                'the range picked above. How long, deep or restful the long '
+                'night itself was is not compared: that is the same sleep.',
+            'Eine lange Nacht wird mit den Werten derselben Nacht, dem Tag '
+                'danach und der nächsten Nacht verglichen. Der Schnitt ist der '
+                'des oben gewählten Zeitraums. Dauer, Phasen und Effizienz der '
+                'langen Nacht selbst werden nicht verglichen: Das ist derselbe '
+                'Schlaf.',
+          ),
+          style: s,
+        ),
+        const SizedBox(height: S.x2),
+        Text(
+          tr(
+            c,
+            'Days tagged “sick” in the journal are left out, with the night '
+                'before and the night after. Only the “Sick” entry itself '
+                'uses them.',
+            'Tage mit dem Journal-Stichwort „krank“ bleiben außen vor, samt '
+                'der Nacht davor und danach. Nur der Eintrag „Krank“ selbst '
+                'rechnet mit ihnen.',
+          ),
+          style: s,
+        ),
+        const SizedBox(height: S.x2),
+        Text(
+          tr(
+            c,
             'A link on your own days, never a cause: the days you do a thing can '
                 'differ in other ways too.',
             'Ein Zusammenhang an deinen eigenen Tagen, keine Ursache: An Tagen, '
@@ -473,7 +570,14 @@ IconData _kindIcon(EffectActionKind k) => switch (k) {
       EffectActionKind.medication => LucideIcons.pill,
       EffectActionKind.steps => LucideIcons.footprints,
       EffectActionKind.workout => LucideIcons.dumbbell,
+      EffectActionKind.sleep => LucideIcons.moon,
     };
+
+/// Minutes slept as "7:24 h", on one line.
+String _hours(double min) {
+  final m = min.round();
+  return '${m ~/ 60}:${(m % 60).toString().padLeft(2, '0')}\u00A0h';
+}
 
 /// A number with [decimals] places, German decimal comma when German.
 String fmtNum(BuildContext c, double v, int decimals) {
@@ -521,6 +625,12 @@ const _tagNames = <String, (String, String)>{
 String actionTitle(BuildContext c, EffectAction a) {
   String name;
   switch (a.kind) {
+    case EffectActionKind.sleep:
+      final h = _hours(a.threshold ?? 0);
+      return a.id == kSleepOverAverageId
+          ? tr(c, 'Slept longer than your average ($h)',
+              'Länger geschlafen als dein Schnitt ($h)')
+          : tr(c, 'Slept longer than $h', 'Länger als $h geschlafen');
     case EffectActionKind.steps:
       name = tr(c, 'Steps', 'Schritte');
     case EffectActionKind.workout:
