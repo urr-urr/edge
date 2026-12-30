@@ -90,6 +90,7 @@ import '../compute/profile.dart';
 import '../data/night_log.dart'
     show NightLog, NightRecord, absorbTileMarks, userWakeFor;
 import '../health/health_nap_export.dart' show HealthNapExporter;
+import '../data/alarm_bedtime.dart' show planTonight;
 import '../data/backup_extras.dart';
 import '../data/day_label.dart';
 import '../data/wake_day_steps.dart' show WakeDaySteps;
@@ -508,15 +509,21 @@ class AppState extends ChangeNotifier {
     return next;
   }
 
-  /// Re-arm the phone alarms when the next alarms changed. Called from a
-  /// listener (cheap compare) and a slow timer.
+  /// Re-arm the phone alarms when the next alarms changed, and have the bedtime
+  /// counted back from the new one. Called from a listener (cheap compare) and
+  /// a slow timer.
   void _reconcileWakeIfChanged({bool force = false}) {
     // Before the alarms are read, or when they cannot be, an empty list says
     // nothing: the phone alarms already set stay.
     if (!_alarmsRead) return;
     final next = nextSetAlarmEpochs;
-    if (!force && listEquals(next, _wakeReconciled)) return;
+    final changed = !listEquals(next, _wakeReconciled);
+    if (!force && !changed) return;
     _wakeReconciled = next;
+    if (changed) {
+      bumpInsights();
+      unawaited(_ensureRemindersScheduled());
+    }
     WakeBackup.setTexts(german: LocaleController.displayLanguageCode == 'de');
     // One after the other, and none may hold up the next for good.
     _wakeReconciling = _wakeReconciling
@@ -3921,7 +3928,7 @@ class AppState extends ChangeNotifier {
       // tonight's sweep at 20:00 for a user whose slot is 21:45, off a day
       // that was not over yet.
       final eveningMin = ai.resolvedEveningMin(
-        bedtimeMinOfDay: (await _readCrossdaySummary()).bedtimeMin,
+        bedtimeMinOfDay: await _bedtimeTonight(),
       );
       if (ai.eveningEnabled && minOfDay >= eveningMin) {
         want = BriefingPeriod.evening;
@@ -5250,7 +5257,7 @@ class AppState extends ChangeNotifier {
       final meds = await _medScheduleToday(prefs);
       await NotificationCenter.instance.scheduleStandingReminders(
         prefs,
-        bedtimeMinOfDay: cd.bedtimeMin,
+        bedtimeMinOfDay: await _bedtimeTonight(cd),
         weeklyFinding: prefs.remindersEnabled
             ? NotificationCenter.weeklyLookbackFinding(cd.recent)
             : null,
@@ -5289,7 +5296,7 @@ class AppState extends ChangeNotifier {
         ai,
         aiConfigured: aiRemindersConfigured(coachConfig),
         lastNightDataReady: await _lastNightDataReady(cd.recent),
-        bedtimeMinOfDay: cd.bedtimeMin,
+        bedtimeMinOfDay: await _bedtimeTonight(cd),
         typicalWakeMinOfDay: cd.wakeMin,
         journalDoneToday:
             BriefingStore.journalDoneToday(dayLabelOf(DateTime.now())),
@@ -5303,7 +5310,19 @@ class AppState extends ChangeNotifier {
   /// The resolved nightly-sweep slot (minutes from midnight), same value the
   /// notification and [_maybeGenerateBriefing] use.
   Future<int> eveningSlotMin() async => (await AiPrefs.load())
-      .resolvedEveningMin(bedtimeMinOfDay: (await _readCrossdaySummary()).bedtimeMin);
+      .resolvedEveningMin(bedtimeMinOfDay: await _bedtimeTonight());
+
+  /// Fork: tonight's bedtime, for what is timed by it in the evening: counted
+  /// back from the alarm of the coming morning, as on Today (alarm_bedtime.dart).
+  /// The bedtime guard goes by the usual one: an early alarm must not have it
+  /// listen for a raised pulse at seven.
+  Future<double?> _bedtimeTonight(
+      [({double? bedtimeMin, double? wakeMin, List<Map<String, dynamic>> recent})?
+          cd]) async {
+    final usual = cd ?? await _readCrossdaySummary();
+    return planTonight(usual.bedtimeMin, usual.wakeMin)?.bedMin.toDouble() ??
+        usual.bedtimeMin;
+  }
 
   /// The last [_readCrossdaySummary] and the `updated_at` it was parsed from.
   (

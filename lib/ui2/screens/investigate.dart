@@ -1213,6 +1213,26 @@ class _InvestigateState extends DetailState<Investigate, InvestigateData> {
                 : uiText(c, spec.method),
             style: F.cap.copyWith(color: p.ink2, height: 1.6),
           ),
+          // Fork: the phone's steps in the active energy (step_cadence.dart).
+          if (widget.metricKey == 'calories') ...[
+            const SizedBox(height: S.x2),
+            Text(
+              tr(
+                c,
+                'Walking that hardly raises your heart rate is counted from '
+                    'your steps. Your phone reports them by the hour, so every '
+                    '100 steps count as one minute at an easy pace (Moore '
+                    '2021). Minutes your heart rate already covers are not '
+                    'counted twice.',
+                'Gehen, das den Puls kaum hebt, zählt über die Schritte. Dein '
+                    'Handy meldet sie stundenweise, deshalb gelten je 100 '
+                    'Schritte als eine Minute in ruhigem Tempo (Moore 2021). '
+                    'Minuten, die schon über den Puls gezählt sind, zählen '
+                    'nicht doppelt.',
+              ),
+              style: F.cap.copyWith(color: p.ink2, height: 1.6),
+            ),
+          ],
           if (spec.citation.isNotEmpty) ...[
             const SizedBox(height: S.x3),
             Text(

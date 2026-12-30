@@ -63,7 +63,8 @@ class SyncSchedule {
     }
   }
 
-  static DateTime? _alarmAfter(DateTime t) {
+  /// [alarmAfter], or null where there is no app behind it.
+  static DateTime? nextSetAlarm(DateTime t) {
     try {
       return alarmAfter?.call(t);
     } catch (_) {
@@ -117,7 +118,7 @@ class SyncSchedule {
     if (!start.isAfter(t)) {
       start = _atMinute(DateTime(t.year, t.month, t.day + 1), pauseFromMin);
     }
-    final alarm = _alarmAfter(start) ?? _armed();
+    final alarm = nextSetAlarm(start) ?? _armed();
     final w = nightPauseWindow(
       now: start,
       fromMin: pauseFromMin,

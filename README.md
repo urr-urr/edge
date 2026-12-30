@@ -36,6 +36,8 @@ report problems with Edge+ here, not upstream.
 - **Saying you are up ends the night.** Enter "Woke up for good" or "Got up" and recovery is
   scored as soon as the band's record reaches that time, instead of "Sleeping…" for another hour.
 - **Quick Settings tiles.** "Going to bed" and "Awake in the night" record it as it happens.
+- **A bedtime that fits your alarm.** Counted back from the next alarm you set, otherwise from
+  your usual wake-up time, and it says which of the two it was.
 - **Did you go to bed at your usual time?** Next to the time you fell asleep, on the Sleep tab.
 - **The whole night in the charts.** Heart rate, HRV, breathing and skin temperature start when
   your night does, not at midnight.
@@ -73,10 +75,13 @@ report problems with Edge+ here, not upstream.
   cannot say.
 - **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
   with gaps filled from Health Connect.
+- **Walking counts as active energy.** The phone's steps are billed as minutes at an easy pace,
+  except those your heart rate or a workout already covers.
 - **Weather and the map on share cards start switched off.** Both tell an outside service roughly
   where you are, and the original has both on from the start, which is also what its
-  [PRIVACY.md](PRIVACY.md) says. The live map during a GPS workout and the barcode lookup are on,
-  as in the original, each with its own switch in the settings.
+  [PRIVACY.md](PRIVACY.md) says. The live map during a GPS workout, the barcode lookup and the
+  crash reports (to the original's Firebase project, no health data) are on, as in the original,
+  each with its own switch in the settings.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.
 - **Search the settings.** At the top of the Profile page. It finds every setting on every page
   below, also under other names, and takes you to its row.

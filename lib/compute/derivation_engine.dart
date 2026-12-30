@@ -2149,12 +2149,16 @@ import 'vendor_sleep.dart';
 // readiness that reads them, can appear where they were blank. A night that
 // already had an HRV keeps its number. On the freeze fixtures only the stamps
 // move.
-// Edge+ (FORK) at 162: upstream's number and pins, plus one thing of its own. A
-// night the breathing estimator withholds because its rough stretches outvote
+// Edge+ (FORK) at 162: upstream's number and pins, plus two things of its own.
+// A night the breathing estimator withholds because its rough stretches outvote
 // the clean ones reads the rate from the windows with a clear breathing peak
 // (clear_breathing.dart). Only nights that had no rate gain one, so the freeze
 // goldens are upstream's. Edge+ 0.13.0-plus.18 stored days as 148 with the pin
 // of 12 Dec; they derive again like any older day.
+// The second came with this very number (no Edge+ build stored a day as 162
+// without it): the steps the phone counts by the hour are billed as minutes of
+// walking (`phoneWalkSpm`), so `calories` and `calories_total` rise on days with
+// phone steps. The freeze fixture has no profile, so no calories either.
 // MERGING OpenStrap/edge: take upstream's number and its goldens. Only a change
 // to the fork's own rule needs a number of its own: this one + 1.
 const int kAlgoVersion = 162;
@@ -7776,7 +7780,8 @@ class DerivationEngine {
     // `applyDayActivity`. One read, one span list, or the two figures drift.
     final liveSteps = await LocalDb.resolvedStepsForDay(day.date);
     final stepSpans = [
-      for (final s in liveSteps.spans) [s.startTs, s.endTs, s.steps],
+      for (final s in liveSteps.spans)
+        [s.startTs, s.endTs, s.steps, if (!s.fromBand) kPhoneTotal], // Fork
     ];
     // Step-counter calibration profile, keyed by (family, wearing). Wearing
     // is 0 (refused: no profile, no learning) when the stored code is one
@@ -10470,6 +10475,21 @@ class DerivationEngine {
     return false;
   }
 
+  /// The window and the own calories of the finished session [s], when the day
+  /// has no heart rate for it at all: what [applyDayActivity] adds on top.
+  static ({int start, int end, double kcal})? _unmeasuredSession(
+      Substrate daySub, Map<String, dynamic> s) {
+    if (s['status'] != 'done') return null;
+    if ((s['private'] as num?)?.toInt() == 1) return null;
+    final start = (s['start_ts'] as num?)?.toInt();
+    final end = (s['end_ts'] as num?)?.toInt();
+    final kcal = (s['calories'] as num?)?.toDouble();
+    if (start == null || end == null || end <= start) return null;
+    if (kcal == null || kcal <= 0) return null;
+    if (_hasHrCoverage(daySub, start, end)) return null;
+    return (start: start, end: end, kcal: kcal);
+  }
+
   /// ONE HR-flex pass, returning the day's active, basal and total figures
   /// TOGETHER so they cannot disagree. THE canonical day calorie computation —
   /// every other day-level site mirrors this one, never re-derives it.
@@ -10529,6 +10549,8 @@ class DerivationEngine {
     int? dayMinutes,
     String? deviceFamily,
     List<double?>? cadenceSpmPerMin,
+    // Fork: [phoneWalkSpm], minutes beside the ones above.
+    List<double> phoneWalk = const [],
   }) {
     if (!profile.hasCalorieAnchors) return null;
     // The active gate is a %HRR flex point, so it needs BOTH ends of the
@@ -10562,8 +10584,9 @@ class DerivationEngine {
       cadence?.add(cadenceSpmPerMin?[i]);
     }
     if (hr.isEmpty) return null;
+    final minutes = withWalk(hr, cadence, phoneWalk);
     final e = ana.Calories.dailyEnergy(
-      hr,
+      minutes.hr,
       profile: ana.WorkoutUserProfile(
         weightKg: profile.weightKg!,
         heightCm: heightCm,
@@ -10573,7 +10596,7 @@ class DerivationEngine {
       hrmax: hrmax,
       restingHr: restingHr,
       dayMinutes: dayMinutes ?? 1440,
-      cadenceSpmPerMin: cadence,
+      cadenceSpmPerMin: minutes.cadence,
     );
     // Anchors that cannot define an active gate are an ABSENT day's energy,
     // not a day billed entirely as active. `dailyEnergy` abstains; so does the
@@ -10638,9 +10661,15 @@ class DerivationEngine {
     List<double> quietHrrHistory = const [],
   }) {
     final motion = _motionMinutes(daySub);
+    // Fork: picked before the wake features are built, so that the phone's
+    // steps in these windows are not billed as a walk beside the workout.
+    final unmeasured = [
+      for (final s in sessions) ?_unmeasuredSession(daySub, s),
+    ];
     final wake = _buildWakeDayFeatures(
       daySub,
       profile,
+      billedElsewhere: [for (final s in unmeasured) (s.start, s.end)],
       motion: motion,
       sleepOnsetSec: sleepOnsetSec,
       sleepOffsetSec: sleepOffsetSec,
@@ -10671,24 +10700,8 @@ class DerivationEngine {
     // never double-bill a minute the trace already counted. A day the trace
     // produced no figure for at all is left absent, same as always — this
     // fills a gap in an existing number, it does not fabricate one.
-    if (wake['calories'] != null && sessions.isNotEmpty) {
-      var credited = 0.0;
-      for (final s in sessions) {
-        if (s['status'] != 'done') continue;
-        if ((s['private'] as num?)?.toInt() == 1) continue;
-        final sStart = (s['start_ts'] as num?)?.toInt();
-        final sEnd = (s['end_ts'] as num?)?.toInt();
-        final sCal = (s['calories'] as num?)?.toDouble();
-        if (sStart == null ||
-            sEnd == null ||
-            sEnd <= sStart ||
-            sCal == null ||
-            sCal <= 0) {
-          continue;
-        }
-        if (_hasHrCoverage(daySub, sStart, sEnd)) continue;
-        credited += sCal;
-      }
+    if (wake['calories'] != null && unmeasured.isNotEmpty) {
+      final credited = unmeasured.fold(0.0, (sum, s) => sum + s.kcal);
       if (credited > 0) {
         wake['calories'] = (wake['calories'] as num).toDouble() + credited;
         final total = wake['calories_total'];
@@ -11402,6 +11415,7 @@ class DerivationEngine {
     List<double> rhrHistory = const [],
     double? dynFloorG,
     List<List<int>> stepSpans = const [],
+    List<(int, int)> billedElsewhere = const [],
     int tonightSleepOnsetSec = 0,
     List<double> quietHrrHistory = const [],
   }) {
@@ -11636,8 +11650,24 @@ class DerivationEngine {
       // 79.5 bpm at age 70, so an older sleeper spends the night above it.
       // `dayMinutes` pro-rates the basal floor over the span actually covered,
       // so a partial day is not billed a full 24 h BMR.
+      final gate = hrMax == null || rhrForTrimp == null
+          ? null
+          : ana.Calories.activeGateHr(hrMax, rhrForTrimp);
       final energy = wakeDayEnergy(
         perMin,
+        phoneWalk: gate == null
+            ? const []
+            : phoneWalkSpm(
+                stepSpans,
+                minuteKeys: wakeSeries.keys,
+                hrPerMin: perMin,
+                cadence: wakeCadence,
+                gateHr: gate,
+                asleep: (t) =>
+                    (t >= sleepOnsetSec && t < sleepOffsetSec) ||
+                    (tonightSleepOnsetSec > 0 && t >= tonightSleepOnsetSec),
+                elsewhere: billedElsewhere,
+              ),
         profile: profile,
         // The same anchor the TRIMP above is scored against — a nocturnal RHR
         // or the one the user entered, never a daytime fallback.
@@ -13990,7 +14020,8 @@ class _DayBlocksInput {
   /// The SAME resolution's credited spans, as `[startSec, endSec, steps]` —
   /// the walking-cadence energy term prices wake minutes off these (see
   /// `cadenceSpmForMinutes`). Credited, never raw rows, so a step the ladder
-  /// took back off a span cannot be priced here either.
+  /// took back off a span cannot be priced here either. Fork: the phone's
+  /// hourly totals carry a fourth element, see [phoneWalkSpm].
   final List<List<int>> stepSpans;
 
   /// PERSONAL ambulatory floor (g, dynAmp units) from trailing days, or null

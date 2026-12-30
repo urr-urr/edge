@@ -40,6 +40,7 @@ import 'package:openstrap_protocol/openstrap_protocol.dart' as proto;
 import 'session_load.dart';
 import 'package:openstrap_analytics/onehz.dart' as ana;
 
+import 'alarm_bedtime.dart' show withNextAlarm;
 import 'day_label.dart';
 import 'evening_before.dart' show EveningBefore;
 import 'wake_day_steps.dart' show WakeDaySteps, WakeStepsDay;
@@ -896,7 +897,8 @@ class LocalRepositoryImpl extends LocalRepository {
     // screens already render honestly — while `stale` carries why, in the
     // spirit of `need_baseline:have=H,need=N`. Serving the old numbers with no
     // marker was the bug.
-    return stale == null ? cd : {'stale': stale};
+    // Fork: with the bedtime for the coming alarm.
+    return stale == null ? withNextAlarm(cd) : {'stale': stale};
   }
 
   Future<int> _stepGoal() async =>

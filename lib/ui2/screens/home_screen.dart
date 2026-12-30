@@ -59,6 +59,7 @@ import '../../compute/findings.dart'
         kReadinessEasyBelow,
         kReadinessGoodFrom,
         kReadinessRestBelow;
+import '../../data/alarm_bedtime.dart' show WakeTarget, wakeTargetOf;
 import '../../data/day_label.dart'
     show calendarDaysBetween, dayLabelOf, localDayStartSec, todayLabel;
 import '../../compute/onehz_pipeline.dart'
@@ -1028,6 +1029,15 @@ String unitBeside(String unit) => unit == 'min'
 /// (`state/clock_format.dart`).
 String clock(num? minOfDay) =>
     minOfDay == null ? '' : formatMinuteOfDay(minOfDay.round());
+
+/// Fork: which wake-up a bedtime is for, after "Tonight, ".
+String wakeTargetText(BuildContext c, WakeTarget to) {
+  final at = clock(to.min);
+  return to.byAlarm
+      ? tr(c, 'for your $at alarm', 'für deinen Wecker um $at')
+      : tr(c, 'for your usual wake-up at $at',
+          'für deine übliche Aufwachzeit $at');
+}
 
 /// Epoch seconds → "11:08 PM" / "23:08" in the device zone.
 /// When a carried wear figure was last computed (#450), as seen from the day
@@ -2433,6 +2443,9 @@ class HomeData {
   final double? sleepAvgMin;
   final int sleepAvgNights;
   final Metric bedtime;
+
+  /// Fork: what [bedtime] was counted back from.
+  final WakeTarget? wakeTarget;
   final Map<String, dynamic>? strainTarget;
 
   /// Non-null when the cross-day rollup was withheld rather than absent — see
@@ -2526,6 +2539,7 @@ class HomeData {
     this.sleepAvgNights = 0,
     this.sleepAvgFailed = false,
     this.bedtime = Metric.empty,
+    this.wakeTarget,
     this.strainTarget,
     this.heldOverNight,
     this.overnightBuilding = false,
@@ -2574,6 +2588,7 @@ class HomeData {
         sleepAvgNights: sleepAvgNights,
         sleepAvgFailed: sleepAvgFailed,
         bedtime: bedtime,
+        wakeTarget: wakeTarget,
         strainTarget: strainTarget,
         sleepStages: sleepStages,
         sleepProvisional: sleepProvisional,
@@ -2890,6 +2905,7 @@ class HomeData {
       bedtime: envMetric(
           bedEnv, envValue(bedEnv)?['bedtime_min_of_day'] as num?,
         ),
+      wakeTarget: wakeTargetOf(coach),
       strainTarget: strain is Map && strain['strain_target'] is Map
           ? (strain['strain_target'] as Map).cast<String, dynamic>()
           : null,
@@ -4392,7 +4408,12 @@ class _HomeScreenState extends State<HomeScreen>
           LucideIcons.bedDouble,
           C.blue,
           l?.homeSleepNeedRow(hm(need)) ?? '${hm(need)} of sleep',
-          l?.homeTonight ?? 'Tonight',
+          // Fork: and which wake-up the bedtime beside it is for.
+          [
+            l?.homeTonight ?? 'Tonight',
+            if (d.bedtime.value != null)
+              if (d.wakeTarget case final to?) wakeTargetText(c, to),
+          ].join(', '),
           d.bedtime.value == null
               ? (l?.homeNeed ?? 'Need')
               : (l?.homeBedTime(clock(d.bedtime.value)) ?? 'Bed ${clock(d.bedtime.value)}'),

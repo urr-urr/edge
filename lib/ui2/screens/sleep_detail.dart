@@ -26,6 +26,7 @@ import 'package:openstrap_analytics/onehz.dart' as ana;
 import 'package:provider/provider.dart';
 
 import '../../compute/vendor_sleep.dart' show vendorStagesReported;
+import '../../data/alarm_bedtime.dart' show WakeTarget, wakeTargetOf;
 import '../../data/day_label.dart';
 import '../../data/local_repository.dart';
 import '../../data/night_log.dart' show NightLog;
@@ -267,6 +268,9 @@ class SleepData {
   final Map<String, dynamic> timeline;
   final Metric need, debt, bedtime;
 
+  /// Fork: what [bedtime] was counted back from.
+  final WakeTarget? wakeTarget;
+
   /// The user's own recent nights, LAST NIGHT EXCLUDED, oldest→newest. Minutes
   /// for duration and deep, whole percent for efficiency, epoch seconds for
   /// onset. Empty until enough nights exist, which the screen renders as a
@@ -297,6 +301,7 @@ class SleepData {
     this.need = Metric.empty,
     this.debt = Metric.empty,
     this.bedtime = Metric.empty,
+    this.wakeTarget,
     this.tstHistory = const [],
     this.deepHistory = const [],
     this.effHistory = const [],
@@ -454,6 +459,7 @@ class SleepData {
     var need = Metric.empty;
     var debt = Metric.empty;
     var bedtime = Metric.empty;
+    WakeTarget? wakeTarget; // Fork
     var tst = const <double>[];
     var deep = const <double>[];
     var eff = const <double>[];
@@ -471,6 +477,7 @@ class SleepData {
       need = envMetric(needEnv, needSec == null ? null : needSec / 60, unit: 'min');
       debt = envMetric(debtEnv, debtH == null ? null : debtH * 60, unit: 'min');
       bedtime = envMetric(bedEnv, envValue(bedEnv)?['bedtime_min_of_day'] as num?);
+      wakeTarget = wakeTargetOf(coach);
 
       // Personal history for the comparisons. These are `metric_series` reads —
       // one small row per day per key — not day bundles, so the whole comparison
@@ -515,6 +522,7 @@ class SleepData {
       need: need,
       debt: debt,
       bedtime: bedtime,
+      wakeTarget: wakeTarget,
       tstHistory: tst,
       deepHistory: deep,
       effHistory: eff,
@@ -3145,6 +3153,24 @@ builder: (c, _, _) => Scrubber(
     );
   }
 
+  /// Fork: how the bedtime comes about. The need alone does not add up to it,
+  /// so the time usually spent awake in bed is named as well.
+  static String _countedBack(BuildContext c, int bed, WakeTarget to, num? need) {
+    final at = clock(to.min);
+    final awake =
+        need == null ? 0 : (to.min - bed) % (24 * 60) - need.round();
+    final en = to.byAlarm
+        ? 'Counted back from your alarm at $at'
+        : 'Counted back from $at, when you usually wake up';
+    final de = to.byAlarm
+        ? 'Zurückgerechnet von deinem Wecker um $at'
+        : 'Zurückgerechnet von $at, deiner üblichen Aufwachzeit';
+    return awake < 1
+        ? tr(c, '$en.', '$de.')
+        : tr(c, '$en, with the ${hm(awake)} you are usually awake in bed.',
+            '$de, mit den ${hm(awake)}, die du im Bett meist wach bist.');
+  }
+
   Widget _target(BuildContext c, P p, SleepData d) {
     final l = AppLocalizations.of(c);
     final need = d.need.value;
@@ -3178,6 +3204,11 @@ builder: (c, _, _) => Scrubber(
                   if (reason.isNotEmpty) ...[
                     const SizedBox(height: S.x2),
                     Text('$reason.',
+                        style: F.body.copyWith(color: p.ink2, height: 1.5)),
+                  ],
+                  if (d.wakeTarget case final to? when bed != null) ...[
+                    const SizedBox(height: S.x2),
+                    Text(_countedBack(c, bed.round(), to, need),
                         style: F.body.copyWith(color: p.ink2, height: 1.5)),
                   ],
                 ]),

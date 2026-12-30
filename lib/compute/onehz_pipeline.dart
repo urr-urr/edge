@@ -44,7 +44,8 @@ import 'hr_max.dart'
         smoothedMinHr,
         trainingZones;
 import 'profile.dart' show plausibleAgeYears, workoutSex;
-import 'step_cadence.dart' show cadenceSpmForMinutes;
+import 'step_cadence.dart'
+    show cadenceSpmForMinutes, phoneWalkSpm, withWalk;
 // Same argument: a pure `DateTime` lookup, no DB / IO / Flutter binding. It is
 // the ONE definition of "the UTC offset in effect at this instant" in the tree,
 // and a second copy here would be the exact drift SLP-09's timezone guard is
@@ -467,7 +468,8 @@ class DayBundleInput {
   /// energy mirror prices sub-flex-gate walking minutes off these, through
   /// the SAME `cadenceSpmForMinutes` mapping the coordinator's canonical
   /// `wakeDayEnergy` pass uses, so the early read and the derived day bill
-  /// the same walk the same way. Empty when nothing measured steps.
+  /// the same walk the same way. Empty when nothing measured steps. Fork: the
+  /// phone's hourly totals carry a fourth element, see [phoneWalkSpm].
   final List<List<int>> stepSpans;
 
   /// Which strap measured this day — `'gen4'`, `'gen5'`, or null for UNKNOWN
@@ -1506,8 +1508,35 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
         weightKg != null &&
         heightCm != null &&
         rhrForTrimp != null) {
-      caloriesKcal = Calories.dailyEnergy(
+      // The SAME minute-aligned cadence the canonical pass uses — one
+      // mapping (`cadenceSpmForMinutes`) fed by the same credited spans, so
+      // this early read and the derived day bill a walk identically instead
+      // of the number growing when the coordinator's pass lands. Fork: and the
+      // phone's hourly totals, through the same [phoneWalkSpm].
+      final keys = [for (final p in wakeHr) p.tsSec ~/ 60];
+      final cadence = d.stepSpans.isEmpty
+          ? null
+          : cadenceSpmForMinutes(keys, d.stepSpans);
+      final gate = Calories.activeGateHr(hrMax, rhrForTrimp);
+      final minutes = withWalk(
         perMin,
+        cadence,
+        gate == null
+            ? const []
+            : phoneWalkSpm(
+                d.stepSpans,
+                minuteKeys: keys,
+                hrPerMin: perMin,
+                cadence: cadence,
+                gateHr: gate,
+                asleep: (t) =>
+                    (t >= d.sleepOnsetSec && t < d.sleepOffsetSec) ||
+                    (d.tonightSleepOnsetSec > 0 &&
+                        t >= d.tonightSleepOnsetSec),
+              ),
+      );
+      caloriesKcal = Calories.dailyEnergy(
+        minutes.hr,
         profile: WorkoutUserProfile(
           weightKg: weightKg,
           heightCm: heightCm,
@@ -1516,16 +1545,7 @@ Map<String, dynamic> _deriveDayBundle(Map<String, dynamic> inputJson,
         ),
         hrmax: hrMax,
         restingHr: rhrForTrimp,
-        // The SAME minute-aligned cadence the canonical pass uses — one
-        // mapping (`cadenceSpmForMinutes`) fed by the same credited spans, so
-        // this early read and the derived day bill a walk identically instead
-        // of the number growing when the coordinator's pass lands.
-        cadenceSpmPerMin: d.stepSpans.isEmpty
-            ? null
-            : cadenceSpmForMinutes(
-                [for (final p in wakeHr) p.tsSec ~/ 60],
-                d.stepSpans,
-              ),
+        cadenceSpmPerMin: minutes.cadence,
         // `?.` — `dailyEnergy` abstains outright when the anchors cannot
         // define a gate, rather than billing every waking minute as active.
         // Absent stays absent here, same as every other input on this seam.

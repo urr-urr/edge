@@ -28,6 +28,7 @@ import '../../compute/quit_compare.dart' show quitDayNumber;
 import '../../data/db.dart';
 import 'package:intl/intl.dart';
 
+import '../../data/alarm_bedtime.dart' show wakeTargetOf;
 import '../../data/day_label.dart';
 import '../../data/habit_schedule.dart';
 import '../../data/journal_fields.dart';
@@ -670,7 +671,10 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
                         MetricRow(
                           LucideIcons.sunrise,
                           C.orange,
-                          l?.wellnessTargetWake ?? 'Target wake',
+                          // Fork: with an alarm set, that is when.
+                          wakeTargetOf(coachMap)?.byAlarm == true
+                              ? tr(c, 'Alarm', 'Wecker')
+                              : (l?.wellnessTargetWake ?? 'Target wake'),
                           formatMinuteOfDay(wakeMin.round()),
                         ),
                     ],
