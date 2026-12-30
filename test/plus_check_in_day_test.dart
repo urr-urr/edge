@@ -330,7 +330,7 @@ void main() {
   testWidgets('and the other way round, on the Habits tab', (t) async {
     // This screen reads the real clock, so Tuesday could be its day.
     await t.runAsync(() => LocalDb.putJournalMetrics(_tue, const {}));
-    await open(t, const WellnessScreen(initialTab: 2));
+    await open(t, const WellnessScreen(tab: WellnessScreen.habitsTab));
     await showsTicked(t, false);
     await t.runAsync(() => LocalDb.putJournalMetrics(
         logDayLabel(null, Prefs.logDayRollover), _done));

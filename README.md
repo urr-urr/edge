@@ -5,7 +5,7 @@ reads a WHOOP band without a subscription. Same app, same analytics, plus change
 alarm, sleep, sync, check-ins and band notifications. No account, no fees, everything stays on
 the phone.
 
-Based on OpenStrap Edge **0.14.0**, merged with its `main` of 25 December 2026. This is an
+Based on OpenStrap Edge **0.15.0**, merged with its `main` of 30 December 2026. This is an
 independent fork: not official, not endorsed and not supported by the OpenStrap project. Please
 report problems with Edge+ here, not upstream.
 
@@ -67,6 +67,10 @@ report problems with Edge+ here, not upstream.
   cannot say.
 - **Steps per waking day.** Counted from wake-up to wake-up on every screen, never from midnight,
   with gaps filled from Health Connect.
+- **Weather and the map on share cards start switched off.** Both tell an outside service roughly
+  where you are, and the original has both on from the start, which is also what its
+  [PRIVACY.md](PRIVACY.md) says. The live map during a GPS workout and the barcode lookup are on,
+  as in the original, each with its own switch in the settings.
 - **Sync schedule.** Interval from 15 min to 4 h, sync on open on or off, and a pause at night.
 - **Search the settings.** At the top of the Profile page. It finds every setting on every page
   below, also under other names, and takes you to its row.

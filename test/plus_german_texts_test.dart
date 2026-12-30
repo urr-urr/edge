@@ -57,6 +57,11 @@ String _filled(String s) => s
 /// The same word in German.
 const _same = {'Training', 'intervals.icu', 'Philips Hue', 'Health'};
 
+/// What stands beside an .arb text, which has its own German: only for a
+/// screen without the app's texts around it.
+final _fallback = RegExp('(?:AppLocalizations\\.of\\(\\w+\\)|\\bl)\\?\\.\\w+'
+    '(?:\\([^()]*\\))?\\s*\\?\\?\\s*(?:$_lit\\s*)+');
+
 void main() {
   final de = lookupAppLocalizations(const Locale('de'));
 
@@ -76,7 +81,8 @@ void main() {
     final missing = <String>[];
     var checked = 0;
     for (final MapEntry(key: path, value: call) in calls.entries) {
-      for (final raw in _literals(File(path).readAsStringSync(), call)) {
+      final src = File(path).readAsStringSync().replaceAll(_fallback, '');
+      for (final raw in _literals(src, call)) {
         // A message cut off by a quoted key inside its interpolation.
         final text = _filled(raw).replaceFirst(RegExp(r'\$\{q\[.*$'), 'x');
         // An error code, a key: nothing anyone reads.
@@ -99,11 +105,9 @@ void main() {
       BreathingEffect(pairs: 14, p: .01, direction: 1),
       BreathingEffect(pairs: 14, p: .01, direction: -1),
     ]) {
-      final en = breathingEffectLine(e);
-      expect(localizedText(de, en), isNot(en));
+      expect(breathingEffectLine(e, de), isNot(breathingEffectLine(e)));
     }
-    expect(localizedText(de, kBreathingEffectCaveat),
-        isNot(kBreathingEffectCaveat));
+    expect(de.breathingEffectCaveat, isNot(kBreathingEffectCaveat));
     expect(localizedText(de, 'Analyzing 3/40'), 'Wertet aus 3/40');
     expect(localizedText(de, 'Analyzing…'), 'Wertet aus …');
   });

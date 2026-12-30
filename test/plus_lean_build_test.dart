@@ -62,6 +62,9 @@ List<String> _words(WidgetTester t) => [
       ],
     ];
 
+/// What the coach's button at the top is called while none is set up.
+const _coach = 'Set up the coach';
+
 final _ai = RegExp(
     r'\b(AI|KI|LLM|ChatGPT|OpenAI|Ollama|[Cc]oach\w*|[Bb]riefing\w*)\b');
 final _community =
@@ -99,7 +102,7 @@ void main() {
       await today(t, _day);
       await settle(t, ms: 300);
       expect(find.text('Briefing'), unless(lean));
-      expect(find.text('Set up the coach'), unless(lean));
+      expect(_words(t), lean ? isNot(contains(_coach)) : contains(_coach));
       expect(find.byKey(const ValueKey('home-plan')), findsOneWidget);
       expect(find.text('Breakdown of your day'), findsOneWidget);
       if (lean) expect(_words(t).where(_ai.hasMatch), isEmpty);
@@ -111,14 +114,14 @@ void main() {
       await today(t, _day);
       await settle(t, ms: 300);
       expect(find.text('Briefing'), unless(lean));
-      expect(find.text('Set up the coach'), unless(lean));
+      expect(_words(t), lean ? isNot(contains(_coach)) : contains(_coach));
       if (lean) expect(_words(t).where(_ai.hasMatch), isEmpty);
     });
 
     both('nor before the first night', (t, lean) async {
       await today(t, const HomeData(dayId: '2026-11-20'));
       await settle(t, ms: 300);
-      expect(find.text('Set up the coach'), unless(lean));
+      expect(_words(t), lean ? isNot(contains(_coach)) : contains(_coach));
       if (lean) expect(_words(t).where(_ai.hasMatch), isEmpty);
     });
 
@@ -140,23 +143,25 @@ void main() {
       return rows(t).toSet();
     }
 
-    testWidgets('Profile only loses its community rows', (t) async {
+    testWidgets('Profile only loses the coach and its community rows',
+        (t) async {
       const page = ProfileHomeView(version: '', stats: ProfileStats());
       final full = await named(t, page, false);
       expect(find.text('Community'), findsOneWidget);
       final lean = await named(t, page, true);
       expect(find.text('Community'), findsNothing);
-      expect(full.difference(lean), {'GitHub', 'Reddit', 'Discord', 'Sponsor'});
+      expect(full.difference(lean),
+          {'Coach', 'GitHub', 'Reddit', 'Discord', 'Sponsor'});
       expect(lean.difference(full), isEmpty);
       await t.pumpWidget(const SizedBox());
     });
 
-    testWidgets('Connections only lose the coach and its calendar', (t) async {
+    testWidgets("Connections only lose the coach's calendar", (t) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       try {
         final full = await named(t, const ConnectedApps(), false);
         final lean = await named(t, const ConnectedApps(), true);
-        expect(full.difference(lean), {'AI coach', 'Calendar'});
+        expect(full.difference(lean), {'Calendar'});
         expect(lean.difference(full), isEmpty);
         // The weather still has its reason, and its source is still named.
         final weather = t.widget<SetRow>(find.byWidgetPredicate(

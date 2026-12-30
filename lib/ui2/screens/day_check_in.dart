@@ -336,7 +336,8 @@ class _DayCheckInState extends State<DayCheckIn> with RevisionReload {
                     onTap: () async {
                       await Navigator.of(c).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => const WellnessScreen(initialTab: 2),
+                          builder: (_) => const WellnessScreen(
+                              tab: WellnessScreen.habitsTab),
                         ),
                       );
                       if (mounted) await _load();

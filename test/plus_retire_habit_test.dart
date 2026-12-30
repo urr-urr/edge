@@ -338,7 +338,7 @@ void main() {
               back(d), {'custom_meditation': const JournalMetricValue(1)});
         }
       });
-      await open(t, const WellnessScreen(initialTab: 2));
+      await open(t, const WellnessScreen(tab: WellnessScreen.habitsTab));
       expect(find.text('Retired habits'), findsNothing);
 
       Finder control(String label) => find.byWidgetPredicate(
@@ -371,7 +371,7 @@ void main() {
         await LocalDb.setJournalFieldRetired('custom_meditation',
             retired: true, day: back(9));
       });
-      await open(t, const WellnessScreen(initialTab: 2));
+      await open(t, const WellnessScreen(tab: WellnessScreen.habitsTab));
       await t.tap(find.text('Add a habit'));
       await t.pumpAndSettle();
       await t.enterText(find.byType(EditableText).last, 'meditation');
@@ -406,7 +406,7 @@ void main() {
               retired: true,
               day: back(3));
         });
-        await open(t, const WellnessScreen(initialTab: 2),
+        await open(t, const WellnessScreen(tab: WellnessScreen.habitsTab),
             lang: lang, scale: scale, width: width);
         expect(find.text(lang == 'de' ? 'Beendete Habits' : 'Retired habits'),
             findsOneWidget);

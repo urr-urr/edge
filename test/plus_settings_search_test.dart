@@ -48,7 +48,7 @@ void main() {
       'ECG and workout routes',
       'Archived raw readings',
     };
-    const forms = {'Privacy › Report an issue'};
+    const forms = {'Report an issue'};
 
     Future<void> holds(WidgetTester t, String page, Widget screen) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;

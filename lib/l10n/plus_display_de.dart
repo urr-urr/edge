@@ -72,6 +72,8 @@ const _literal = {
   'That overlaps your main sleep, which already counts that time.':
       'Das überschneidet sich mit deinem Nachtschlaf, der diese Zeit schon '
           'zählt.',
+  'A second sleep must last between 5 minutes and 6 hours.':
+      'Ein zweiter Schlaf muss zwischen 5 Minuten und 6 Stunden dauern.',
   'A nap must last between 5 minutes and 3 hours.':
       'Ein Nickerchen muss zwischen 5 Minuten und 3 Stunden dauern.',
   'Only workouts can be merged. Review these one at a time.':
@@ -96,10 +98,6 @@ const _literal = {
   'Connect to your strap first': 'Verbinde zuerst dein Band',
   'Pick a time that is still ahead':
       'Wähle eine Uhrzeit, die noch vor dir liegt',
-  'Could not save the alarm':
-      'Der Wecker konnte nicht gespeichert werden',
-  'Could not save the change':
-      'Die Änderung konnte nicht gespeichert werden',
   'Could not save the reminder':
       'Die Erinnerung konnte nicht gespeichert werden',
   'Alarm not set': 'Wecker nicht gestellt',
@@ -195,9 +193,6 @@ const _literal = {
   'The bridge could not be reached, so a scheduled light change may still run once.':
       'Die Bridge war nicht erreichbar. Eine geplante Lichtänderung kann noch '
           'einmal ablaufen.',
-  'Set. Lights rise before your next alarm and dim at wind-down.':
-      'Eingestellt. Das Licht geht vor dem nächsten Wecker an und wird vor dem '
-          'Schlafen gedimmt.',
 
   // Sending a workout
   'Send to intervals.icu': 'An intervals.icu senden',
@@ -214,17 +209,6 @@ const _literal = {
   'Could not send to intervals.icu. Check your connection and try again.':
       'Senden an intervals.icu hat nicht geklappt. Prüfe deine Verbindung und '
           'versuch es noch einmal.',
-
-  // Calm breathing: before and after
-  'Two quiet minutes either side, so there is a before and an after to compare. Nothing is said until about 12 sessions have both.':
-      'Zwei ruhige Minuten davor und danach, damit sich vorher und nachher '
-          'vergleichen lassen. Erst nach etwa 12 Übungen mit beidem gibt es '
-          'eine Aussage.',
-  'You knew you were doing it, and you also sat still for ten minutes — that on its own would do something, and this cannot tell the two apart. It is a few minutes either side, not a lasting change.':
-      'Du wusstest, dass du übst, und du hast zehn Minuten still gesessen. '
-          'Schon das allein bewirkt etwas, und beides lässt sich hier nicht '
-          'trennen. Es geht um ein paar Minuten davor und danach, nicht um '
-          'eine dauerhafte Veränderung.',
 
   // What intervals.icu, the sign-in and the Hue bridge answer
   'Sign-in was cancelled.': 'Die Anmeldung wurde abgebrochen.',
@@ -300,25 +284,6 @@ final _patterns = <(RegExp, String Function(RegExpMatch))>[
   (
     RegExp(r'^Analyzing(?:…| (\d+/\d+))$'),
     (m) => m[1] == null ? 'Wertet aus …' : 'Wertet aus ${m[1]}'
-  ),
-  (
-    RegExp(r'^Measured on (\d+) sessions? so far\. About (\d+) more before '
-        r'there is enough to compare\.$'),
-    (m) => 'Bisher an ${m[1]} ${m[1] == '1' ? 'Übung' : 'Übungen'} gemessen. '
-        'Für einen Vergleich fehlen noch etwa ${m[2]}.'
-  ),
-  (
-    RegExp(r'^No detectable change across (\d+) sessions\. Your resting '
-        r'variability afterwards looks like it did before\.$'),
-    (m) => 'Über ${m[1]} Übungen ist keine Veränderung zu erkennen. Deine HRV '
-        'in Ruhe sieht danach aus wie davor.'
-  ),
-  (
-    RegExp(r'^After your sessions, your resting variability is usually '
-        r'(higher|lower) for a few minutes\. Across (\d+) sessions\.$'),
-    (m) => 'Nach deinen Übungen ist deine HRV in Ruhe meist für ein paar '
-        'Minuten ${m[1] == 'higher' ? 'höher' : 'niedriger'}. Gemessen an '
-        '${m[2]} Übungen.'
   ),
   (
     RegExp(r'^Sent (\d+) days to intervals\.icu\.$'),

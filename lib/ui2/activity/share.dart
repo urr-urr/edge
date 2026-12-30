@@ -16,6 +16,7 @@
 // Nothing on the card is invented. If a session has no distance, "Distance"
 // is not printed, so it cannot be shared.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data' show ByteData;
@@ -96,6 +97,33 @@ Future<void> shareCardDirect(BuildContext c, ActivityResult r) async {
   }
 }
 
+/// The [card]'s `RepaintBoundary` as a PNG, to the system share sheet. Throws
+/// when it fails; the caller says so. [origin] is [shareOrigin], read before
+/// the first await.
+Future<void> shareBoundary(GlobalKey card,
+    {required double pixelRatio,
+    required String name,
+    required Rect origin}) async {
+  final boundary =
+      card.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+  if (boundary == null) return;
+  final image = await boundary.toImage(pixelRatio: pixelRatio);
+  final ByteData? png;
+  try {
+    png = await image.toByteData(format: ui.ImageByteFormat.png);
+  } finally {
+    image.dispose();
+  }
+  if (png == null) return;
+  await Share.shareXFiles(
+    [
+      XFile.fromData(png.buffer.asUint8List(),
+          mimeType: 'image/png', name: name),
+    ],
+    sharePositionOrigin: origin,
+  );
+}
+
 class ShareSheet extends StatefulWidget {
   final ActivityResult result;
   const ShareSheet(this.result, {super.key});
@@ -148,7 +176,7 @@ class _ShareSheetState extends State<ShareSheet> {
   /// cannot store its mosaic or clear a newer fetch's loading marker.
   int _mapGen = 0;
 
-  /// Whether the tile fetch is allowed at all. Persisted, default off — see
+  /// Whether the tile fetch is allowed at all. Persisted, default on — see
   /// [mapTilesAllowed].
   late bool _mapConsent = mapTilesAllowed;
 
@@ -169,24 +197,8 @@ class _ShareSheetState extends State<ShareSheet> {
     final origin = shareOrigin(context);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final boundary =
-          _card.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (boundary == null) return;
-      final image = await boundary.toImage(pixelRatio: 3);
-      final ByteData? png;
-      try {
-        png = await image.toByteData(format: ui.ImageByteFormat.png);
-      } finally {
-        image.dispose();
-      }
-      if (png == null) return;
-      await Share.shareXFiles(
-        [
-          XFile.fromData(png.buffer.asUint8List(),
-              mimeType: 'image/png', name: '${r.activity.typeKey}.png'),
-        ],
-        sharePositionOrigin: origin,
-      );
+      await shareBoundary(_card,
+          pixelRatio: 3, name: '${r.activity.typeKey}.png', origin: origin);
     } catch (e) {
       // A share that quietly does nothing is worse than one that says it
       // failed: this swallowed every iPad share for the life of the screen.
@@ -240,9 +252,9 @@ class _ShareSheetState extends State<ShareSheet> {
   /// Off drops the tiles already on the card as well as the consent — leaving
   /// a fetched map on screen after the user said no would make the switch a
   /// label rather than a control.
-  void _toggleMap() {
+  Future<void> _toggleMap() async {
     final on = !_mapConsent;
-    setMapTilesAllowed(on);
+    final saved = setMapTilesAllowed(on);
     setState(() {
       _mapConsent = on;
       if (!on) {
@@ -255,7 +267,12 @@ class _ShareSheetState extends State<ShareSheet> {
         _mapGen++;
       }
     });
-    if (on) _ensureMap();
+    if (on) unawaited(_ensureMap());
+    if (await saved || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(AppLocalizations.of(context)?.settingsBarcodeSaveFailed ??
+            'That could not be saved — it may be back next time you '
+                'open the app.')));
   }
 
   /// Fetch the basemap once, for a session that went somewhere — and only
@@ -332,9 +349,24 @@ class _ShareSheetState extends State<ShareSheet> {
               child: NavBar(l?.activityShareTitle ?? 'Share'),
             ),
             Expanded(
-              child: ListView(
+              // Not a ListView: Share is pinned, so the card has to be painted
+              // even while it is scrolled out of view.
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x8),
+                child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (r.private) ...[
+                    StatusCard(
+                      l?.activityShareStatusPrivateTitle ??
+                          'This session is private',
+                      l?.activityShareStatusPrivateSharedBody ??
+                          'Sharing this card still sends it. It stays out of '
+                              'summaries and data exports.',
+                      icon: LucideIcons.lock,
+                    ),
+                    const SizedBox(height: S.x4),
+                  ],
                   // One card. There is no style list any more, and no chip row
                   // deciding which of the session's own measurements to leave
                   // off it — the card prints everything the session has, and
@@ -377,9 +409,6 @@ class _ShareSheetState extends State<ShareSheet> {
                     color: r.activity.color,
                   ),
                   const SizedBox(height: S.x6),
-                  Text(l?.activitySharePhotoHeader ?? 'YOUR PHOTO',
-                      style: F.over.copyWith(color: p.ink3)),
-                  const SizedBox(height: S.x3),
                   Surface(
                     pad: const EdgeInsets.symmetric(horizontal: S.x4),
                     child: Column(children: [
@@ -390,7 +419,6 @@ class _ShareSheetState extends State<ShareSheet> {
                               ? (l?.activityShareAddPhoto ?? 'Add a photo')
                               : (l?.activityShareChangePhoto ??
                                   'Change photo'),
-                          sub: _photo?.path.split('/').last ?? '',
                           onTap: _pickPhoto),
                       if (_photo != null) ...[
                         Divider(color: p.line, height: 1),
@@ -413,9 +441,6 @@ class _ShareSheetState extends State<ShareSheet> {
                   // them tells CARTO roughly where you were.
                   if (_hasRoute && _photo == null) ...[
                     const SizedBox(height: S.x6),
-                    Text(l?.activityShareBasemapHeader ?? 'BASEMAP',
-                        style: F.over.copyWith(color: p.ink3)),
-                    const SizedBox(height: S.x3),
                     Surface(
                       pad: const EdgeInsets.symmetric(horizontal: S.x4),
                       child: SetRow(
@@ -423,8 +448,7 @@ class _ShareSheetState extends State<ShareSheet> {
                         r.activity.color,
                         l?.activityShareDrawMap ?? 'Draw the real map',
                         sub: l?.activityShareMapHint ??
-                            'Asks CARTO for the tiles covering '
-                                'this route. Off, the route draws on its own',
+                            'Sends the route area to CARTO to get the streets',
                         value: _mapConsent
                             ? (l?.stateOn ?? 'On')
                             : (l?.stateOff ?? 'Off'),
@@ -442,7 +466,7 @@ class _ShareSheetState extends State<ShareSheet> {
                     StatusCard(
                       l?.activityShareFetchingMapTitle ?? 'Fetching the map',
                       l?.activityShareFetchingMapBody ??
-                          'The card draws as soon as every tile is here.',
+                          'This takes a few seconds.',
                       icon: LucideIcons.map,
                     ),
                   ]
@@ -459,9 +483,8 @@ class _ShareSheetState extends State<ShareSheet> {
                     StatusCard(
                       l?.activityShareNoMapTitle ?? 'No map for this card',
                       l?.activityShareNoMapBody ??
-                          'The map tiles could not be fetched, so the route is '
-                              'drawn on its own. Everything else on the card is '
-                              'unchanged.',
+                          'The map did not load. You can still share the route '
+                              'without it.',
                       icon: LucideIcons.mapPinOff,
                       fix: l?.logWorkoutTryAgain ?? 'Try again',
                       onFix: () {
@@ -470,28 +493,22 @@ class _ShareSheetState extends State<ShareSheet> {
                       },
                     ),
                   ],
-                  const SizedBox(height: S.x6),
-                  // One button, and it is the system share sheet — which is
-                  // where "story", "message" and "save" actually live. The
-                  // four destination tiles that used to sit here were four
-                  // integrations this app does not have.
-                  BigButton(
-                    l?.activityShareTitle ?? 'Share',
-                    icon: LucideIcons.share2,
-                    color: r.activity.color,
-                    onTap: (_hasRoute && _photo == null && _mapBusy) ? null : _share,
-                  ),
-                  if (r.private) ...[
-                    const SizedBox(height: S.x4),
-                    StatusCard(
-                      l?.activityShareStatusPrivateTitle ??
-                          'This session is private',
-                      l?.activityShareStatusPrivateBody ??
-                          'Hidden from summaries and exports.',
-                      icon: LucideIcons.lock,
-                    ),
-                  ],
                 ],
+              )),
+            ),
+            // Pinned: in the story format the card alone is taller than a
+            // phone, and the one action sat under everything else.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x4),
+              // One button, and it is the system share sheet — which is
+              // where "story", "message" and "save" actually live. The
+              // four destination tiles that used to sit here were four
+              // integrations this app does not have.
+              child: BigButton(
+                l?.activityShareTitle ?? 'Share',
+                icon: LucideIcons.share2,
+                color: r.activity.color,
+                onTap: (_hasRoute && _photo == null && _mapBusy) ? null : _share,
               ),
             ),
           ],
@@ -553,6 +570,8 @@ List<(String, String)> _available(ActivityResult r, [UnitsController? u]) => [
     ),
   if (!r.strength.isEmpty) ('Sets', '${r.strength.setCount}'),
   if (r.lapCount != null) ('Laps', '${r.lapCount}'),
+  if (criticalSpeedText(r, u) case final v?) ('Critical speed', v),
+  if (coreTempText(r, u) case final v?) ('Core temp (est.)', v),
 ];
 
 

@@ -4,10 +4,16 @@
 
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/ble/ble_engine.dart';
+import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/state/alarm_schedule.dart';
 import 'package:openstrap_edge/state/alarm_skip.dart';
+import 'package:openstrap_edge/state/prefs.dart';
+import 'package:openstrap_edge/state/wake_guard.dart';
+import 'package:openstrap_edge/ui2/profile/alarm.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 int _sec(DateTime t) => t.millisecondsSinceEpoch ~/ 1000;
 
@@ -149,4 +155,43 @@ void main() {
       expect(ok(at: e + 5), isFalse);
     });
   });
+
+  // Upstream promises the band "still fires at the wake time", on the armed
+  // alarm and in the editor.
+  for (final (lang, once) in [
+    ('en', 'If you are already up by then, it does not buzz again.'),
+    ('de', 'Bist du dann schon wach, vibriert es nicht noch einmal.'),
+  ]) {
+    testWidgets('the alarm page says so where it promises more ($lang)',
+        (t) async {
+      Future<void> page(Map<String, Object> prefs,
+          {AlarmArmState state = AlarmArmState.confirmed}) async {
+        SharedPreferences.setMockInitialValues(prefs);
+        await Prefs.reload();
+        await t.pumpWidget(MaterialApp(
+          key: UniqueKey(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: Locale(lang),
+          home: AlarmScreenView(
+            connected: true,
+            armedAt: seven,
+            state: state,
+            now: DateTime(2026, 12, 10, 21),
+            alarms: [daily.single.copyWith(smartWindowMinutes: 30)],
+          ),
+        ));
+        await t.pumpAndSettle();
+      }
+
+      await page({});
+      expect(find.text(once), findsOneWidget);
+      await page({}, state: AlarmArmState.unknown);
+      expect(find.text(once), findsNothing, reason: 'nothing is promised');
+      await page({AlarmSkip.kEnabled: false});
+      expect(find.text(once), findsNothing);
+      await page({WakeSettings.kEnabled: false});
+      expect(find.text(once), findsNothing);
+    });
+  }
 }

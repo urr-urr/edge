@@ -327,7 +327,7 @@ class BandNotificationsView extends StatelessWidget {
                     icon: LucideIcons.smartphone,
                   )
                 else ...[
-                  settingsGroup(c, l?.bandNotifRelayGroup ?? 'Relay', [
+                  settingsGroup(c, l?.bandNotifRelayGroup ?? 'Buzzing', [
                     SetRow(LucideIcons.bellRing, C.purple,
                         l?.bandNotifBuzzOnAppNotifs ??
                             'Buzz on app notifications',
@@ -340,7 +340,7 @@ class BandNotificationsView extends StatelessWidget {
                         onTap: () => onEnabled?.call(!enabled)),
                     if (enabled && granted)
                       SetRow(LucideIcons.listChecks, C.teal,
-                          l?.bandNotifAppsArmed ?? 'Apps armed',
+                          l?.bandNotifAppsArmed ?? 'Apps that buzz',
                           value: '$_armed', chevron: false),
                   ]),
                   if (enabled && !granted) ...[
@@ -367,7 +367,7 @@ class BandNotificationsView extends StatelessWidget {
                           // enumerates every installed app, and it resolves
                           // itself within minutes of ordinary use.
                           l?.bandNotifEmptyBody ??
-                              'Apps appear here the first time each one notifies you while the relay is on. From its second notification, an app can buzz.',
+                              'Apps appear here the first time each one notifies you while this is on. From its second notification, an app can buzz.',
                           icon: LucideIcons.hourglass,
                         ),
                       )

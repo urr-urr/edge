@@ -9,6 +9,7 @@ export 'app_shell.dart';
 export 'baseline_gauge.dart';
 export 'charts.dart';
 export 'community_links.dart';
+export 'discard_dialog.dart';
 export 'grammar.dart';
 export 'live_hr.dart';
 export 'ecg_widgets.dart';
@@ -18,7 +19,8 @@ export 'plus_text.dart'; // Fork
 export 'revision.dart';
 export 'scroll_hint.dart';
 export 'sleep_ring_model.dart';
-export 'spiral_ring.dart';
+export 'ring_bar.dart';
+export 'ring_dial.dart';
 export 'theme.dart';
 export 'trend.dart';
 export 'wake_ringing.dart'; // Fork

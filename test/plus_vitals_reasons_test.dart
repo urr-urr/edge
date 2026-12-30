@@ -9,14 +9,17 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_analytics/onehz.dart';
+import 'package:openstrap_edge/data/local_repository.dart';
 import 'package:openstrap_edge/l10n/app_localizations.dart';
 import 'package:openstrap_edge/l10n/presentation_text.dart';
 import 'package:openstrap_edge/models/metric.dart' show whyFromNote;
 import 'package:openstrap_edge/models/plain_reason.dart';
+import 'package:openstrap_edge/state/app_state.dart';
 import 'package:openstrap_edge/ui2/screens/screens.dart';
 import 'package:openstrap_edge/ui2/ui2.dart';
+import 'package:provider/provider.dart';
 
-const _day = '2026-12-17';
+const _day = '2026-12-17', _older = '2026-12-16';
 
 /// Three hours of beats at [hr] bpm. [rsa] ms of breathing at [br] br/min on
 /// top of [noise] ms at random.
@@ -89,38 +92,44 @@ void main() {
     }
   });
 
-  Future<void> vitals(WidgetTester t, VitalsData v,
-      {Map<String, dynamic> today = const {}, String language = 'en'}) async {
-    t.view.physicalSize = const Size(390 * 3, 2400 * 3);
+  /// The Health page's first tab: today, or the stored [day] stepped back to.
+  Future<void> health(WidgetTester t,
+      {Map<String, dynamic> today = const {},
+      String? day,
+      _Day stored = const _Day(),
+      String language = 'en'}) async {
+    t.view.physicalSize = const Size(390 * 3, 3600 * 3);
     t.view.devicePixelRatio = 3;
     addTearDown(t.view.reset);
+    final app = AppState.forTesting()..repo = _Repo(stored);
+    addTearDown(app.dispose);
     await t.pumpWidget(MaterialApp(
       key: UniqueKey(),
       locale: Locale(language),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       theme: buildTheme(Brightness.light),
-      home: Scaffold(
-        body: HealthScreen(
-            data: HealthData(daysWithData: 9, today: today), vitals: v, tab: 3),
+      home: ChangeNotifierProvider<AppState>.value(
+        value: app,
+        child: Scaffold(
+          body: HealthScreen(
+              data: HealthData(daysWithData: 9, today: today),
+              vitals: const VitalsData(day: _day, days: [_day, _older])),
+        ),
       ),
     ));
     await t.pumpAndSettle();
+    if (day == null) return;
+    t.widget<DayNav>(find.byType(DayNav)).onDay(day);
+    await t.pumpAndSettle();
   }
 
-  VitalsData day({Object? resp, bool night = true}) => VitalsData(
-        day: _day,
-        days: const [_day, '2026-12-16'],
-        wear: const {'worn_min': 1200},
-        lungs: {
-          'resp': resp,
-          'sleep_window': {'start': night ? 1 : null, 'end': night ? 2 : null},
-        },
-      );
   late final unstable = _note(_beats(60, rsa: 0, noise: 40));
+  late final noBreathing = {'value': null, 'note': unstable};
 
-  testWidgets('Vitals names what is missing and why', (t) async {
-    await vitals(t, day(resp: {'value': null, 'note': unstable}), today: {
+  testWidgets('today names what is missing and why', (t) async {
+    await health(t, today: {
+      'resp': noBreathing,
       'skin_temp': {'value': null, 'note': 'need_baseline:have=1,need=3'},
     });
     expect(find.text('No respiratory rate'), findsOneWidget);
@@ -132,49 +141,95 @@ void main() {
   });
 
   testWidgets('in German too', (t) async {
-    await vitals(t, day(resp: {'value': null, 'note': unstable}),
-        today: {
-          'skin_temp': {
-            'value': null,
-            'note': 'need_input:name=settled_skin_temp',
-          },
-        },
-        language: 'de');
+    await health(t, language: 'de', today: {
+      'resp': noBreathing,
+      'skin_temp': {'value': null, 'note': 'need_input:name=settled_skin_temp'},
+    });
     expect(find.textContaining('keine einheitliche Atemfrequenz'),
         findsOneWidget);
     expect(find.textContaining('viel kälter als deine Haut'), findsOneWidget);
   });
 
   testWidgets('measured values bring no card', (t) async {
-    await vitals(t, day(resp: {'value': 14.2, 'confidence': .8}), today: {
+    await health(t, today: const {
+      'resp': {'value': 14.2, 'confidence': .8},
       'skin_temp': {'value': .4, 'confidence': .5},
     });
     expect(find.text('14.2'), findsOneWidget);
-    expect(find.byType(StatusCard), findsNothing);
-  });
-
-  testWidgets('a day without a night says that', (t) async {
-    await vitals(t, day(night: false), today: const {
-      'skin_temp': {'value': null},
-    });
-    expect(find.textContaining('no scored night'), findsNWidgets(2));
-  });
-
-  testWidgets('a day with nothing at all has one reason', (t) async {
-    await vitals(t, const VitalsData(day: _day, days: [_day]), today: const {
-      'skin_temp': {'value': null},
-    });
-    expect(find.byType(StatusCard), findsOneWidget);
-  });
-
-  testWidgets("the newest night's temperature is not missed on an older day",
-      (t) async {
-    await vitals(t, day(resp: {'value': 14.2, 'confidence': .8}), today: {
-      'skin_temp': {'value': null, 'note': 'need_input:name=skin_temp'},
-    });
-    expect(find.text('No skin temperature'), findsOneWidget);
-    t.widget<DayNav>(find.byType(DayNav)).onDay('2026-12-16');
-    await t.pump();
+    expect(find.text('No respiratory rate'), findsNothing);
     expect(find.text('No skin temperature'), findsNothing);
   });
+
+  testWidgets('without a night the temperature adds no card', (t) async {
+    await health(t, today: const {
+      'skin_temp': {'value': null},
+    });
+    expect(find.text('No sleep'), findsOneWidget);
+    expect(find.text('No skin temperature'), findsNothing);
+  });
+
+  testWidgets('a day before says it as well', (t) async {
+    const temp = {
+      'skin_temp': {'value': null, 'note': 'need_input:name=skin_temp'},
+    };
+    await health(t, today: temp, day: _day, stored: _Day(resp: noBreathing));
+    expect(find.textContaining('did not agree on one breathing rate'),
+        findsOneWidget);
+    // The temperature read is the newest night's: missing there, not on the
+    // days before it.
+    expect(find.text('No skin temperature'), findsOneWidget);
+    await health(t, today: temp, day: _older, stored: _Day(resp: noBreathing));
+    expect(find.textContaining('did not agree on one breathing rate'),
+        findsOneWidget);
+    expect(find.text('No skin temperature'), findsNothing);
+  });
+
+  testWidgets('a day before without a night says that', (t) async {
+    await health(t, day: _older, stored: const _Day(night: false));
+    expect(find.textContaining('no scored night'), findsOneWidget);
+  });
+
+  testWidgets('a day before with nothing at all has one reason', (t) async {
+    await health(t,
+        today: const {
+          'skin_temp': {'value': null},
+        },
+        day: _day,
+        stored: const _Day(worn: null));
+    expect(find.byType(StatusCard), findsOneWidget);
+  });
+}
+
+/// What the stored days hold.
+class _Day {
+  const _Day({this.resp, this.night = true, this.worn = 1200});
+  final Map<String, dynamic>? resp;
+  final bool night;
+  final int? worn;
+}
+
+class _Repo extends LocalRepository {
+  _Repo(this.day);
+  final _Day day;
+
+  @override
+  Future<Map<String, dynamic>> getToday() async => const {};
+  @override
+  Future<List<String>> availableDays() async => const [_day, _older];
+  @override
+  Future<Map<String, dynamic>> getDayTimeline(String date) async =>
+      {'date': date};
+  @override
+  Future<Map<String, dynamic>> getDayHrv(String date) async => const {};
+  @override
+  Future<Map<String, dynamic>> getDayWear(String date) async =>
+      {'worn_min': day.worn};
+  @override
+  Future<Map<String, dynamic>> getDayLungs(String date) async => {
+        'resp': day.resp,
+        'sleep_window': {
+          'start': day.night ? 1 : null,
+          'end': day.night ? 2 : null,
+        },
+      };
 }

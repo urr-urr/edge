@@ -28,6 +28,8 @@ import '../../l10n/date_text.dart';
 import '../../l10n/decimal_text.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../../state/vitals_only.dart';
+import '../../state/clock_format.dart' show dayAxisLabels;
+import '../screens/coach.dart' show AskCoachRow;
 import '../screens/detail_load.dart';
 import '../screens/home_screen.dart' show asOfText;
 import '../screens/metric_detail.dart' show dayNavRow, detailScaffold;
@@ -61,6 +63,9 @@ class DayStrainData {
   /// The HR ceiling the pipeline integrated against — `max_hr_used`, the same
   /// number the maths saw.
   final num? maxHrUsed;
+
+  /// Whether [maxHrUsed] is the maximum the user typed, not the age estimate.
+  final bool maxHrEntered;
 
   /// TS-04 — which anchors THIS day's zone bars were binned on: 'karvonen'
   /// (observed ceiling + measured resting HR), 'observed' (measured ceiling
@@ -100,6 +105,7 @@ class DayStrainData {
     this.strain,
     this.zoneMin,
     this.maxHrUsed,
+    this.maxHrEntered = false,
     this.zoneSource,
     this.zoneMaxHr,
     this.zoneLowerBpm,
@@ -217,6 +223,7 @@ class DayStrainData {
       strain: (s['strain'] as num?)?.toDouble(),
       zoneMin: zoneMin,
       maxHrUsed: s['max_hr_used'] as num?,
+      maxHrEntered: s['max_hr_source'] == 'entered',
       zoneSource: s['zone_source'] as String?,
       zoneMaxHr: s['zone_max_hr'] as num?,
       zoneLowerBpm: switch (s['zone_lower_bpm']) {
@@ -316,13 +323,14 @@ class _DayStrainDetailState extends DetailState<DayStrainDetail, DayStrainData> 
         if (Shown.failed(c, model.key))
           StatusCard(
             l?.wellnessLoadFailedTitle ?? 'This could not be read',
-            l?.homeLoadFailedBody ?? 'The stored day failed to load.',
+            l?.homeLoadFailedBody ?? 'Nothing was deleted.',
             fix: l?.homeTryAgain ?? 'Try again',
             onFix: () => load(LoadCause.retry),
           )
         else
           detailBody(c, (d) => [
             ..._trace(p, l, d),
+            _askCoach(l, d),
             ..._zones(p, l, d),
             Section(l?.dayStrainInputsSection ?? 'What this is made of',
                 _inputs(p, l, d)),
@@ -330,6 +338,19 @@ class _DayStrainDetailState extends DetailState<DayStrainDetail, DayStrainData> 
       ],
       sub: sub,
     );
+  }
+
+  /// A picked day with no curve is still that day, not today.
+  Widget _askCoach(AppLocalizations? l, DayStrainData d) {
+    final day = d.day == null ? requestedDay ?? todayLabel() : dayLabelOf(d.day!);
+    if (day == todayLabel()) {
+      return AskCoachRow(
+          l?.askCoachStrain ?? 'How much more should I do today?');
+    }
+    final on = displayDay(day, l);
+    return AskCoachRow(
+        l?.askCoachStrainDay(on) ??
+            'How was my strain on $on against my usual?');
   }
 
   // ── the curve, and only then the number ────────────────────────────────────
@@ -362,10 +383,10 @@ class _DayStrainDetailState extends DetailState<DayStrainDetail, DayStrainData> 
           s == null
               ? why ??
                   (l?.dayStrainNoReasonBody ??
-                      'Nothing recorded says why this day produced no strain.')
+                      'There is no strain for this day.')
               : (l?.dayStrainScoredNoTraceBody(displayFixed(s, 1)) ??
-                  'The day strain is ${displayFixed(s, 1)}. The waking minutes '
-                      'it was built from are not stored for this day.'),
+                  'The day strain is ${displayFixed(s, 1)}. There is no '
+                      'minute-by-minute chart for it.'),
           fix: (s == null && !saw)
               ? (l?.dayStrainWearBandFix ?? 'Wear your device through the day')
               : '',
@@ -384,11 +405,12 @@ class _DayStrainDetailState extends DetailState<DayStrainDetail, DayStrainData> 
       Surface(
         child: Column(children: [
           ChartFrame(
+            section: model.key,
             title: l?.dayStrainChartTitle ?? 'Strain through the day',
             unit: '0–21',
             height: 170,
             yAxis: axis,
-            xLabels: const ['00:00', '12:00', '24:00'],
+            xLabels: dayAxisLabels(),
             series: d.curve,
             band: aim == null ? null : UsualRange(aim.low, aim.high),
             bandColor: p.wash(C.green),
@@ -495,19 +517,23 @@ class _DayStrainDetailState extends DetailState<DayStrainDetail, DayStrainData> 
         [
           l?.dayStrainInputsBase ??
               'How hard your heart worked while awake, by minutes in each heart-rate zone, on a 0–21 scale.',
-          if (max != null)
+          if (max != null && d.maxHrEntered)
+            l?.dayStrainInputsMaxHrEntered(max.round()) ??
+                'Strain uses the maximum heart rate you entered, '
+                    '${max.round()} bpm.'
+          else if (max != null)
             l?.dayStrainInputsMaxHr(max.round()) ??
-                'It was integrated against an assumed maximum of '
-                    '${max.round()} bpm — estimated from your age and your strap, '
-                    'not measured.',
+                'It assumes a maximum of ${max.round()} bpm, estimated '
+                    'from your age, not measured.',
           // Said out loud because the zone bar above can now be banded on a
           // MEASURED ceiling while this number is still the age estimate, and
           // two different ceilings on one screen with nothing saying so is
           // exactly the defect TS-03a removed.
           if (max != null &&
+              !d.maxHrEntered &&
               (d.zoneSource == 'karvonen' || d.zoneSource == 'observed'))
             l?.dayStrainInputsMeasuredCeilingNote ??
-                'The zone bar uses your measured maximum. Strain does not, so the strain scores you have already seen stay the same.',
+                'The zone bar uses your measured maximum. Strain uses the estimate.',
           l?.dayStrainInputsRhrAnchor ??
               'The other anchor is your resting heart rate from the night before, '
                   'so a night the band missed moves the whole day.',

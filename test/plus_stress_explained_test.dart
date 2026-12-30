@@ -37,11 +37,12 @@ class _Repo extends LocalRepository {
   final Map<String, dynamic> stress;
 
   @override
-  Future<Map<String, dynamic>> getToday() async => const {
-        'status': {'today_day': '2026-12-17'}
+  Future<Map<String, dynamic>> getToday() async => {
+        'status': const {'today_day': '2026-12-17'},
+        'stress': stress,
       };
   @override
-  Future<Map<String, dynamic>> getDayStress(String date) async => stress;
+  Future<Map<String, dynamic>> getProfile() async => const {};
   @override
   Future<Map<String, dynamic>> getInsights() async => const {};
   @override
@@ -193,17 +194,20 @@ void main() {
     (
       'the number',
       const {
-        'stress': {'score': 34, 'level': 'low'}
+        'value': 34,
+        'score': 34,
+        'level': 'low',
+        'confidence': .7,
       },
       '34'
     ),
-    ('the card without a number', const <String, dynamic>{},
+    ('the card without a number', const {'value': null},
         'What stress means here'),
   ]) {
-    testWidgets('Wellness: $name leads to the explanation', (t) async {
+    testWidgets('Health: $name leads to the explanation', (t) async {
       await _pump(
         t,
-        const WellnessScreen(),
+        const Scaffold(body: HealthScreen()),
         'en',
         repo: _Repo(stress),
       );

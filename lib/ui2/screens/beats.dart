@@ -202,10 +202,7 @@ class BeatsData {
 class Beats extends StatefulWidget {
   final BeatsData? data;
 
-  /// The night to open. Null means the newest derived one.
-  final String? day;
-
-  const Beats({super.key, this.data, this.day});
+  const Beats({super.key, this.data});
 
   @override
   State<Beats> createState() => _BeatsState();
@@ -216,8 +213,6 @@ class _BeatsState extends DetailState<Beats, BeatsData> {
 
   @override
   BeatsData? get handed => widget.data;
-  @override
-  String? get initialDay => widget.day;
   @override
   String? resolvedDay(BeatsData data) => data.day;
   @override
@@ -246,8 +241,7 @@ class _BeatsState extends DetailState<Beats, BeatsData> {
                 : (l?.homeDayLoadFailedTitle(prettyDay(requestedDay, l)) ??
                     '${prettyDay(requestedDay, l)} could not be read'),
             l?.homeLoadFailedBody ??
-                'The stored day failed to load. Nothing was deleted — this is a '
-                    'read that went wrong, not missing data.',
+                'Nothing was deleted.',
             fix: l?.homeTryAgain ?? 'Try again',
             icon: LucideIcons.databaseZap,
             onFix: () => load(LoadCause.retry),
@@ -297,6 +291,19 @@ class _BeatsState extends DetailState<Beats, BeatsData> {
     final sd2 = (d.poincare['sd2'] as num?)?.toDouble();
 
     if (d.nn.length < 2) {
+      // Deletion is only claimed when something shows beats were once here.
+      if (sd1 == null && sd2 == null) {
+        return Section(
+          l?.beatsPoincareSection ?? 'Every beat against the one before it',
+          StatusCard(
+            l?.beatsNoIntervalsTitle ?? 'No beat intervals for this night',
+            l?.beatsNoIntervalsBody ??
+                'Nothing stored for this night has beat-to-beat intervals to '
+                    'plot.',
+            icon: LucideIcons.scatterChart,
+          ),
+        );
+      }
       return Section(
         l?.beatsPoincareSection ?? 'Every beat against the one before it',
         StatusCard(
@@ -516,7 +523,7 @@ class _BeatsState extends DetailState<Beats, BeatsData> {
           const SizedBox(height: S.x4),
           InlineMetrics([
             if (d.dcAnchors != null)
-              (l?.beatsAnchorsLastNight ?? 'Anchors last night',
+              (l?.beatsAnchorsThisNight ?? 'Anchors this night',
                   thousands(d.dcAnchors), C.indigo),
             if (d.cleanFraction > 0)
               (l?.beatsCleanBeats ?? 'Clean beats',
@@ -614,7 +621,7 @@ class _BeatsState extends DetailState<Beats, BeatsData> {
             p,
             '${l?.beatsScreenedSummary(screened, win) ?? '$screened of the last $win days were screened'}'
             '${fired == 0 ? '' : (l?.beatsFiredSummary(fired) ?? '; the screen fired on $fired')}.'
-            '${note == null ? '' : (l?.beatsNotScreenedNote(note) ?? ' Last night was not screened: $note')}',
+            '${note == null ? '' : (l?.beatsNotScreenedThisDay(note) ?? ' This day was not screened: $note')}',
           ),
         ]),
       ),

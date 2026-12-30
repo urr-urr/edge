@@ -77,13 +77,14 @@ class SettingsPage {
 /// What decides whether a row is drawn at all.
 class SettingsFacts {
   final bool band, android, timers, hrBroadcast, phoneSteps, vitalsOnly;
-  final bool healthShare, updateChecks, developer;
+  final bool countReps, healthShare, updateChecks, developer;
 
   const SettingsFacts({
     this.band = true,
     this.android = true,
     this.timers = true,
     this.hrBroadcast = true,
+    this.countReps = true,
     this.phoneSteps = true,
     this.vitalsOnly = false,
     this.healthShare = true,
@@ -100,6 +101,7 @@ class SettingsFacts {
       timers: BandTimers.supported,
       hrBroadcast:
           app != null && (!app.isConnected || app.engine.isWhoopLink),
+      countReps: app != null && (!app.isConnected || app.engine.isWhoopLink),
       phoneSteps: app?.phoneStepsEnabled ?? false,
       vitalsOnly: VitalsOnlyMode.instance.on,
       healthShare: kHealthDataContributionEnabled ||
@@ -237,8 +239,8 @@ final _voiceCues = SettingsPage(
     (l) => l.voiceCuesTitle, () => const VoiceCuesScreen(), _app);
 final _health = SettingsPage((l) => HealthExporter.storeName,
     () => const HealthStoreScreen(), _connections);
-final _coach = SettingsPage(
-    _ui('AI coach'), () => const CoachSetup(), _connections);
+final _coach =
+    SettingsPage((l) => l.coachNavTitle, () => const CoachSetup());
 final _stepCalibration = SettingsPage((l) => l.settingsStepCalibration,
     () => const StepCalibrationScreen(), _analytics);
 final _export = SettingsPage((l) => l.dataExportGroup,
@@ -249,8 +251,8 @@ final _import = SettingsPage((l) => l.dataImportTitle,
     () => const DataScreen(section: DataSection.import), _data);
 final _storage = SettingsPage((l) => l.dataStorageGroup,
     () => const DataScreen(section: DataSection.storage), _data);
-final _report = SettingsPage((l) => l.settingsReportIssueRowTitle,
-    () => const ReportIssueScreen(), _privacy);
+final _report = SettingsPage(
+    (l) => l.settingsReportIssueRowTitle, () => const ReportIssueScreen());
 final _automation = SettingsPage((l) => l.settingsTaskerShortcutsRowTitle,
     () => const AutomationSettings(), _advanced);
 
@@ -281,6 +283,11 @@ List<SettingsEntry> get settingsIndex => [
   _page(_editProfile, LucideIcons.userPen, C.purple,
       words: 'name photo picture foto bild sex gender geschlecht age alter '
           'birthday geburtstag height größe weight gewicht body körper'),
+
+  if (!LeanBuild.on)
+    _page(_coach, LucideIcons.sparkles, C.purple,
+        words: 'ai ki chatgpt openai openrouter claude ollama model modell '
+            'api key schlüssel briefing chat'),
 
   // ── Device settings ──
   _page(_device, LucideIcons.watch, C.blue, words: 'band strap armband'),
@@ -365,6 +372,11 @@ List<SettingsEntry> get settingsIndex => [
       when: _band,
       words: 'gesture geste tap twice zweimal tippen action aktion music '
           'musik flashlight taschenlampe find phone handy finden'),
+  SettingsEntry.row(_device, LucideIcons.repeat2, C.purple,
+      (l) => l.settingsCountRepsRowTitle,
+      when: (f) => f.band && f.countReps,
+      words: 'repetitions strength kraft krafttraining curls trizeps bizeps '
+          'sets sätze'),
   SettingsEntry.row(_device, LucideIcons.radio, C.blue,
       (l) => l.settingsHrBroadcastRowTitle,
       when: (f) => f.band && f.hrBroadcast,
@@ -516,21 +528,17 @@ List<SettingsEntry> get settingsIndex => [
       ],
       words: 'google fit samsung health apple health sync write schreiben '
           'permissions berechtigungen'),
-  if (!LeanBuild.on)
-    _page(_coach, LucideIcons.sparkles, C.purple,
-        words: 'ki chatgpt openai openrouter claude ollama model modell api '
-            'key schlüssel briefing chat'),
   SettingsEntry.row(_connections, LucideIcons.chartLine, C.blue,
       _ui('intervals.icu'),
       words: 'training upload hochladen strava garmin send senden account '
           'konto login sign in anmelden'),
   SettingsEntry.row(_connections, LucideIcons.cloudSun, C.teal,
-      _ui('Weather and air'),
+      (l) => l.connectedAppsWeather,
       words: 'wetter luft temperature temperatur heat hitze pollen quality '
           'location standort'),
   if (!LeanBuild.on)
     SettingsEntry.row(_connections, LucideIcons.calendar, C.indigo,
-        _ui('Calendar'), words: 'kalender events termine'),
+        (l) => l.connectedAppsCalendar, words: 'kalender events termine'),
   SettingsEntry.row(_connections, LucideIcons.lightbulb, C.yellow,
       _ui('Philips Hue'),
       words: 'lights licht lampen sunrise sonnenaufgang dim dimmen'),
@@ -624,9 +632,6 @@ List<SettingsEntry> get settingsIndex => [
       (l) => l.settingsCrashReportsRowTitle,
       words: 'telemetry telemetrie statistics statistik usage nutzung '
           'absturz diagnostics diagnose'),
-  _page(_report, LucideIcons.messageSquareWarning, C.orange,
-      words: 'bug error fehler feedback support contact kontakt problem '
-          'log protokoll'),
   SettingsEntry.row(_privacy, LucideIcons.scanBarcode, C.domFood,
       (l) => l.settingsBarcodeLookupRowTitle,
       words: 'food essen scanner scan open food facts lebensmittel'),
@@ -678,6 +683,9 @@ List<SettingsEntry> get settingsIndex => [
       (c) => _push(c, helpScreenFor(c)),
       external: false,
       words: 'guide anleitung how to tutorial support faq'),
+  _page(_report, LucideIcons.messageSquareWarning, C.orange,
+      words: 'bug error fehler feedback support contact kontakt problem '
+          'log protokoll'),
   SettingsEntry.act(
       LucideIcons.scale,
       C.n500,
